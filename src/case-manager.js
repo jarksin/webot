@@ -780,6 +780,10 @@ export class CaseManager {
         history,
         conversationContext,
         mediaContext,
+        supportHistory: access === "support" && trigger.message.chatType === "group"
+          ? this.caseStore.supportHistoryBefore(caseId, trigger, pending[0].id,
+              this.groupContextSettings().retentionHours)
+          : [],
         currentMessageCount: pending.length,
         currentMessageRowIds: pending.map((item) => item.id),
         signal: controller.signal,

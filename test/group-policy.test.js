@@ -691,6 +691,54 @@ test("owner keeps full tool access in a support group", async () => {
   assert.doesNotMatch(request.instancePolicy, /Trusted installation support delegation/);
 });
 
+test("a resumed support follow-up reuses the requester's evidence and sent reply for knowledge lookup", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-support-history-"));
+  const store = new CaseStore(path.join(directory, "case.sqlite"));
+  const c = config({ batchWindowMs: 0 });
+  c.caseManagement.autoSend = true;
+  const accessFor = (m) => requesterAccess(m, c.policy.ownerSenderIds, c);
+  const requests = [];
+  const queries = [];
+  const provider = createCodexProvider({ codexBin: process.execPath }, {
+    requesterAccess: accessFor,
+    supportInstructionsForMessage: () => c.pad.sources[0].groupPolicies.room.supportInstructions,
+    searchKnowledge: async (query, { access }) => {
+      queries.push({ query, access });
+      return query.includes("media/download") ? [{
+        title: "Card covers", path: "media.md", content: "Use the card cover context for old cards.",
+      }] : [];
+    },
+    runCodex: async (_, request) => {
+      requests.push(request);
+      return { text: JSON.stringify({
+        reply_text: requests.length === 1 ? "Got the 404 for variant cover." : "Checked.",
+        attachments: [],
+      }), sessionId: "support-session" };
+    },
+  });
+  const manager = new CaseManager({
+    config: c, caseStore: store, requesterAccess: accessFor, provider,
+    sessionStore: new SessionStore(path.join(directory, "sessions")),
+    transports: { pad: { send: async () => ({ ok: true }) } },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => { manager.stopAll(); store.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  for (const incoming of [
+    message("cover", "media/download returns 404 for message 123"),
+    message("other", "Unrelated nickname endpoint", { senderId: "other" }),
+    message("follow-up", "收到的，昨晚 22:59:53"),
+  ]) {
+    await manager.receive(incoming);
+    await Promise.all(manager.runPromises.values());
+  }
+  assert.equal(requests[2].sessionId, "support-session");
+  assert.equal(queries[2].access, "support");
+  assert.match(queries[2].query, /22:59:53[\s\S]*media\/download/);
+  assert.doesNotMatch(queries[2].query, /nickname/);
+  assert.match(requests[2].prompt, /Use the card cover context for old cards/);
+  assert.match(requests[2].prompt, /Recent messages from this requester[\s\S]*Got the 404 for variant cover/);
+});
+
 test("mixed owner and support requests run separately and do not reuse privileged continuations", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-access-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));

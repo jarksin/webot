@@ -1303,6 +1303,26 @@ export class CaseStore {
       .slice(-limit);
   }
 
+  supportHistoryBefore(caseId, trigger, beforeMessageId, retentionHours) {
+    if (!trigger.sender_id) return [];
+    const clearedThrough = Number(this.runtimeSetting(`context_clear_cursor:${caseId}`, "0"));
+    const since = trigger.timestamp - Math.min(retentionHours || 24, 24) * 60 * 60 * 1000;
+    return this.db.prepare(`
+      SELECT m.timestamp, m.text, (
+        SELECT substr(d.text, 1, 1200) FROM drafts d
+        WHERE d.case_id=m.case_id AND d.trigger_message_id=m.id AND d.status='sent'
+        ORDER BY d.sent_at DESC, d.id DESC LIMIT 1
+      ) AS reply
+      FROM messages m
+      WHERE m.case_id=? AND m.source_id=? AND m.chat_id=? AND m.sender_id=?
+        AND m.direction='incoming' AND m.control_handled=0
+        AND m.id>? AND m.id<? AND m.timestamp>=?
+      ORDER BY m.id DESC LIMIT 8
+    `).all(caseId, trigger.source_id, trigger.chat_id, trigger.sender_id,
+      clearedThrough, beforeMessageId, since).reverse()
+      .map(({ timestamp, text, reply }) => ({ timestamp, text: text.slice(0, 1200), reply }));
+  }
+
   ingest(message, text = message.text, options = {}) {
     const scopeCaseId = caseIdFor(message);
     const assignedSession = options.useActiveSession
