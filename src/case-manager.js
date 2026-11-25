@@ -743,6 +743,7 @@ export class CaseManager {
       const mediaContext = await this.hydrateTelegramMediaContext(
         this.caseStore.mediaContextBefore(trigger.message, {
           caseId,
+          includeSupportFile: access === "support" && trigger.message.chatType === "group",
           excludeMessageIds: pending.map((item) => item.message_id),
           afterMessageId: this.caseStore.messageByRowId(caseId, Number(
             this.caseStore.runtimeSetting(`context_clear_cursor:${caseId}`, "0"),

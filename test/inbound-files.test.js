@@ -306,8 +306,12 @@ test("recent file context remains bounded to incoming messages from the same sen
   const store = new CaseStore(path.join(directory, "webot.sqlite"));
   t.after(() => store.close());
   const now = Date.now();
+  const group = { ...scope, chatType: "group", chatId: "room", conversationId: "group:source:room" };
   for (const [id, extra] of [
-    ["old", { timestamp: now - 11 * 60_000 }],
+    ["expired", { timestamp: now - 121 * 60_000 }],
+    ["older", { timestamp: now - 100 * 60_000 }],
+    ["old", { timestamp: now - 94 * 60_000, rawContent: "<appmsg>file</appmsg>" }],
+    ["foreign-old", { timestamp: now - 30 * 60_000, senderId: "someone" }],
     ["one", { timestamp: now - 3000 }],
     ["two", { timestamp: now - 2000 }],
     ["three", {}],
@@ -317,12 +321,16 @@ test("recent file context remains bounded to incoming messages from the same sen
     ["outgoing", { direction: "outgoing" }],
   ]) {
     store.ingestSyncedMessage({
-      ...scope, messageId: id, timestamp: now - 1000, attachments: [file], ...extra,
+      ...group, messageId: id, timestamp: now - 1000, attachments: [file], ...extra,
     });
   }
-  const rows = store.mediaContextBefore({ ...scope, timestamp: now });
+  const trigger = { ...group, timestamp: now };
+  const rows = store.mediaContextBefore(trigger);
   assert.deepEqual(rows.map((row) => row.message_id), ["two", "three"]);
   assert.equal(rows[0].message.attachments[0].downloadContext.attachId, "fixture-attachment");
+  const support = store.mediaContextBefore(trigger, { includeSupportFile: true });
+  assert.deepEqual(support.map((row) => row.message_id), ["old", "two", "three"]);
+  assert.equal(support[0].message.rawContent, "<appmsg>file</appmsg>");
 });
 
 test("queued file then text retains metadata for on-demand reading and cannot be text-only steered", async (t) => {

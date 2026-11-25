@@ -1052,6 +1052,10 @@ export class CaseStore {
   mediaContextBefore(message, options = {}) {
     if (!["telegram", "pad"].includes(message?.transport)) return [];
     const pad = message.transport === "pad";
+    const includeSupportFile = pad && options.includeSupportFile === true;
+    const timestamp = Number(message.timestamp || now());
+    const recentSince = timestamp - 10 * 60_000;
+    const fileSince = includeSupportFile ? timestamp - 2 * 60 * 60_000 : recentSince;
     const limit = Math.min(Math.max(Number(options.limit) || (pad ? 2 : 20), 1), 100);
     const rows = this.syncedMessages({
       sourceId: message.sourceId,
@@ -1067,14 +1071,14 @@ export class CaseStore {
         || this.db.prepare("SELECT timestamp, 0 AS id FROM messages WHERE message_id=? AND case_id=?")
           .get(options.afterMessageId, contextCaseId)
       : null;
-    return rows
+    const eligible = rows
       .filter((row) =>
         (!lower || row.timestamp > lower.timestamp || (row.timestamp === lower.timestamp && row.id > lower.id)) &&
-        Number(row.timestamp || 0) <= Number(message.timestamp || now()) &&
+        Number(row.timestamp || 0) <= timestamp &&
         (!pad || (
           row.direction === "incoming" &&
           row.sender_id === message.senderId &&
-          Number(row.timestamp || 0) >= Number(message.timestamp || now()) - 10 * 60_000
+          row.timestamp >= fileSince
         )) &&
         !excluded.has(String(row.message_id)) &&
         Array.isArray(row.attachments) &&
@@ -1085,28 +1089,43 @@ export class CaseStore {
           { ...message, messageId: row.message_id },
           row.metadata?.sessionCaseId,
         ) === contextCaseId
-      )
-      .slice(-limit)
-      .map((row) => ({
-        ...row,
-        message: {
-          transport: message.transport,
-          sourceId: row.source_id,
-          sourceName: row.metadata?.sourceName || message.sourceName || message.transport,
-          messageId: row.message_id,
-          telegramMessageId: Number(row.metadata?.telegramMessageId || 0) || undefined,
-          timestamp: row.timestamp,
-          direction: row.direction,
-          chatType: row.chat_type,
-          chatId: row.chat_id,
-          chatName: row.chat_name,
-          senderId: row.sender_id,
-          senderName: row.sender_name,
-          selfId: row.metadata?.selfId || "",
-          text: row.text,
-          attachments: row.attachments,
-        },
-      }));
+      );
+    const recent = eligible.filter((row) => !pad || row.timestamp >= recentSince).slice(-limit);
+    // A follow-up screenshot can arrive long after the same customer shared
+    // the callback log. Carry one earlier downloadable file alongside recent media.
+    const earlier = includeSupportFile && eligible.findLast((row) =>
+      row.timestamp < recentSince &&
+      row.attachments.some((attachment) => attachment.kind === "file" && attachment.downloadContext?.endpoint)
+    );
+    if (earlier) {
+      recent.unshift({
+        ...earlier,
+        attachments: earlier.attachments.filter((attachment) => attachment.kind === "file"),
+      });
+    }
+    return recent.map((row) => ({
+      ...row,
+      message: {
+        transport: message.transport,
+        sourceId: row.source_id,
+        sourceName: row.metadata?.sourceName || message.sourceName || message.transport,
+        messageId: row.message_id,
+        telegramMessageId: Number(row.metadata?.telegramMessageId || 0) || undefined,
+        timestamp: row.timestamp,
+        direction: row.direction,
+        chatType: row.chat_type,
+        chatId: row.chat_id,
+        chatName: row.chat_name,
+        senderId: row.sender_id,
+        senderName: row.sender_name,
+        selfId: row.metadata?.selfId || "",
+        text: row.text,
+        attachments: row.attachments,
+        ...(pad && row.attachments.some((attachment) => attachment.kind === "file")
+          ? { rawContent: row.metadata?.rawContent, protocol: row.metadata?.protocol }
+          : {}),
+      },
+    }));
   }
 
   ingestGroupContext(message, options = {}) {
