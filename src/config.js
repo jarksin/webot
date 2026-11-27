@@ -20,20 +20,11 @@ function value(setting, fallback) {
 
 function workingDirectory(env, settings, defaultDataDir) {
   const configured = String(settings.workingDirectory || "").trim();
-  const legacyWorkspace = path.resolve(defaultDataDir, "workspace");
-  const sourceRepository =
-    String(env.WEBOT_RUNTIME_MODE || "").trim() === "source"
-      ? String(env.WEBOT_REPO_DIR || "").trim()
-      : "";
-  const fallback =
+  return path.resolve(
+    configured ||
     String(env.WEBOT_CODEX_WORKDIR || "").trim() ||
-    sourceRepository ||
-    legacyWorkspace;
-  if (!configured) return path.resolve(fallback);
-  if (sourceRepository && path.resolve(configured) === legacyWorkspace) {
-    return path.resolve(sourceRepository);
-  }
-  return path.resolve(configured);
+    path.join(defaultDataDir, "workspace"),
+  );
 }
 
 function stringSet(valueToParse, fallback = "") {

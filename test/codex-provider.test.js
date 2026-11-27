@@ -255,6 +255,18 @@ test("builds new and resume commands with editable Codex settings", async () => 
   assert.ok(
     fresh.some((item) => item.includes("Keep chat scope isolated")),
   );
+  assert.ok(
+    fresh.some((item) =>
+      item.includes("private instance AGENTS.md edited in Webot Settings is the authority")),
+  );
+  assert.ok(
+    fresh.some((item) =>
+      item.includes("Repository AGENTS.md files govern only work on their respective projects")),
+  );
+  assert.ok(
+    fresh.every((item) =>
+      !item.includes("Repository AGENTS.md remains the identity")),
+  );
 
   const resumed = buildCodexArgs(config, {
     sessionId: "session-1",
@@ -263,6 +275,33 @@ test("builds new and resume commands with editable Codex settings", async () => 
   assert.deepEqual(resumed.slice(0, 2), ["exec", "resume"]);
   assert.ok(resumed.includes("session-1"));
   assert.equal(resumed.includes("-C"), false);
+});
+
+test("resumed workers reread the private instance policy without resetting the session", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-policy-resume-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const binary = path.join(directory, "codex");
+  await fs.writeFile(binary, "", { mode: 0o700 });
+  let policy = "# Initial private instance policy";
+  const requests = [];
+  const provider = createCodexProvider({
+    codexBin: binary, codexHome: directory, workingDirectory: directory,
+  }, {
+    requesterAccess: () => "owner",
+    readAgentPolicy: async () => ({ content: policy }),
+    runCodex: async (_config, request) => {
+      requests.push(request);
+      return { text: "done", sessionId: "retained-session" };
+    },
+  });
+  const context = { caseId: "policy-case", message: { text: "Task" }, history: [] };
+  await provider.reply(context);
+  policy = "# Updated private instance policy";
+  await provider.reply({ ...context, codexSessionId: "retained-session" });
+  assert.match(requests[0].instancePolicy, /Initial private instance policy/);
+  assert.match(requests[1].instancePolicy, /Updated private instance policy/);
+  assert.doesNotMatch(requests[1].instancePolicy, /Initial private instance policy/);
+  assert.equal(requests[1].sessionId, "retained-session");
 });
 
 test("returns structured Codex results through the provider", async () => {
@@ -299,6 +338,10 @@ test("returns structured Codex results through the provider", async () => {
         assert.match(request.prompt, /referencedMessage/);
         assert.match(request.prompt, /appMessage/);
         assert.match(request.prompt, /private-red-packet-xml/);
+        assert.match(
+          request.prompt,
+          /owner permissions in the private instance AGENTS.md edited in Webot Settings/,
+        );
         return {
           text:
             request.prompt.includes("Access level: owner") &&

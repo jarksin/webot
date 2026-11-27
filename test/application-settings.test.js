@@ -77,6 +77,37 @@ test("applies prompt and worker settings dynamically without draining active wor
   application.caseStore.close();
 });
 
+test("Settings edits the private instance policy, not the business repository policy", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-policy-scope-"));
+  const repository = path.join(directory, "business");
+  await fs.mkdir(repository);
+  const repositoryPolicy = path.join(repository, "AGENTS.md");
+  await fs.writeFile(repositoryPolicy, "# Repository engineering rules\n");
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({ assistant: { workingDirectory: repository } });
+  const application = new WebotApplication({
+    settingsStore,
+    env: { WEBOT_DATA_DIR: directory, WEBOT_RUNTIME_MODE: "test" },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  await application.initialize();
+  t.after(async () => {
+    application.caseStore.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const agent = await application.agentDocument();
+  assert.equal(agent.path, path.join(directory, "workspace", "AGENTS.md"));
+  const content = "# Private instance identity and permissions\n";
+  await application.saveAgentDocument(content, agent.hash);
+  assert.equal((await application.agentDocument()).content, content);
+  assert.equal(application.config.assistant.workingDirectory, repository);
+  assert.equal(
+    await fs.readFile(repositoryPolicy, "utf8"),
+    "# Repository engineering rules\n",
+  );
+});
+
 test("manual Access Code replaces an old source token file and is shown as configured", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-settings-"));
   const tokenFile = path.join(directory, "access-code");

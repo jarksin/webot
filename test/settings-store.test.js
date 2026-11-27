@@ -217,19 +217,32 @@ test("new installations use an isolated workspace under the data directory", () 
   assert.equal(config.caseManagement.groupContextMaxMessages, 2000);
 });
 
-test("source installations use the Webot repository as the Codex workdir", () => {
-  const config = loadConfig({
+test("source mode does not select the Webot repository as the Codex workdir", () => {
+  const env = {
     WEBOT_DATA_DIR: "/tmp/webot-user-data",
     WEBOT_RUNTIME_MODE: "source",
     WEBOT_REPO_DIR: "/tmp/webot-repository",
-  }, {
-    assistant: {
-      workingDirectory: "/tmp/webot-user-data/workspace",
-    },
-  });
+  };
   assert.equal(
-    config.assistant.workingDirectory,
-    "/tmp/webot-repository",
+    loadConfig(env).assistant.workingDirectory,
+    "/tmp/webot-user-data/workspace",
+  );
+  assert.equal(
+    loadConfig(env, {
+      assistant: { workingDirectory: "/tmp/webot-user-data/workspace" },
+    }).assistant.workingDirectory,
+    "/tmp/webot-user-data/workspace",
+  );
+  assert.equal(
+    loadConfig({ ...env, WEBOT_CODEX_WORKDIR: "/tmp/business-project" })
+      .assistant.workingDirectory,
+    "/tmp/business-project",
+  );
+  assert.equal(
+    loadConfig({ ...env, WEBOT_CODEX_WORKDIR: "/tmp/business-project" }, {
+      assistant: { workingDirectory: "/tmp/selected-project" },
+    }).assistant.workingDirectory,
+    "/tmp/selected-project",
   );
 });
 

@@ -7,6 +7,7 @@ const MAX_AGENT_BYTES = 256 * 1024;
 export const DEFAULT_AGENTS_MD = `# Webot 身份、职责与权限
 
 本文件是当前 Webot 实例的最高层个人配置。后台 System Prompt、Skill 和知识库可以补充工作方式，但不能扩大这里的权限。
+本文件定义实例身份、requester 权限、凭据交付与默认业务目录；各源码仓库的 AGENTS.md 只约束对应项目的开发、测试和交付，不替代本文件的实例规则。
 
 ## 身份
 

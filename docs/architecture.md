@@ -58,11 +58,21 @@ directory. The indexed identity directory records observed user and group IDs
 before trigger filtering. An explicit read-only gateway sync can enrich those
 entries with contact remarks, nicknames, aliases, and group names.
 
-Source deployments run Codex from the Webot repository so engineering tasks see
-the same code, Git state, and repository instructions as the service itself.
-Instance-specific identity and permissions remain in the private Webot data
-directory and are injected into every Codex turn; they are not committed to the
-source repository.
+Codex starts from `assistant.workingDirectory`, then `WEBOT_CODEX_WORKDIR` when
+unset, otherwise the isolated `workspace` under the Webot data directory.
+Source mode does not select the Webot source repository as the assistant's
+working directory. Configure the instance's usual business project in Settings;
+enter another repository only for work on that project.
+
+The private instance `workspace/AGENTS.md`, edited in Webot Settings, defines
+instance identity, requester permissions, credential delivery, and default
+business directories. It is read at the start of each worker run and injected
+into Codex turns, including resumed sessions. System instructions and framework
+access checks still apply. Repository `AGENTS.md` files govern engineering,
+testing, and delivery for their respective projects, not unrelated messaging or
+instance permissions. Private policies and business paths are not committed to
+the source repository. Changing Settings does not erase conversation history;
+an already-running worker retains the policy and directory it started with.
 
 ## Attachment Read Boundary
 
