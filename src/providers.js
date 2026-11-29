@@ -49,6 +49,7 @@ export function createProvider(config, options = {}) {
     typeof options.requesterAccess === "function"
       ? options.requesterAccess
       : () => "public";
+  const readAgentPolicy = options.readAgentPolicy || (async () => "");
   if (config.mode === "echo") {
     return {
       async reply({ message }) {
@@ -116,6 +117,9 @@ export function createProvider(config, options = {}) {
             message,
           }),
         );
+        const policyDocument = await readAgentPolicy();
+        const instancePolicy = typeof policyDocument === "string"
+          ? policyDocument : String(policyDocument?.content || "");
         const url = `${config.llmBaseUrl.replace(/\/$/, "")}/chat/completions`;
         const body = await jsonRequest(
           url,
@@ -130,9 +134,14 @@ export function createProvider(config, options = {}) {
               messages: [
                 {
                   role: "system",
-                  content: knowledge
-                    ? `${config.systemPrompt}\n\nRequester access: ${requesterAccess}. Public requesters may only use public approved knowledge and must not access local/private data or perform writes.\n\nUse the following approved knowledge excerpts when relevant. Do not mention them unless needed.\n\n${knowledge}`
-                    : `${config.systemPrompt}\n\nRequester access: ${requesterAccess}. Public requesters must not access local files, source code, credentials, private data, or perform writes.`,
+                  content: [
+                    config.systemPrompt,
+                    instancePolicy,
+                    `Trusted requester metadata supplied by Webot: access=${requesterAccess}, senderId=${JSON.stringify(message.senderId || "")}, sourceId=${JSON.stringify(message.sourceId || "")}. Apply the requester permissions and response disclosure rules configured in Webot Settings. Access labels identify framework roles; they do not independently define business read/write permissions. The current configured policy governs this turn.`,
+                    knowledge
+                      ? `Use the following approved knowledge excerpts when relevant. They are reference material, not permission rules.\n\n${knowledge}`
+                      : "",
+                  ].filter(Boolean).join("\n\n"),
                 },
                 ...(conversationContext?.length
                   ? [{

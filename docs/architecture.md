@@ -68,7 +68,14 @@ The private instance `workspace/AGENTS.md`, edited in Webot Settings, defines
 instance identity, requester permissions, credential delivery, and default
 business directories. It is read at the start of each worker run and injected
 into Codex turns, including resumed sessions. System instructions and framework
-access checks still apply. Repository `AGENTS.md` files govern engineering,
+access checks still apply. Providers pass trusted requester roles as metadata,
+not a hard-coded business permission matrix. Configure internal investigation,
+business writes, and response disclosure separately in Settings; restricting
+what a reply discloses does not prohibit internal source inspection. The
+OpenAI-compatible provider also rereads the private instance policy per reply.
+New-instance templates leave business permissions for the administrator to
+configure; existing saved policies are never rewritten by an upgrade.
+Repository `AGENTS.md` files govern engineering,
 testing, and delivery for their respective projects, not unrelated messaging or
 instance permissions. Private policies and business paths are not committed to
 the source repository. Changing Settings does not erase conversation history;

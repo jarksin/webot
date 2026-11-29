@@ -82,7 +82,7 @@ test("public direct and quoted images reach the provider without private metadat
   });
   assert.equal(received.images.length, 1);
   assert.match(received.prompt, /native visual inputs/);
-  assert.match(received.prompt, /Do not access local files/);
+  assert.match(received.prompt, /Apply the requester permissions and response disclosure rules configured in Webot Settings/);
   assert.doesNotMatch(received.prompt, /\/private\/|hidden-|sensitive download error/);
   for (const sessionId of ["", "session"]) {
     const args = buildCodexArgs(config, {

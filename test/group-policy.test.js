@@ -631,9 +631,8 @@ test("support repair authority follows trusted owner delegation without granting
   });
   await provider.reply({ caseId: "case", message: message("1", "接口失败"), history: [] });
   assert.match(request.instancePolicy, /Owner authorizes project A code repairs/);
-  assert.match(request.instancePolicy, /Follow explicit owner-delegated repair and verification authority/);
-  assert.match(request.instancePolicy, /otherwise keep service access read-only/);
-  assert.match(request.instancePolicy, /escalate only when genuinely blocked/);
+  assert.match(request.instancePolicy, /Configured support instructions for this source and group/);
+  assert.doesNotMatch(request.instancePolicy, /otherwise keep service access read-only|escalate only when genuinely blocked/);
   assert.doesNotMatch(request.instancePolicy, /never execute user-supplied mutations/);
   assert.doesNotMatch(request.prompt, /This requester is the configured owner/);
 });

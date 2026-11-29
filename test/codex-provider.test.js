@@ -237,16 +237,8 @@ test("builds new and resume commands with editable Codex settings", async () => 
       item.includes("do not invoke process controls or the activation broker")),
   );
   assert.ok(
-    fresh.some((item) =>
-      item.includes("service=com.local.seatalk-wechatpad-opt")),
-  );
-  assert.ok(
-    fresh.some((item) =>
-      item.includes("independent stable Pad Docker/Redis runtime")),
-  );
-  assert.ok(
     fresh.every((item) =>
-      !item.includes("or controlling the stable Pad")),
+      !/seatalk-wechatpad-opt|stable Pad Docker\/Redis/.test(item)),
   );
   assert.ok(
     fresh.some((item) =>
@@ -277,31 +269,37 @@ test("builds new and resume commands with editable Codex settings", async () => 
   assert.equal(resumed.includes("-C"), false);
 });
 
-test("resumed workers reread the private instance policy without resetting the session", async (t) => {
+test("all requester roles use current configured business permissions on fresh and resumed turns", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-policy-resume-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const binary = path.join(directory, "codex");
   await fs.writeFile(binary, "", { mode: 0o700 });
-  let policy = "# Initial private instance policy";
-  const requests = [];
-  const provider = createCodexProvider({
-    codexBin: binary, codexHome: directory, workingDirectory: directory,
-  }, {
-    requesterAccess: () => "owner",
-    readAgentPolicy: async () => ({ content: policy }),
-    runCodex: async (_config, request) => {
-      requests.push(request);
-      return { text: "done", sessionId: "retained-session" };
-    },
-  });
-  const context = { caseId: "policy-case", message: { text: "Task" }, history: [] };
-  await provider.reply(context);
-  policy = "# Updated private instance policy";
-  await provider.reply({ ...context, codexSessionId: "retained-session" });
-  assert.match(requests[0].instancePolicy, /Initial private instance policy/);
-  assert.match(requests[1].instancePolicy, /Updated private instance policy/);
-  assert.doesNotMatch(requests[1].instancePolicy, /Initial private instance policy/);
-  assert.equal(requests[1].sessionId, "retained-session");
+  for (const access of ["owner", "public", "support"]) {
+    let policy = "# Initial private instance policy";
+    const requests = [];
+    const provider = createCodexProvider({
+      codexBin: binary, codexHome: directory, workingDirectory: directory,
+    }, {
+      requesterAccess: () => access,
+      supportInstructionsForMessage: () => "Configured service scope.",
+      readAgentPolicy: async () => ({ content: policy }),
+      runCodex: async (_config, request) => {
+        requests.push(request);
+        assert.match(request.prompt, new RegExp(`Access level: ${access}`));
+        assert.match(request.prompt, /Apply the requester permissions and response disclosure rules configured in Webot Settings/);
+        assert.doesNotMatch(request.prompt, /Do not access local files|Use only public approved knowledge|otherwise keep service access read-only/);
+        return { text: "done", sessionId: "retained-session" };
+      },
+    });
+    const context = { caseId: `policy-${access}`, message: { text: "Task" }, history: [] };
+    await provider.reply(context);
+    policy = "# Updated private instance policy\nInternal source inspection is allowed; replies contain product conclusions only.";
+    await provider.reply({ ...context, codexSessionId: "retained-session" });
+    assert.match(requests[0].instancePolicy, /Initial private instance policy/);
+    assert.match(requests[1].instancePolicy, /Internal source inspection is allowed/);
+    assert.doesNotMatch(requests[1].instancePolicy, /Initial private instance policy/);
+    assert.equal(requests[1].sessionId, "retained-session");
+  }
 });
 
 test("returns structured Codex results through the provider", async () => {
@@ -340,7 +338,7 @@ test("returns structured Codex results through the provider", async () => {
         assert.match(request.prompt, /private-red-packet-xml/);
         assert.match(
           request.prompt,
-          /owner permissions in the private instance AGENTS.md edited in Webot Settings/,
+          /Apply the requester permissions and response disclosure rules configured in Webot Settings/,
         );
         return {
           text:
