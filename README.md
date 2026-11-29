@@ -151,6 +151,11 @@ Use the Knowledge view to edit Markdown documents. Approved knowledge must
 declare `approved: true` and an audience of `public` or `owner`. Undeclared,
 invalid, or unapproved material must not be treated as public.
 
+Keep notes focused on troubleshooting leads and technical references, not
+requester permissions. Configure those in the instance rules in Settings.
+Settings also has an Enable knowledge toggle (`knowledgeBase.enabled`); disabling
+it suppresses both initial excerpts and follow-up search without deleting notes.
+
 Search supports mixed Chinese/English queries, Chinese two-character fragments,
 and optional `triggers`, `aliases`, and `tags` in frontmatter. Use a quoted scalar,
 a JSON string array, or an indented YAML list for these fields:

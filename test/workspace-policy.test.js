@@ -17,6 +17,9 @@ test("creates and safely updates a user-owned AGENTS.md", async () => {
   assert.equal(created.content, DEFAULT_AGENTS_MD);
   assert.equal(created.path, path.join(workspace, "AGENTS.md"));
   assert.doesNotMatch(created.content, /只有 owner 的明确请求|普通用户只能获得公开信息/);
+  const rules = created.content.split("\n").filter((line) => line.startsWith("- "));
+  assert.ok(rules.length <= 5);
+  assert.ok(rules.every((line) => Array.from(line.slice(2)).length <= 50));
 
   const updated = await policy.write(
     `${created.content}\n## Personal\n\n- Call me 老大.\n`,

@@ -212,6 +212,27 @@ test("edits markdown documents with safe paths and optimistic locking", async ()
   );
 });
 
+test("backend knowledge toggle disables cached hints and on-demand search without deleting notes", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-kb-toggle-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  await fs.writeFile(path.join(directory, "messages.md"),
+    "---\napproved: true\naudience: public\n---\n# Messages\nInspect message callbacks.");
+  const config = {
+    enabled: true, localDir: directory, remote: "", maxNotes: 2,
+    maxCharsPerNote: 1000, requireApproved: true,
+  };
+  const kb = new KnowledgeBaseCloud(config);
+  await kb.refreshLocalState();
+  assert.equal((await kb.search("message callbacks", { access: "public" })).length, 1);
+  await kb.reconfigure({ ...config, enabled: false });
+  for (const access of ["owner", "support", "public"]) {
+    assert.deepEqual(await kb.search("message callbacks", { access }), []);
+  }
+  assert.equal((await kb.listDocuments()).length, 1);
+  await kb.reconfigure(config);
+  assert.equal((await kb.search("message callbacks", { access: "public" })).length, 1);
+});
+
 test("renders the official vxUltra version and keeps the last good value", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-kb-version-"));
   await fs.writeFile(
