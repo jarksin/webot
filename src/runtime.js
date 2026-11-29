@@ -62,7 +62,7 @@ function hasBotNamePrefix(text, botNames) {
       .trim()
       .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return Boolean(
-      escaped && new RegExp(`^@?${escaped}(?:[\\s,:，：-]|$)`, "i").test(value),
+      escaped && new RegExp(`^@?${escaped}(?:[\\s,:，：-]|(?=\\p{Script=Han})|$)`, "iu").test(value),
     );
   });
 }

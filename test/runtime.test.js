@@ -151,10 +151,11 @@ test("keyword-only Pad sources require both the allowlist and an explicit summon
   };
   assert.equal(acceptedMessage(message, sourceConfig).text, "hello");
   assert.equal(acceptedMessage({ ...message, text: "@Webot hello" }, sourceConfig).text, "hello");
+  assert.equal(acceptedMessage({ ...message, text: "@webot你好" }, sourceConfig).text, "你好");
   for (const text of ["hello", "helper hello", "webotany hello", "@webotany hello", "ask @webot hello"]) {
     assert.equal(acceptedMessage({ ...message, text }, sourceConfig).reason, "private-not-triggered");
   }
-  for (const text of ["webot hello", "@Webot hello"]) {
+  for (const text of ["webot hello", "@Webot hello", "@webot你好"]) {
     assert.equal(acceptedMessage({
       ...message, chatId: "wxid_stranger", senderId: "wxid_stranger", text,
     }, sourceConfig).reason, "sender-not-allowed");
@@ -801,7 +802,7 @@ test("allows private bot-name prefixes without opening all private messages", ()
     allowedSenderIds: new Set(),
     privateNicknameAllowlist: new Set(),
     triggerKeywords: new Set(["小助手"]),
-    botNames: new Set(["小水瓜"]),
+    botNames: new Set(["小水瓜", "Webot"]),
     strictPolicy: true,
   }];
   const base = {
@@ -830,6 +831,18 @@ test("allows private bot-name prefixes without opening all private messages", ()
       sourceConfig,
     ).text,
     "帮我查一下",
+  );
+  for (const [text, expected] of [
+    ["@小水瓜帮我查一下", "帮我查一下"],
+    ["@webot我也可以问问题？", "我也可以问问题？"],
+  ]) {
+    const message = { ...base, text };
+    assert.equal(acceptedMessage(message, sourceConfig).text, expected);
+    assert.equal(requesterAccess(message, sourceConfig.policy.ownerSenderIds, sourceConfig), "public");
+  }
+  assert.equal(
+    acceptedMessage({ ...base, text: "@webotany 帮我查一下" }, sourceConfig).reason,
+    "sender-not-allowed",
   );
   assert.equal(
     acceptedMessage(
