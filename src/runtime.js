@@ -275,7 +275,12 @@ export function acceptedMessage(message, config) {
         !(source.groupMentionAnywhere && mentioned) &&
         !hasCaseInsensitive(source.allowedChatIds, message.chatId)
       ) {
-        return { accepted: false, reason: "chat-not-allowed" };
+        // A later explicit mention can use this background without starting a task.
+        return {
+          accepted: false,
+          reason: "chat-not-allowed",
+          ...(source.groupMentionAnywhere ? { retainGroupContext: true } : {}),
+        };
       }
     } else if (
       !source.ignoreAllowlist &&

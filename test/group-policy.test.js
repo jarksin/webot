@@ -571,6 +571,69 @@ test("mention-only contributors are retained only in allowed groups", () => {
   assert.notEqual(acceptedMessage(message("blocked", "消息", { senderId: "owner" }), c).retainGroupContext, true);
 });
 
+test("a standalone mention receives preceding question context outside the listen list without starting unmentioned tasks", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-mention-context-"));
+  const store = new CaseStore(path.join(directory, "case.sqlite"));
+  const c = config({ listenAll: false, batchWindowMs: 0 });
+  c.caseManagement.autoRun = false;
+  c.pad.sources[0].allowedChatIds.clear();
+  c.pad.sources[0].groupMentionAnywhere = true;
+  const calls = [];
+  const manager = new CaseManager({
+    config: c, caseStore: store,
+    sessionStore: new SessionStore(path.join(directory, "sessions")),
+    provider: { async reply(request) { calls.push(request); return { text: "具体接口用法" }; } },
+    transports: {}, logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => {
+    manager.stopAll();
+    store.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const background = await manager.receive(message("question", "代理模式下事件订阅和回调怎么绑定？"));
+  assert.equal(background.accepted, false);
+  assert.equal(background.contextStored, true);
+  await manager.receive(message("other-room", "其他群内容", {
+    chatId: "other", conversationId: "group:small:other",
+  }));
+  c.pad.sources[0].blockedSenderIds.add("blocked-user");
+  assert.notEqual((await manager.receive(message("blocked", "被屏蔽的消息", {
+    senderId: "blocked-user",
+  }))).contextStored, true);
+  assert.equal(store.listCases().length, 0);
+  assert.equal(calls.length, 0);
+  const { caseId } = await manager.receive(message("summon", "@Webot", { mentions: ["bot"] }));
+  await manager.run(caseId);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].message.text, "@Webot");
+  assert.deepEqual(calls[0].conversationContext.map(row => row.text),
+    ["代理模式下事件订阅和回调怎么绑定？"]);
+});
+
+test("human replies still suppress a pending mention task outside the listen list", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-mention-handoff-"));
+  const store = new CaseStore(path.join(directory, "case.sqlite"));
+  const c = config({ batchWindowMs: 0, humanReplySenderIds: ["owner"] });
+  c.caseManagement.autoRun = false;
+  c.pad.sources[0].allowedChatIds.clear();
+  c.pad.sources[0].groupMentionAnywhere = true;
+  const manager = new CaseManager({
+    config: c, caseStore: store,
+    sessionStore: new SessionStore(path.join(directory, "sessions")),
+    provider: { reply() { assert.fail("the answered question must not start a worker"); } },
+    transports: {}, logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => {
+    manager.stopAll();
+    store.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const { caseId } = await manager.receive(message("question", "@Webot 接口怎么用", { mentions: ["bot"] }));
+  await manager.receive(message("answer", "参数和返回如下", { senderId: "owner" }));
+  assert.deepEqual(store.pendingMessages(caseId), []);
+  assert.equal(store.caseRow(caseId).status, "replied");
+});
+
 test("a group batch includes other users and later non-triggering supplements without starting another reply", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-supplement-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));

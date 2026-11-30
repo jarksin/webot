@@ -298,8 +298,7 @@ export class CaseManager {
       );
       if (!decision.accepted) {
         const policy = groupPolicyForMessage(this.config, message);
-        if (context.inserted && decision.reason === "group-mention-required" &&
-            policy?.humanReplySenderIds?.includes(message.senderId)) {
+        if (context.inserted && policy?.humanReplySenderIds?.includes(message.senderId)) {
           this.skipAnsweredGroup(this.caseStore.sessionCaseIdFor(message));
         }
         return {
@@ -494,7 +493,7 @@ export class CaseManager {
       ...this.groupContextSettings(), limit: 200, caseId,
       afterMessageId: latest.message.messageId, includeLaterObserved: true,
     }).some((entry) => policy.humanReplySenderIds.includes(entry.sender_id) &&
-      acceptedMessage(entry.message, this.config).reason === "group-mention-required");
+      acceptedMessage(entry.message, this.config).retainGroupContext === true);
     if (!answered) return false;
     this.stop(caseId);
     this.caseStore.discardPending(caseId, latest.id, "replied");

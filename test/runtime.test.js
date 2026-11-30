@@ -113,11 +113,21 @@ test("Pad group mentions can trigger outside the allowlist without widening priv
   assert.equal(acceptedMessage(message, c).accepted, true);
   assert.equal(acceptedMessage({ ...message, mentions: [], text: "@Webot 帮忙看下" }, c).accepted, true);
   assert.equal(acceptedMessage({ ...message, mentions: [], text: "普通消息" }, c).reason, "chat-not-allowed");
+  assert.equal(acceptedMessage({ ...message, mentions: [], text: "普通消息" }, c).accepted, false);
+  assert.equal(acceptedMessage({ ...message, mentions: [], text: "普通消息" }, c).retainGroupContext, true);
   assert.equal(acceptedMessage({ ...message, mentions: ["someone-else"] }, c).reason, "chat-not-allowed");
   assert.equal(acceptedMessage({ ...message, chatId: "blocked" }, c).reason, "chat-blocked");
   assert.equal(acceptedMessage({ ...message, senderId: "blocked-user" }, c).reason, "sender-blocked");
   assert.equal(acceptedMessage({ ...message, chatType: "private", chatId: "user", mentions: [], text: "普通消息" }, c).reason, "sender-not-allowed");
   assert.equal(acceptedMessage({ ...message, sourceId: "other", selfId: "other-bot", mentions: ["other-bot"] }, c).reason, "chat-not-allowed");
+  for (const denied of [
+    { ...message, chatId: "blocked" },
+    { ...message, senderId: "blocked-user" },
+    { ...message, chatType: "private", chatId: "user", mentions: [], text: "普通消息" },
+    { ...message, sourceId: "other", selfId: "other-bot", mentions: ["other-bot"] },
+  ]) {
+    assert.notEqual(acceptedMessage(denied, c).retainGroupContext, true);
+  }
   c.pad.sources[0].keywordOnly = true;
   assert.equal(acceptedMessage(message, c).reason, "group-not-triggered");
 });
