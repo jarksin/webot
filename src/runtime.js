@@ -143,8 +143,19 @@ export function acceptedMessage(message, config) {
     (message.selfId && message.mentions?.includes(message.selfId)) ||
     [...botNames].some((name) => message.text.toLowerCase().includes(`@${name.toLowerCase()}`)),
   );
+  const outgoingPadGroupCommand =
+    message.transport === "pad" &&
+    message.direction === "outgoing" &&
+    message.chatType === "group" &&
+    (source?.allowSelf ?? config.policy.allowSelf) === true &&
+    Boolean(source?.selfId) &&
+    String(message.senderId).trim().toLowerCase() ===
+      String(source.selfId).trim().toLowerCase() &&
+    hasCaseInsensitive(config.policy.ownerSenderIds, message.senderId) &&
+    hasBotNamePrefix(commandText, new Set([...triggerKeywords, ...botNames]));
   if (groupPolicy) {
-    if (hasCaseInsensitive(groupPolicy.ignoredSenderIds, message.senderId)) {
+    if (hasCaseInsensitive(groupPolicy.ignoredSenderIds, message.senderId) &&
+        !outgoingPadGroupCommand) {
       return { accepted: false, reason: "group-sender-ignored" };
     }
     if (groupPolicy.ignoreAcknowledgements && isAcknowledgement(
@@ -170,19 +181,6 @@ export function acceptedMessage(message, config) {
     !message.selfPeer &&
     !message.exactSelfChat &&
     privateTriggerPrefix;
-  const outgoingPadGroupCommand =
-    message.transport === "pad" &&
-    message.direction === "outgoing" &&
-    message.chatType === "group" &&
-    (source?.allowSelf ?? config.policy.allowSelf) === true &&
-    Boolean(source?.selfId) &&
-    String(message.senderId).trim().toLowerCase() ===
-      String(source.selfId).trim().toLowerCase() &&
-    hasCaseInsensitive(config.policy.ownerSenderIds, message.senderId) &&
-    hasBotNamePrefix(
-      message.text,
-      new Set([...triggerKeywords, ...botNames]),
-    );
   const outgoingTelegramCommand =
     message.transport === "telegram" &&
     message.direction === "outgoing" &&
@@ -329,7 +327,7 @@ export function acceptedMessage(message, config) {
     source?.allowSelf === true &&
     source?.selfChatWithoutPrefix === true;
   if (source?.keywordOnly && !selfChatWithoutPrefix && !groupPolicy?.listenAll) {
-    const triggerText = message.chatType === "private"
+    const triggerText = message.chatType === "private" || outgoingPadGroupCommand
       ? commandText
       : message.text.trim();
     const triggered = hasBotNamePrefix(triggerText, triggerKeywords);

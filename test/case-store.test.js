@@ -136,6 +136,9 @@ test("owner outgoing group summons run a worker and send only to that group with
     pad: { sources: [{
       id: "main", selfId: "wxid_owner", allowSelf: true,
       keywordOnly: true, ignoreAllowlist: true, triggerKeywords: ["webot"],
+      groupPolicies: {
+        "room@chatroom": { ignoredSenderIds: ["wxid_owner"] },
+      },
       apiUrl: "http://pad.local/api", accessToken: "test-token",
     }] },
   });
@@ -164,7 +167,12 @@ test("owner outgoing group summons run a worker and send only to that group with
       }) },
     logger: { info() {}, warn() {}, error() {} },
   });
-  const summon = normalize("owner-group-summon", "@webot hello");
+  const summon = {
+    ...normalize("owner-group-summon", "@webot hello"),
+    text: "[引用回复] @webot hello\n引用：original question",
+    app: { title: "@webot hello" },
+    reference: { messageId: "question-id", text: "original question" },
+  };
   const received = await manager.receive(summon);
   assert.equal(received.accepted, true);
   assert.equal(received.caseId, "wechat:main:group:main:room@chatroom");
@@ -180,7 +188,7 @@ test("owner outgoing group summons run a worker and send only to that group with
   assert.equal(calls[0].body.at, "");
   assert.equal((await manager.receive(normalize(
     "owner-group-echo", calls[0].body.content,
-  ))).reason, "pad-outgoing");
+  ))).reason, "group-sender-ignored");
   assert.equal((await manager.receive(summon)).reason, "duplicate");
   assert.equal(providerCalls, 1);
   assert.equal(calls.length, 1);

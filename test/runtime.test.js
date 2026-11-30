@@ -437,6 +437,51 @@ test("owner Pad group summons allow only explicit source-account commands", () =
   }, sourceConfig).text, "hello");
 });
 
+test("explicit owner group summons bypass only self-echo filtering and inspect the quote title, not its body", () => {
+  const c = loadConfig({}, {
+    policy: { ownerSenderIds: ["owner", "other-owner"] },
+    pad: { sources: [{
+      id: "small", selfId: "owner", allowSelf: true, keywordOnly: true,
+      allowedChatIds: ["room"], blockedChatIds: ["blocked-room"],
+      triggerKeywords: ["webot"], botNames: ["Webot"],
+      groupPolicies: { room: { ignoredSenderIds: ["owner", "ignored-user"] } },
+    }] },
+  });
+  const message = {
+    transport: "pad", sourceId: "small", selfId: "owner", senderId: "owner",
+    direction: "outgoing", chatType: "group", chatId: "room", mentions: [],
+    text: "@webot 看看",
+  };
+  assert.equal(acceptedMessage(message, c).accepted, true);
+  const quote = {
+    ...message,
+    text: "[引用回复] @webot 看看\n引用：原问题",
+    reference: { messageId: "original-question", text: "原问题" },
+  };
+  for (const input of [quote, { ...quote, app: { title: "@webot 看看" } }]) {
+    assert.deepEqual(acceptedMessage(input, c), {
+      accepted: true, text: "[引用回复] 看看\n引用：原问题",
+    });
+  }
+  for (const input of [
+    { ...message, text: "普通聊天" },
+    { ...message, text: "【AI】@webot 回复" },
+    { ...quote, text: "[引用回复] 普通回复\n引用：@webot 看看" },
+    { ...message, senderId: "ignored-user", senderName: "Owner" },
+    { ...message, senderId: "owner", direction: "incoming" },
+  ]) {
+    assert.equal(acceptedMessage(input, c).reason, "group-sender-ignored");
+  }
+  assert.equal(acceptedMessage({ ...message, senderId: "other-owner" }, c).reason, "pad-outgoing");
+  assert.equal(acceptedMessage({ ...message, chatId: "other-room" }, c).reason, "chat-not-allowed");
+  assert.equal(acceptedMessage({ ...message, chatId: "blocked-room" }, c).reason, "chat-blocked");
+  c.pad.sources[0].blockedSenderIds.add("owner");
+  assert.equal(acceptedMessage(message, c).reason, "sender-blocked");
+  c.pad.sources[0].blockedSenderIds.clear();
+  c.pad.sources[0].allowSelf = false;
+  assert.equal(acceptedMessage(message, c).reason, "group-sender-ignored");
+});
+
 test("isolated peer ingress does not trigger the primary account or echo its own reply", () => {
   const sourceConfig = loadConfig({}, {
     pad: { sources: [
