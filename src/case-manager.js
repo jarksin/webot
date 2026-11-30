@@ -37,8 +37,7 @@ function oversizedAttachmentFailure(error) {
 }
 
 function commandNeedsIdleWorker(command) {
-  return command?.type === "clear" || command?.type === "stop" ||
-    (command?.type === "backend" && ["set", "reset"].includes(command.action));
+  return command?.type === "clear" || command?.type === "stop";
 }
 
 function completedDraftText(text) {
@@ -1089,9 +1088,12 @@ export class CaseManager {
     const result = await applyControlCommand({
       command: { type: "clear", action: "reset" },
       caseId, caseStore: this.caseStore, sessionStore: this.sessionStore,
-      config: this.config.assistant,
+      config: assistantConfigForMessage(
+        this.config.assistant,
+        this.caseStore.latestMessage(caseId)?.message || {},
+      ),
     });
-    this.caseStore.addProgress(caseId, 0, "后台 Clear：上下文与模型/effort 覆盖已清除，保留后端选择");
+    this.caseStore.addProgress(caseId, 0, "后台 Clear：上下文与模型/effort 覆盖已清除，已恢复默认模型");
     return result;
   }
 

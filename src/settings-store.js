@@ -14,6 +14,19 @@ function clone(value) {
   return structuredClone(value || {});
 }
 
+function singleCodexSettings(settings) {
+  const assistant = settings.assistant;
+  if (!assistant) return settings;
+  const profile = assistant.backends?.[assistant.defaultBackend];
+  if (profile) {
+    assistant.codexHome = profile.codexHome;
+    assistant.cpaSshHost = profile.cpaSshHost || "";
+  }
+  delete assistant.defaultBackend;
+  delete assistant.backends;
+  return settings;
+}
+
 function preserveSecrets(next, previous) {
   if (next === undefined) return clone(previous);
   if (Array.isArray(next)) {
@@ -69,7 +82,9 @@ export class SettingsStore {
 
   async load() {
     try {
-      this.settings = JSON.parse(await fs.readFile(this.file, "utf8"));
+      this.settings = singleCodexSettings(
+        JSON.parse(await fs.readFile(this.file, "utf8")),
+      );
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
       this.settings = {};
@@ -90,7 +105,7 @@ export class SettingsStore {
   }
 
   merged(next) {
-    return preserveSecrets(clone(next), this.settings);
+    return singleCodexSettings(preserveSecrets(clone(next), this.settings));
   }
 
   async save(next) {

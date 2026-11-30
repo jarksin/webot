@@ -1718,7 +1718,7 @@ document.addEventListener("click", async (event) => {
       showNotice(result.text);
     } else if (action === "clear-case") {
       const target = event.target.closest("[data-case-id]");
-      if (!confirm("清除当前上下文和模型/effort 覆盖，保留后端选择及历史记录，继续吗？")) return;
+      if (!confirm("清除当前上下文和模型/effort 覆盖，恢复后台默认模型并保留历史记录，继续吗？")) return;
       const result = await api("/api/admin/case/clear", {
         method: "POST",
         body: JSON.stringify({ caseId: target.dataset.caseId }),

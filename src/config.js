@@ -149,8 +149,6 @@ export function loadConfig(env = process.env, settings = {}) {
       allowSelf,
     },
     assistant: {
-      defaultBackend: String(assistantSettings.defaultBackend || "").trim(),
-      backends: assistantSettings.backends || {},
       mode: value(assistantSettings.mode, env.WEBOT_ASSISTANT || "codex"),
       systemPrompt: value(
         assistantSettings.systemPrompt,
@@ -196,6 +194,7 @@ export function loadConfig(env = process.env, settings = {}) {
         assistantSettings.codexHome,
         env.WEBOT_CODEX_HOME || env.CODEX_HOME || path.join(os.homedir(), ".codex"),
       ),
+      cpaSshHost: String(assistantSettings.cpaSshHost || "").trim(),
       workingDirectory: workingDirectory(
         env,
         assistantSettings,

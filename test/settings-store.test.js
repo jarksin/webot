@@ -202,6 +202,51 @@ test("loads separate Codex defaults for self chats and other conversations", () 
   assert.equal(config.assistant.otherReasoningEffort, "medium");
 });
 
+test("upgrades backend profiles to one connection without overriding configured models", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-single-settings-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, "settings.json");
+  const original = {
+    assistant: {
+      codexHome: "/tmp/unused-home",
+      selfCodexModel: "self-model",
+      otherCodexModel: "other-model",
+      llmApiKey: "synthetic-secret",
+      defaultBackend: "primary",
+      backends: {
+        primary: {
+          codexHome: "/tmp/selected-home",
+          codexModel: "obsolete-profile-model",
+          cpaSshHost: "registration-host",
+        },
+        alternate: { codexHome: "/tmp/alternate-home" },
+      },
+    },
+  };
+  await fs.writeFile(file, JSON.stringify(original));
+  const store = new SettingsStore(file);
+  const loaded = await store.load();
+  assert.deepEqual(loaded.assistant, {
+    codexHome: "/tmp/selected-home",
+    selfCodexModel: "self-model",
+    otherCodexModel: "other-model",
+    llmApiKey: "synthetic-secret",
+    cpaSshHost: "registration-host",
+  });
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), original);
+  const config = loadConfig({}, loaded);
+  assert.equal(config.assistant.codexHome, "/tmp/selected-home");
+  assert.equal(config.assistant.cpaSshHost, "registration-host");
+  assert.equal("backends" in serializeConfig(config).assistant, false);
+  assert.equal("defaultBackend" in serializeConfig(config).assistant, false);
+  await store.save({ assistant: { otherCodexModel: "new-default", llmApiKey: "" } });
+  const persisted = JSON.parse(await fs.readFile(file, "utf8"));
+  assert.equal(persisted.assistant.otherCodexModel, "new-default");
+  assert.equal(persisted.assistant.llmApiKey, "synthetic-secret");
+  assert.equal("backends" in persisted.assistant, false);
+  assert.equal("defaultBackend" in persisted.assistant, false);
+});
+
 test("new installations use an isolated workspace under the data directory", () => {
   const config = loadConfig({
     WEBOT_DATA_DIR: "/tmp/webot-user-data",

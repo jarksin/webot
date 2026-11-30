@@ -10,7 +10,6 @@ import {
 } from "./codex-session-progress.js";
 import { parseCodexSessionUsage } from "./codex-usage.js";
 import { assistantConfigForMessage } from "./assistant-routing.js";
-import { backendConfig } from "./assistant-backends.js";
 import { runCodexAppServer } from "./codex-app-server.js";
 import { modelImages } from "./inbound-images.js";
 import {
@@ -235,7 +234,7 @@ export function childEnvironment(config = {}, env = process.env) {
   const configText = readText(files.configFile);
   const auth = readJson(files.authFile);
   const output = { ...env, CODEX_HOME: files.home };
-  if (config.isolatedBackendAuth) {
+  if (fs.existsSync(files.authFile)) {
     delete output.OPENAI_BASE_URL;
     for (const key of ["OPENAI_API_KEY", ...providerEnvKeys(configText)]) {
       delete output[key];
@@ -913,10 +912,7 @@ export function createCodexProvider(config, options = {}) {
       onItem,
       runtimeOverrides = {},
     }) {
-      const routedConfig = backendConfig(
-        assistantConfigForMessage(config, message),
-        runtimeOverrides.backend,
-      );
+      const routedConfig = assistantConfigForMessage(config, message);
       const effectiveConfig = {
         ...routedConfig,
         codexModel:

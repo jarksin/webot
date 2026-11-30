@@ -151,7 +151,7 @@ test("adds requested available models without replacing existing entries", async
   );
 });
 
-test("catalog operations on isolated backends never inherit another backend key", async (t) => {
+test("catalog operations use local authentication without inheriting another key", async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "webot-catalog-auth-"));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   await fs.writeFile(path.join(home, "config.toml"),
@@ -159,7 +159,7 @@ test("catalog operations on isolated backends never inherit another backend key"
   await fs.writeFile(path.join(home, "auth.json"), '{"OPENAI_API_KEY":"profile-key"}');
   await fs.writeFile(path.join(home, "catalog.json"),
     JSON.stringify({ models: [template("gpt-test")] }));
-  const config = { codexHome: home, isolatedBackendAuth: true };
+  const config = { codexHome: home };
   const env = { OPENAI_API_KEY: "unrelated-key" };
   const options = { fetch: async (_url, init) => {
     assert.equal(init.headers.authorization, "Bearer profile-key");

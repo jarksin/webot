@@ -418,6 +418,13 @@ export class CaseStore {
     if (recoverInterruptedRuns) {
       const recoveredAt = now();
       this.db.exec(`
+      BEGIN;
+      UPDATE worker_sessions SET codex_session_id=''
+      WHERE case_id IN (
+        SELECT substr(key, length('assistant_backend:') + 1)
+        FROM runtime_settings WHERE key GLOB 'assistant_backend:*'
+      );
+      DELETE FROM runtime_settings WHERE key GLOB 'assistant_backend:*';
       INSERT INTO progress(case_id, run_count, level, message, created_at)
       SELECT case_id, run_count, 'warn',
         'Webot 重启中断了 worker，Case 已恢复为待处理',
@@ -431,6 +438,7 @@ export class CaseStore {
       UPDATE cases
       SET status='new', last_error='', updated_at=${recoveredAt}
       WHERE status='running';
+      COMMIT;
       `);
     }
     this.groupContextWrites = 0;

@@ -15,7 +15,11 @@ async function fixture(t) {
   const sessionStore = new SessionStore(path.join(directory, "sessions"));
   const config = loadConfig({}, {
     caseManagement: { autoRun: false, autoSend: false },
-    assistant: { codexModel: "gpt-6.1-sol" },
+    assistant: {
+      codexModel: "gpt-legacy",
+      selfCodexModel: "gpt-self",
+      otherCodexModel: "company-gpt-6.1-sol",
+    },
     pad: { sources: [{ id: "small", selfId: "bot", ignoreAllowlist: true }] },
   });
   const requests = [];
@@ -31,26 +35,25 @@ async function fixture(t) {
   return { manager, caseStore, sessionStore, config, message, requests };
 }
 
-test("admin Clear discards pending context and overrides, retains records/backend, and prevents old task replay", async (t) => {
+test("admin Clear restores the configured model, retains records, and prevents old task replay", async (t) => {
   const { manager, caseStore, sessionStore, message, requests, config } = await fixture(t);
   const old = message("old task");
   const { caseId } = await manager.receive(old);
   caseStore.startRun(caseId);
   caseStore.finishRun(caseId, "replied");
   caseStore.db.prepare("update worker_sessions set codex_session_id='old-session', model='company-gpt-6.1-sol' where case_id=?").run(caseId);
-  caseStore.setRuntimeSetting(`assistant_model:${caseId}`, "company-gpt-6.1-sol");
+  caseStore.setRuntimeSetting(`assistant_model:${caseId}`, "temporary-model");
   caseStore.setRuntimeSetting(`assistant_effort:${caseId}`, "low");
-  caseStore.setRuntimeSetting(`assistant_backend:${caseId}`, "default");
   manager.queue.push(caseId);
   const result = await manager.clearContext(caseId);
   assert.match(result.text, /已清理当前会话/);
+  assert.match(result.text, /已恢复默认模型：company-gpt-6.1-sol/);
   assert.deepEqual(await sessionStore.history(caseId), []);
   assert.equal(caseStore.workerSession(caseId).codex_session_id, "");
   assert.equal(caseStore.workerSession(caseId).status, "replied");
   assert.equal(caseStore.caseRow(caseId).status, "replied");
   assert.equal(caseStore.runtimeSetting(`assistant_model:${caseId}`, ""), "");
   assert.equal(caseStore.runtimeSetting(`assistant_effort:${caseId}`, ""), "");
-  assert.equal(caseStore.runtimeSetting(`assistant_backend:${caseId}`, ""), "default");
   assert.equal(caseStore.detail(caseId).messages.length, 1);
   assert.equal(caseStore.pendingMessages(caseId, caseStore.workerSession(caseId).last_processed_message_id).length, 0);
   assert.equal(manager.queue.length, 0);
@@ -63,12 +66,11 @@ test("admin Clear discards pending context and overrides, retains records/backen
   assert.equal(requests[0].message.text, "new task");
   assert.equal(requests[0].history.some((item) => item.content === "old task"), false);
 
-  caseStore.deleteRuntimeSetting(`assistant_backend:${caseId}`);
   const app = new WebotApplication({});
   app.caseStore = caseStore;
   app.config = config;
   const detail = app.caseDetail(caseId);
-  assert.equal(detail.nextRuntime.model, "gpt-6.1-sol");
+  assert.equal(detail.nextRuntime.model, "company-gpt-6.1-sol");
   assert.equal(detail.nextRuntime.modelSource, "default");
 });
 
