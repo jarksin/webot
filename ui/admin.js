@@ -1002,7 +1002,7 @@ function assistantMarkup() {
           ${field("API Key", "assistant-api-key", "", { type: "password", note: assistant.llmApiKeyConfigured ? "已配置" : "" })}
           ${field("Webhook URL", "assistant-webhook-url", assistant.webhookUrl, { full: true })}
           ${field("Webhook Token", "assistant-webhook-token", "", { type: "password", note: assistant.webhookTokenConfigured ? "已配置" : "" })}
-          ${field("System Prompt", "assistant-prompt", assistant.systemPrompt, { textarea: true, full: true, note: "Codex 模式下作为 developer_instructions 生效" })}
+          ${field("System Prompt", "assistant-prompt", assistant.systemPrompt, { textarea: true, full: true, note: "可选：补充个性化偏好；留空使用 Codex 默认行为。" })}
         </div>
         <div class="release-row"><span>本机配置</span><strong>${codex.configPresent ? "已读取" : "未找到"} · ${codex.authPresent ? "认证已就绪" : "认证未就绪"}</strong></div>
         <div class="release-row"><span>生效配置文件</span><code>${escapeHtml(codex.configFile || "未设置")}</code></div>

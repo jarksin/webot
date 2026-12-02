@@ -254,6 +254,15 @@ model override. Former per-session backend selections are removed and their
 Codex continuations are reset; chat histories and credential files are retained.
 Keep configuration and credentials outside the repository.
 
+Webot runs the native Codex app-server with its model instructions and tools.
+Its additional instructions cover requester permissions, messaging delivery,
+and service lifecycle; System Prompt is empty by default. Ordinary replies use
+natural text or Markdown. JSON envelopes are reserved for attachment delivery,
+scoped attachment/knowledge requests, and intentional silence. Attachment
+instructions are included only when the conversation contains files.
+Desktop-specific integrations still require their own tools and connections;
+prompt changes do not provide the Codex desktop app's integrations.
+
 ## Self-Iteration and Guarded Reload
 
 In **source mode**, Codex runs from the Webot repository by default. The

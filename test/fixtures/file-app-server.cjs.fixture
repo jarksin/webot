@@ -11,7 +11,7 @@ lines.on("line", (line) => {
   }
   if (request.method === "turn/start") {
     const prompt = request.params.input[0]?.text || "";
-    const continuation = prompt.includes("Framework attachment read results, requested by you.");
+    const continuation = prompt.includes("Framework attachment read results");
     if (!continuation && prompt.includes("Read this Markdown attachment")) {
       send({ id: request.id, error: { message: "file text was eagerly inserted" } });
       return;

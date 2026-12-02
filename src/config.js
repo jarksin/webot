@@ -152,8 +152,7 @@ export function loadConfig(env = process.env, settings = {}) {
       mode: value(assistantSettings.mode, env.WEBOT_ASSISTANT || "codex"),
       systemPrompt: value(
         assistantSettings.systemPrompt,
-        env.WEBOT_SYSTEM_PROMPT ||
-          "You are a concise and helpful WeChat assistant.",
+        env.WEBOT_SYSTEM_PROMPT || "",
       ),
       historyTurns: integer(
         value(assistantSettings.historyTurns, env.WEBOT_HISTORY_TURNS),

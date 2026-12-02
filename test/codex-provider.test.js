@@ -14,6 +14,33 @@ import {
   createJsonlTail,
   parseCodexSessionProgressLine,
 } from "../src/codex-session-progress.js";
+import { loadConfig } from "../src/config.js";
+
+test("ordinary Codex conversations preserve natural replies without attachment instructions", async () => {
+  const config = loadConfig({ WEBOT_CODEX_BIN: process.execPath }).assistant;
+  assert.equal(config.systemPrompt, "");
+  const reply = "已完成检查。\n\n- 网络正常\n- 配置已更新";
+  const provider = createCodexProvider(config, {
+    requesterAccess: () => "owner",
+    readAgentPolicy: async () => "Keep requester permissions isolated.",
+    async runCodex(_config, request) {
+      assert.match(request.instancePolicy, /Reply naturally in plain text or Markdown/);
+      assert.match(request.instancePolicy, /Keep requester permissions isolated/);
+      assert.doesNotMatch(request.instancePolicy, /Return exactly one JSON object|read_files|convert_audio|process_files/);
+      assert.doesNotMatch(request.prompt, /read_files|convert_audio|process_files/);
+      return { text: reply, sessionId: "persistent-session" };
+    },
+  });
+  for (const codexSessionId of ["", "persistent-session"]) {
+    const result = await provider.reply({
+      caseId: "plain", codexSessionId,
+      message: { text: "继续检查" }, history: [],
+    });
+    assert.equal(result.text, reply);
+    assert.equal(result.sessionId, "persistent-session");
+    assert.deepEqual(result.artifacts, []);
+  }
+});
 
 test("fresh sessions retain interleaved answers with legacy and identified queued history", async () => {
   for (const identified of [false, true]) {
