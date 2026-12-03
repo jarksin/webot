@@ -260,6 +260,8 @@ and service lifecycle; System Prompt is empty by default. Ordinary replies use
 natural text or Markdown. JSON envelopes are reserved for attachment delivery,
 scoped attachment/knowledge requests, and intentional silence. Attachment
 instructions are included only when the conversation contains files.
+Codex conversation titles follow the private-chat or group name saved by Webot,
+including named-session suffixes, on both new and resumed turns.
 Desktop-specific integrations still require their own tools and connections;
 prompt changes do not provide the Codex desktop app's integrations.
 

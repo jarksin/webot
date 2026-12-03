@@ -2,6 +2,7 @@
 const readline = require("node:readline");
 const lines = readline.createInterface({ input: process.stdin });
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+let titleSet = false;
 lines.on("line", (line) => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
@@ -9,7 +10,14 @@ lines.on("line", (line) => {
   if (request.method === "thread/start" || request.method === "thread/resume") {
     result = { thread: { id: "image-test-thread" } };
   }
+  if (request.method === "thread/name/set") {
+    titleSet = request.params.threadId === "image-test-thread" && request.params.name === "Support group";
+  }
   if (request.method === "turn/start") {
+    if (!titleSet) {
+      send({ id: request.id, error: { message: "conversation title missing before turn" } });
+      return;
+    }
     const input = request.params.input;
     if (input[0]?.type !== "text" || input[1]?.type !== "localImage" ||
         input[1]?.path !== "/test/image.png") {

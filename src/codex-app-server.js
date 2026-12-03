@@ -245,6 +245,9 @@ export async function runCodexAppServer(config, request) {
     if (aborted) throw new Error("Codex worker stopped");
     threadId = clean(thread?.thread?.id) || clean(request.sessionId);
     if (!threadId) throw new Error("Codex app-server returned no thread id");
+    if (clean(request.title)) {
+      await client.request("thread/name/set", { threadId, name: clean(request.title) });
+    }
     const started = await client.request("turn/start", {
       threadId,
       input: codexImageInput(request.prompt, request.images),

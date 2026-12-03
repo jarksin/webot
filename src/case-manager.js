@@ -773,6 +773,7 @@ export class CaseManager {
       this.caseStore.addProgress(caseId, session.run_count, "正在生成 draft");
       const providerRequest = {
         caseId,
+        conversationTitle: this.caseStore.caseRow(caseId)?.title || "",
         codexSessionId: previousMessage && this.requesterAccess(previousMessage.message) !== access
           ? "" : session.codex_session_id || "",
         message: currentMessage,

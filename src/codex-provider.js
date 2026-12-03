@@ -899,6 +899,7 @@ export function createCodexProvider(config, options = {}) {
     supportsMediaSteering: true,
     async reply({
       caseId,
+      conversationTitle = "",
       codexSessionId,
       message,
       history,
@@ -974,6 +975,9 @@ export function createCodexProvider(config, options = {}) {
           if (signal?.aborted) throw new Error("Codex worker stopped");
           result = await runner(effectiveConfig, {
             sessionId,
+            title: nonEmpty(conversationTitle) || nonEmpty(message.chatName) ||
+              (message.chatType === "private" ? nonEmpty(message.senderName) : "") ||
+              nonEmpty(message.chatId),
             images: fileReads.length ? [] : images,
             instancePolicy: developerInstructions(
               effectiveConfig,

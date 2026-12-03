@@ -252,6 +252,7 @@ test("app-server sends native image input in fresh and resumed turns", async (t)
       codexBin: binary, codexHome: directory, workingDirectory: directory, timeoutMs: 3000,
     }, {
       sessionId,
+      title: "Support group",
       prompt: "Read the screenshot.",
       images: [{ path: "/test/image.png" }],
     });

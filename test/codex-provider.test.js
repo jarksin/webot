@@ -24,6 +24,7 @@ test("ordinary Codex conversations preserve natural replies without attachment i
     requesterAccess: () => "owner",
     readAgentPolicy: async () => "Keep requester permissions isolated.",
     async runCodex(_config, request) {
+      assert.equal(request.title, "Support group / releases");
       assert.match(request.instancePolicy, /Reply naturally in plain text or Markdown/);
       assert.match(request.instancePolicy, /Keep requester permissions isolated/);
       assert.doesNotMatch(request.instancePolicy, /Return exactly one JSON object|read_files|convert_audio|process_files/);
@@ -33,6 +34,7 @@ test("ordinary Codex conversations preserve natural replies without attachment i
   });
   for (const codexSessionId of ["", "persistent-session"]) {
     const result = await provider.reply({
+      conversationTitle: "Support group / releases",
       caseId: "plain", codexSessionId,
       message: { text: "继续检查" }, history: [],
     });
