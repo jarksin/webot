@@ -10,6 +10,7 @@ import { CaseStore } from "../src/case-store.js";
 import { CaseManager } from "../src/case-manager.js";
 import { SessionStore } from "../src/session-store.js";
 import { createCodexProvider } from "../src/codex-provider.js";
+import { markHydratedImage, modelImages } from "../src/inbound-images.js";
 
 function config(groupOverrides = {}) {
   return loadConfig({}, {
@@ -667,6 +668,59 @@ test("a group batch includes other users and later non-triggering supplements wi
   ]);
   assert.equal(store.workerSession(first.caseId).last_processed_message_id, 2);
   assert.equal(manager.idle(), true);
+});
+
+test("mention batches carry later images and files with the same frozen cutoff as text", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-batch-media-"));
+  const store = new CaseStore(path.join(directory, "case.sqlite"));
+  const calls = [];
+  const downloaded = [];
+  const manager = new CaseManager({
+    config: config({ listenAll: false }), caseStore: store,
+    sessionStore: new SessionStore(path.join(directory, "sessions")),
+    hydratePadMedia: async (msg) => {
+      downloaded.push(msg.messageId);
+      // Media loading may take time; later arrivals belong to the next batch.
+      if (msg.messageId === "screenshot") {
+        t.mock.timers.tick(1000);
+        store.ingestGroupContext(message("too-late", "later unrelated text"));
+      }
+      return { ...msg, attachments: msg.attachments?.map((attachment) =>
+        attachment.kind === "image"
+          ? markHydratedImage(attachment, { localPath: "/cache/screenshot.png" })
+          : attachment) };
+    },
+    provider: { async reply(request) { calls.push(request); return { text: "answer" }; } },
+    transports: {}, logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => { manager.stopAll(); store.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  await manager.receive(message("summon", "@bot", { mentions: ["bot"] }));
+  t.mock.timers.tick(2000);
+  for (const [id, kind, extra] of [
+    ["foreign", "image", { senderId: "someone-else" }],
+    ["screenshot", "image", {}],
+    ["log", "file", {}],
+    ["other-room", "image", { chatId: "other", conversationId: "group:small:other" }],
+    ["future", "image", { timestamp: Date.now() + 60_000 }],
+  ]) {
+    const msg = message(id, `[${kind}]`, { attachments: [{ kind }], ...extra });
+    store.ingestSyncedMessage(msg);
+    await manager.receive(msg);
+  }
+  t.mock.timers.tick(6000);
+  await manager.receive(message("detail", "the screenshot shows the failure"));
+  t.mock.timers.tick(2000);
+  await Promise.all(manager.runPromises.values());
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].mediaContext.map((row) => row.message_id), ["screenshot", "log"]);
+  assert.deepEqual(modelImages(calls[0].message, calls[0].mediaContext), [
+    { path: "/cache/screenshot.png", messageId: "screenshot" },
+  ]);
+  assert.ok(calls[0].conversationContext.some((row) => row.message_id === "detail"));
+  assert.ok(!calls[0].conversationContext.some((row) => ["too-late", "future"].includes(row.message_id)));
+  assert.ok(!downloaded.includes("foreign"));
+  assert.ok(!downloaded.includes("other-room"));
 });
 
 test("support scope is trusted configuration and does not expose owner knowledge or owner identity", async () => {

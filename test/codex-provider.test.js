@@ -15,6 +15,48 @@ import {
   parseCodexSessionProgressLine,
 } from "../src/codex-session-progress.js";
 
+test("disabled knowledge is neither searched nor advertised, including stale session requests", async () => {
+  const requests = [];
+  let searches = 0;
+  const provider = createCodexProvider({ codexBin: process.execPath }, {
+    knowledgeEnabled: false,
+    async searchKnowledge() { searches += 1; return [{ title: "stale", content: "hint" }]; },
+    async runCodex(_config, request) {
+      requests.push(request);
+      return {
+        sessionId: "existing",
+        text: requests.length === 1
+          ? '{"search_knowledge":"remembered tool from an earlier turn"}'
+          : '{"reply_text":"source-backed answer","attachments":[]}',
+      };
+    },
+  });
+  const result = await provider.reply({
+    caseId: "no-knowledge", codexSessionId: "existing",
+    message: { text: "diagnose this" }, history: [],
+  });
+  assert.equal(result.text, "source-backed answer");
+  assert.equal(searches, 0);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((request) => !request.instancePolicy.includes("search_knowledge")));
+  assert.doesNotMatch(requests[0].prompt, /Knowledge hints/);
+  assert.match(requests[1].prompt, /No matching approved knowledge/);
+});
+
+test("ordinary replies use native text without advertising unavailable attachment reads", async () => {
+  let request;
+  const provider = createCodexProvider({ codexBin: process.execPath }, {
+    async runCodex(_config, input) { request = input; return "A checked, natural reply."; },
+  });
+  const result = await provider.reply({
+    caseId: "natural", message: { text: "what does this error mean?" }, history: [],
+  });
+  assert.equal(result.text, "A checked, natural reply.");
+  assert.match(request.instancePolicy, /Reply naturally in plain text/);
+  assert.match(request.instancePolicy, /When delivering attachments, return one JSON object/);
+  assert.doesNotMatch(request.instancePolicy, /Return exactly one JSON object|read_files/);
+});
+
 test("fresh sessions retain interleaved answers with legacy and identified queued history", async () => {
   for (const identified of [false, true]) {
     const history = [

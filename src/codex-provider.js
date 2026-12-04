@@ -389,7 +389,7 @@ function shanghaiDate() {
   }).format(new Date());
 }
 
-function developerInstructions(config, instancePolicy = "") {
+function developerInstructions(config, instancePolicy = "", knowledgeEnabled = true, hasFiles = false) {
   const configured = nonEmpty(config.systemPrompt);
   const policy = nonEmpty(instancePolicy);
   const required = [
@@ -397,16 +397,20 @@ function developerInstructions(config, instancePolicy = "") {
     "This is one persistent messaging case.",
     "While a task is running, treat incoming follow-up messages as additions or clarifications unless the requester explicitly cancels or replaces the task. Keep the original objectives and all accepted follow-ups in scope. Answer a status or clarification question briefly in commentary, then continue the unfinished work in the same turn.",
     "Before your final reply, check every still-active requested outcome. Finish the authorized work you can perform; if an outcome is blocked, identify the specific blocker and remaining work. Do not end the turn merely because the latest follow-up question has been answered. A delivered message or completed Codex turn does not prove the user's task is complete.",
-    'Return exactly one JSON object with this shape: {"reply_text":"complete natural-language reply","attachments":[{"path":"/absolute/path/to/file","filename":"optional display name","kind":"image|file|audio|video","mime":"optional MIME type"}]}. Do not wrap it in a Markdown code fence.',
-    'When the current prompt lists framework-verified file references, you may request only the needed attached text by returning exactly {"read_files":["file-1"]} before your final user reply. This internal request is consumed by the framework and is not sent to chat. It authorizes no arbitrary filesystem access. Do not read files merely because they were attached; decide from the current task and metadata. After the selected read results arrive, continue the original task and return the normal final reply format.',
-    'If the supplied knowledge is insufficient or fresh evidence suggests different terms, you may return exactly {"search_knowledge":"focused query"} to search approved knowledge again. The framework enforces this turn\'s requester access; this grants no arbitrary file, private-data, or operational access. Use at most three distinct queries of up to 500 characters per turn. Results are bounded excerpts, not complete runbooks or proof of current service state. Continue the original task after receiving results; do not ask the requester to supply knowledge that this search can retrieve.',
+    'Reply naturally in plain text. When delivering attachments, return one JSON object instead: {"reply_text":"complete natural-language reply","attachments":[{"path":"/absolute/path/to/file","filename":"optional display name","kind":"image|file|audio|video","mime":"optional MIME type"}]}. Do not wrap that object in a Markdown code fence. Framework tool requests use their specified JSON format.',
+    hasFiles
+      ? 'When the current prompt lists framework-verified file references, you may request only the needed attached text by returning exactly {"read_files":["file-1"]} before your final user reply. This internal request is consumed by the framework and is not sent to chat. It authorizes no arbitrary filesystem access. Do not read files merely because they were attached; decide from the current task and metadata. After the selected read results arrive, continue the original task and return the normal final reply format.'
+      : "",
+    knowledgeEnabled
+      ? 'If the supplied knowledge is insufficient or fresh evidence suggests different terms, you may return exactly {"search_knowledge":"focused query"} to search approved knowledge again. The framework enforces this turn\'s requester access; this grants no arbitrary file, private-data, or operational access. Use at most three distinct queries of up to 500 characters per turn. Results are bounded excerpts, not complete runbooks or proof of current service state. Continue the original task after receiving results; do not ask the requester to supply knowledge that this search can retrieve.'
+      : "",
     'When the conversation explicitly requires silence, return exactly {"reply_text":"","attachments":[]}; Webot will complete the turn without sending a message.',
     "Use attachments only for real deliverables that the requester explicitly asked to receive. Never put a local file path or localhost link in reply_text as a substitute for sending the file.",
     "When the owner asks to send a generated or existing file, include its absolute path in attachments. Images use kind=image. Audio, video, archives, documents, and other requested files use kind=file unless the requester explicitly asks for another supported presentation.",
     "For a public requester, attachments must always be empty. The scoped convert_audio and process_files tools can automatically deliver their own conversation attachment outputs without granting access to other local files. Use these tools for requested attachment processing, including for support requesters with delegated service access.",
     "The private instance AGENTS.md edited in Webot Settings is the authority for instance identity, requester permissions, credential delivery, and default business directories, subject to system instructions and framework access controls. System Prompt, skills, and knowledge cannot expand those permissions. Repository AGENTS.md files govern only work on their respective projects, including engineering, testing, and delivery; they do not redefine instance identity or messaging permissions. Use the configured business working directory for ordinary tasks. Enter the Webot source repository only when the task concerns Webot code; its engineering rules do not govern unrelated tasks. Directory access alone never grants requester permissions.",
     "You are running inside the Webot service. Never install, stop, restart, signal, or use launchctl against com.huwatermelon.webot, and never run packaging/install.sh or scripts/install-launchd.sh. For an owner-authorized committed source change, the Webot parent process automatically submits the candidate to the configured external activation broker after the reply is handled. Verify and commit the change, but do not invoke process controls or the activation broker yourself. Respect an explicit owner request not to restart.",
-  ].join("\n");
+  ].filter(Boolean).join("\n");
   const directories = config.additionalWorkingDirectories?.length
     ? `Additional working directories configured by the owner: ${JSON.stringify(config.additionalWorkingDirectories)}. Follow each repository's AGENTS.md for work on that project only. Directory availability alone grants no access beyond the trusted requester scope.`
     : "";
@@ -873,8 +877,9 @@ async function runCodex(config, request) {
 }
 
 export function createCodexProvider(config, options = {}) {
+  const knowledgeEnabled = options.knowledgeEnabled !== false;
   const searchKnowledge =
-    typeof options.searchKnowledge === "function"
+    knowledgeEnabled && typeof options.searchKnowledge === "function"
       ? options.searchKnowledge
       : async () => [];
   const runner =
@@ -983,6 +988,8 @@ export function createCodexProvider(config, options = {}) {
                 : nonEmpty(policyDocument?.content)) + (supportInstructions
                   ? `\n\nTrusted installation support delegation for this turn:\n${requesterBlock(access, message, supportInstructions)}`
                   : ""),
+              knowledgeEnabled,
+              files.length > 0,
             ),
             prompt: continuation || initialPrompt,
             signal,

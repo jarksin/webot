@@ -738,9 +738,14 @@ export class CaseManager {
         })
         .filter(Boolean)
         .join("\n");
+      const includeLaterObserved =
+        boundary < 0 && groupPolicyForMessage(this.config, trigger.message)?.batchWindowMs > 0;
+      // Freeze one cutoff before hydration so text and media see the same batch.
+      const observedThrough = includeLaterObserved ? Date.now() : undefined;
       const mediaContext = await this.hydrateTelegramMediaContext(
         this.caseStore.mediaContextBefore(trigger.message, {
           caseId,
+          observedThrough,
           includeSupportFile: access === "support" && trigger.message.chatType === "group",
           excludeMessageIds: pending.map((item) => item.message_id),
           afterMessageId: this.caseStore.messageByRowId(caseId, Number(
@@ -766,8 +771,8 @@ export class CaseManager {
           caseId,
           afterMessageId: previousMessage?.message_id || "",
           excludeMessageIds: pending.map((item) => item.message_id),
-          includeLaterObserved:
-            boundary < 0 && groupPolicyForMessage(this.config, trigger.message)?.batchWindowMs > 0,
+          includeLaterObserved,
+          observedThrough,
         },
       );
       this.caseStore.addProgress(caseId, session.run_count, "正在生成 draft");

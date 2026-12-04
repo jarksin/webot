@@ -216,6 +216,7 @@ export class WebotApplication {
         requesterAccess: accessForMessage,
         supportInstructionsForMessage: (message) =>
           groupPolicyForMessage(config, message)?.supportInstructions || "",
+        knowledgeEnabled: config.knowledgeBase.enabled,
         searchKnowledge: (query, context) =>
           this.knowledgeBase.search(query, context),
         readAgentPolicy: () => this.workspacePolicy.read(),
