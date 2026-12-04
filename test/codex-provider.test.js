@@ -451,11 +451,16 @@ test("active follow-ups retain the initiating task and permit explicit cancellat
   const completion = new Promise((resolve) => { finish = resolve; });
   const inputs = [];
   const provider = createCodexProvider(
-    { codexBin: binary, codexHome: directory },
+    {
+      codexBin: binary,
+      codexHome: directory,
+      systemPrompt: "Instance-defined follow-up policy.",
+    },
     {
       runCodex: async (_config, request) => {
-        assert.match(request.instancePolicy, /continue the unfinished work in the same turn/);
-        assert.match(request.instancePolicy, /check every still-active requested outcome/);
+        assert.match(request.instancePolicy, /Instance-defined follow-up policy/);
+        assert.doesNotMatch(request.instancePolicy, /continue the unfinished work in the same turn/);
+        assert.doesNotMatch(request.instancePolicy, /check every still-active requested outcome/);
         request.onActiveTurn({
           async steer(text, messageId) {
             inputs.push({ text, messageId });
