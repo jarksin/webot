@@ -26,4 +26,18 @@ test("fresh and resumed turns deliver the current policy as trusted application 
   assert.equal(first.text, "POLICY_A");
   assert.equal(second.text, "POLICY_B");
   assert.equal(second.sessionId, first.sessionId);
+  for (const updatedPolicy of ["OWNER_POLICY", undefined]) {
+    let steering;
+    const upgraded = await runCodexAppServer(config, {
+      sessionId: first.sessionId,
+      prompt: "wait for steering",
+      instancePolicy: "SUPPORT_POLICY",
+      onActiveTurn(handle) {
+        steering = handle.steer("owner supplement", "owner-message", [], updatedPolicy);
+      },
+    });
+    assert.equal((await steering).accepted, true);
+    assert.equal(upgraded.text, updatedPolicy || "SUPPORT_POLICY");
+    assert.equal(upgraded.sessionId, first.sessionId);
+  }
 });

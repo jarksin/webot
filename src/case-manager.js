@@ -418,6 +418,12 @@ export class CaseManager {
             });
             if (result?.accepted && !activeRun.controller.signal.aborted) {
               activeRun.includeMessage(ingested.messageRow);
+              if (this.requesterAccess(message) === "owner") {
+                activeRun.ownerMessage = {
+                  ...message,
+                  text: [activeRun.ownerMessage?.text, message.text].filter(Boolean).join("\n"),
+                };
+              }
             } else {
               this.rerun.add(ingested.caseId);
             }
@@ -650,7 +656,7 @@ export class CaseManager {
       : null;
     const cutoffMessageId = trigger.id;
     let completionCutoffMessageId = cutoffMessageId;
-    let replyTargetMessageId = trigger.id;
+    let replyTargetMessageId = trigger.message.chatType === "group" ? pending[0].id : trigger.id;
     const session = this.caseStore.startRun(caseId, cutoffMessageId);
     const controller = new AbortController();
     const namedSession = this.caseStore.sessionForTarget(caseId);
@@ -666,7 +672,9 @@ export class CaseManager {
         const id = Number(messageRow || 0);
         if (!id) return;
         completionCutoffMessageId = Math.max(completionCutoffMessageId, id);
-        replyTargetMessageId = Math.max(replyTargetMessageId, id);
+        if (trigger.message.chatType !== "group") {
+          replyTargetMessageId = Math.max(replyTargetMessageId, id);
+        }
       },
     });
     const currentRun = this.running.get(caseId);
@@ -764,6 +772,7 @@ export class CaseManager {
           ? pendingAttachments
           : trigger.message.attachments,
       };
+      if (access === "owner") currentRun.ownerMessage = currentMessage;
       const conversationContext = this.caseStore.groupContextBefore(
         trigger.message,
         {
@@ -830,7 +839,7 @@ export class CaseManager {
       await currentRun.followups;
       const result = normalizedProviderResult(providerResult);
       const reply = String(result?.text || "").trim();
-      const owner = this.requesterAccess(trigger.message) === "owner";
+      const owner = Boolean(currentRun.ownerMessage);
       const artifacts = Array.isArray(result?.artifacts)
         ? result.artifacts.filter((artifact) => owner || isConversationConversion(artifact, trigger.message))
         : [];
@@ -913,8 +922,8 @@ export class CaseManager {
         try {
           const activation = await this.afterOwnerRun({
             caseId,
-            message: currentMessage,
-            sourceId: currentMessage.sourceId,
+            message: currentRun.ownerMessage,
+            sourceId: currentRun.ownerMessage.sourceId,
           });
           if (activation?.requested) {
             this.caseStore.addProgress(
@@ -978,12 +987,15 @@ export class CaseManager {
       ? this.caseStore.messageByRowId(caseId, draft.trigger_message_id)
       : this.caseStore.latestMessage(caseId);
     if (!target) throw new Error("case has no reply target");
+    const completedThrough = draft.input_cutoff_message_id
+      ? this.caseStore.messageByRowId(caseId, draft.input_cutoff_message_id) || target
+      : target;
     const handoffSenders = target.message.transport === "pad" &&
       target.message.chatType === "group" && this.config.pad
       ? sourceForMessage(this.config, target.message)?.groupHandoffSenderIds
       : null;
     if (target.message.chatType === "group" && handoffSenders?.size &&
-        this.caseStore.groupHandoffAfter(target.message, handoffSenders)) {
+        this.caseStore.groupHandoffAfter(completedThrough.message, handoffSenders)) {
       this.caseStore.supersedeDraft(caseId, draftId);
       this.caseStore.addProgress(caseId, 0, `draft #${draftId} 已取消：群内已接话`);
       return { superseded: true };
@@ -1004,7 +1016,7 @@ export class CaseManager {
         if (
           options.allowOversizeFallback !== false &&
           oversizedAttachmentFailure(error) &&
-          this.requesterAccess(target.message) === "owner"
+          this.requesterAccess(completedThrough.message) === "owner"
         ) {
           try {
             const filename = path.basename(String(

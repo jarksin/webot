@@ -267,13 +267,21 @@ export async function runCodexAppServer(config, request) {
     request.onActiveTurn?.({
       threadId,
       turnId: activeTurnId,
-      async steer(text, clientUserMessageId = "", images = []) {
+      async steer(text, clientUserMessageId = "", images = [], instancePolicy) {
         if (completed || aborted) return { accepted: false, reason: "turn-ended" };
         const result = await client.request("turn/steer", {
           threadId,
           expectedTurnId: activeTurnId,
           input: codexImageInput(clean(text), images),
           clientUserMessageId: clean(clientUserMessageId) || null,
+          ...(instancePolicy === undefined ? {} : {
+            additionalContext: {
+              "webot.instance-policy": {
+                kind: "application",
+                value: clean(instancePolicy),
+              },
+            },
+          }),
         });
         return {
           accepted: clean(result?.turnId) === activeTurnId,

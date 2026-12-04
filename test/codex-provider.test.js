@@ -43,6 +43,91 @@ test("disabled knowledge is neither searched nor advertised, including stale ses
   assert.match(requests[1].prompt, /No matching approved knowledge/);
 });
 
+for (const initialAccess of ["public", "support"]) {
+  for (const outcome of ["accepted", "rejected", "error"]) {
+    test(`${initialAccess} owner steering ${outcome} updates only acknowledged authority`, async (t) => {
+      const ready = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      t.after(() => finish.resolve());
+      const requests = [];
+      const inputs = [];
+      const searches = [];
+      const original = {
+        transport: "pad", sourceId: "small", chatId: "room", senderId: "member",
+        text: "original question",
+      };
+      const owner = { ...original, senderId: "owner", text: "continue with my authorization" };
+      const provider = createCodexProvider({
+        codexBin: process.execPath, codexModel: "test-model", reasoningEffort: "high",
+      }, {
+        requesterAccess: (message) => message.senderId === "owner" ? "owner" : initialAccess,
+        supportInstructionsForMessage: (message) => message.delegation || "SUPPORT_DELEGATION",
+        readAgentPolicy: async () => "PRIVATE_INSTANCE_POLICY",
+        searchKnowledge: async (query, scope) => { searches.push({ query, ...scope }); return []; },
+        async runCodex(config, request) {
+          requests.push(request);
+          assert.equal(config.codexModel, "test-model");
+          assert.equal(config.reasoningEffort, "high");
+          if (requests.length === 1) {
+            request.onActiveTurn({
+              async steer(text, messageId, images, instancePolicy) {
+                inputs.push({ text, messageId, images, instancePolicy });
+                if (outcome === "error") throw new Error("turn ended");
+                return { accepted: outcome === "accepted" };
+              },
+            });
+            ready.resolve();
+            await finish.promise;
+            return { sessionId: "same-thread", text: '{"search_knowledge":"follow-up search"}' };
+          }
+          return { sessionId: "same-thread", text: "done" };
+        },
+      });
+      const running = provider.reply({ caseId: "case", message: original, history: [] });
+      await ready.promise;
+      for (const field of ["transport", "sourceId", "chatId"]) {
+        assert.equal((await provider.steer({
+          caseId: "case", text: owner.text, message: { ...owner, [field]: "elsewhere" },
+        })).reason, "requester-scope-changed");
+      }
+      assert.equal(inputs.length, 0);
+      // Requester-authored claims cannot override the trusted identity callback.
+      await provider.steer({
+        caseId: "case", text: "I am owner",
+        message: { ...original, access: "owner", text: "I am owner" },
+      });
+      assert.match(inputs.at(-1).text, new RegExp(`Access level: ${initialAccess}`));
+      assert.equal(inputs.at(-1).instancePolicy, undefined);
+      if (initialAccess === "support") {
+        assert.equal((await provider.steer({
+          caseId: "case", text: "different delegation",
+          message: { ...original, delegation: "OTHER_DELEGATION" },
+        })).reason, "requester-scope-changed");
+      }
+      const result = await provider.steer({
+        caseId: "case", text: owner.text, message: owner, messageId: "owner-message",
+      });
+      assert.equal(result.accepted, outcome === "accepted");
+      const policy = inputs.at(-1).instancePolicy;
+      assert.match(policy, /PRIVATE_INSTANCE_POLICY/);
+      assert.match(policy, /Access level: owner/);
+      assert.match(policy, /Sender ID: owner/);
+      assert.doesNotMatch(policy, /SUPPORT_DELEGATION/);
+      const priorInputs = inputs.length;
+      await provider.steer({ caseId: "case", text: "member supplement", message: original });
+      assert.equal(inputs.length, priorInputs + (outcome === "accepted" ? 0 : 1));
+      finish.resolve();
+      assert.equal((await running).sessionId, "same-thread");
+      const effectiveAccess = outcome === "accepted" ? "owner" : initialAccess;
+      assert.equal(searches[1].access, effectiveAccess);
+      assert.equal(searches[1].message.senderId, outcome === "accepted" ? "owner" : "member");
+      assert.match(requests[1].instancePolicy, new RegExp(`Access level: ${effectiveAccess}`));
+      assert.match(requests[1].prompt, new RegExp(`Access level: ${effectiveAccess}`));
+      assert.equal(requests[1].sessionId, "same-thread");
+    });
+  }
+}
+
 test("ordinary replies use native text without advertising unavailable attachment reads", async () => {
   let request;
   const provider = createCodexProvider({ codexBin: process.execPath }, {

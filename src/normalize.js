@@ -702,6 +702,24 @@ function normalizePadMessage(message, sourceValue, protocol = "") {
         ? `self-pair:${pairKey(selfId, peerId)}`
         : `private:${source.id}:${peerId}`;
 
+  const nativeServerId = message.NewMsgId ?? message.new_msg_id ?? message.newMsgId ??
+    message.reply_context?.new_msg_id;
+  const quoteId = qw ? "" : scalar(nativeServerId);
+  const replyContext = quoteId && /^[1-9]\d{0,19}$/.test(quoteId) &&
+    BigInt(quoteId) <= 18446744073709551615n &&
+    (typeof nativeServerId !== "number" || Number.isSafeInteger(nativeServerId)) &&
+    Number.isInteger(messageType) && messageType > 0 && senderId && senderId !== room && (room || peerId)
+    ? {
+        new_msg_id: quoteId,
+        msg_type: messageType,
+        from_user_id: senderId,
+        chat_user_id: room || peerId,
+        to_wxid: room || peerId,
+        quote_content: scalar(message.reply_context?.quote_content) ||
+          (messageType === 1 ? split.text : rawContent),
+      }
+    : null;
+
   return {
     transport: "pad",
     ...(qw ? { protocol, messageKind: String(message.kind || "") } : {}),
@@ -736,6 +754,7 @@ function normalizePadMessage(message, sourceValue, protocol = "") {
     exactSelfChat,
     replyTarget: room || peerId,
     text: split.text.trim(),
+    ...(replyContext ? { replyContext } : {}),
     ...(preservedRawContent ? { rawContent: preservedRawContent } : {}),
     ...(app ? { app } : {}),
     ...(messageType === 37 && objectValue(message.friend_request)

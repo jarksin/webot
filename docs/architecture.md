@@ -128,6 +128,11 @@ the Codex session and account for the extra model requests.
 - Group batching does not delay active-turn steering. Compatible group member
   messages try the running turn first; idle input and rejected follow-ups use
   the configured batch window. Access scope checks still apply to each message.
+- A verified owner can steer and elevate an active non-owner turn in the same
+  conversation and named session. The steering RPC replaces trusted requester
+  context; Webot updates tool scope and owner completion hooks only after
+  acceptance. Later non-owner input queues for a separate, unprivileged session.
+  Existing trigger rules still apply; background owner chatter does not elevate.
 - Active-turn follow-ups carry the initiating request as context and explicitly
   preserve unfinished objectives, while allowing cancellation or replacement.
   The worker policy requires checking all active outcomes before a final reply.

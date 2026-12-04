@@ -415,7 +415,7 @@ test("fixed ten second batches retain all pending messages and advance the curso
   assert.equal(store.workerSession(first.caseId).last_processed_message_id, 3);
 });
 
-for (const scenario of ["accepted", "rejected", "scope-changed"]) {
+for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected"]) {
   test(`batched support group tries active steering before queuing: ${scenario}`, async (t) => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-steer-"));
     const store = new CaseStore(path.join(directory, "case.sqlite"));
@@ -424,27 +424,37 @@ for (const scenario of ["accepted", "rejected", "scope-changed"]) {
     const completion = Promise.withResolvers();
     const calls = [];
     const steered = [];
+    const ownerRuns = [];
+    const sent = [];
+    c.pad.sources[0].groupHandoffSenderIds = new Set(["owner"]);
     const access = (msg) => requesterAccess(msg, c.policy.ownerSenderIds, c);
     const provider = createCodexProvider({ ...c.assistant, codexBin: process.execPath }, {
       requesterAccess: access,
       supportInstructionsForMessage: () => c.pad.sources[0].groupPolicies.room.supportInstructions,
       async runCodex(_config, request) {
         calls.push(request);
-        request.onActiveTurn({ async steer(text, messageId) {
-          steered.push({ text, messageId });
-          return { accepted: scenario === "accepted" };
+        request.onActiveTurn({ async steer(text, messageId, images, instancePolicy) {
+          steered.push({ text, messageId, instancePolicy });
+          return { accepted: scenario === "accepted" || scenario === "owner-upgrade" };
         } });
         if (calls.length === 1) {
           started.resolve();
           await completion.promise;
         }
-        return { text: "answer", sessionId: `thread-${calls.length}` };
+        return {
+          text: "answer", sessionId: `thread-${calls.length}`,
+          artifacts: [{ path: path.join(directory, "report.txt"), filename: "report.txt", kind: "file" }],
+        };
       },
     });
     const manager = new CaseManager({
       config: c, caseStore: store, provider, requesterAccess: access,
       sessionStore: new SessionStore(path.join(directory, "sessions"), 12),
-      transports: {}, logger: { info() {}, warn() {}, error() {} },
+      transports: { pad: {
+        async send(target) { sent.push(target); return { ok: true }; },
+        async sendArtifact() { return { ok: true }; },
+      } }, logger: { info() {}, warn() {}, error() {} },
+      afterOwnerRun: async (request) => { ownerRuns.push(request); },
     });
     t.after(async () => {
       completion.resolve();
@@ -459,21 +469,22 @@ for (const scenario of ["accepted", "rejected", "scope-changed"]) {
     t.mock.timers.tick(10_000);
     await started.promise;
     const followup = await manager.receive(message("followup", "additional requirement", {
-      senderId: scenario === "scope-changed" ? "owner" : "bob", mentions: ["bot"],
+      senderId: scenario.startsWith("owner-") ? "owner" : "bob", mentions: ["bot"],
     }));
-    if (scenario === "accepted") {
+    if (scenario === "accepted" || scenario === "owner-upgrade") {
       assert.equal(followup.steered, true);
       assert.equal((await manager.receive(message("third", "another supplement", {
-        senderId: "carol",
+        senderId: scenario === "owner-upgrade" ? "owner" : "carol", mentions: ["bot"],
       }))).steered, true);
       assert.equal(steered.length, 2);
       assert.match(steered[0].text, /additional requirement/);
-      assert.match(steered[0].text, /Sender ID: bob/);
+      assert.match(steered[0].text, scenario === "owner-upgrade" ? /Sender ID: owner/ : /Sender ID: bob/);
+      if (scenario === "owner-upgrade") assert.match(steered[0].instancePolicy, /Access level: owner/);
       assert.equal(manager.batchTimers.has(first.caseId), false);
       assert.equal(store.runtimeSetting(`group_batch_due:${first.caseId}`, "0"), "0");
     } else {
       assert.equal(followup.batched, true);
-      assert.equal(steered.length, scenario === "scope-changed" ? 0 : 1);
+      assert.equal(steered.length, 1);
       if (scenario === "rejected") {
         await manager.receive(message("third", "later supplement", { senderId: "carol" }));
         assert.equal(steered.length, 1); // Cannot bypass an earlier rejected input.
@@ -484,26 +495,48 @@ for (const scenario of ["accepted", "rejected", "scope-changed"]) {
     completion.resolve();
     await Promise.all(manager.runPromises.values());
     await Promise.all(manager.runPromises.values());
-    assert.equal(calls.length, scenario === "accepted" ? 1 : 2);
+    const accepted = scenario === "accepted" || scenario === "owner-upgrade";
+    assert.equal(calls.length, accepted ? 1 : 2);
     if (scenario === "rejected") {
       assert.match(calls[1].prompt, /\[bob\] additional requirement/);
       assert.match(calls[1].prompt, /\[carol\] later supplement/);
     }
-    if (scenario === "scope-changed") {
+    if (scenario === "owner-rejected") {
       assert.equal(calls[1].sessionId, "");
       assert.match(calls[1].prompt, /Access level: owner/);
     }
-    const cursor = scenario === "scope-changed" ? 2 : 3;
+    if (scenario.startsWith("owner-")) {
+      assert.equal(ownerRuns.length, 1);
+      assert.equal(ownerRuns[0].message.senderId, "owner");
+      assert.match(ownerRuns[0].message.text, /additional requirement/);
+      assert.doesNotMatch(ownerRuns[0].message.text, /original question/);
+      if (accepted) assert.match(ownerRuns[0].message.text, /another supplement/);
+    } else {
+      assert.equal(ownerRuns.length, 0);
+    }
+    for (const draft of store.detail(first.caseId).drafts) {
+      const ownerAuthorized = scenario === "owner-upgrade" ||
+        (scenario === "owner-rejected" && draft.trigger_message_id === 2);
+      assert.equal(draft.artifacts.length, ownerAuthorized ? 1 : 0);
+    }
+    const cursor = scenario === "owner-rejected" ? 2 : 3;
     assert.equal(store.workerSession(first.caseId).last_processed_message_id, cursor);
-    assert.equal(store.drafts(first.caseId)[0].trigger_message_id, cursor);
+    assert.equal(store.drafts(first.caseId)[0].trigger_message_id, accepted ? 1 : 2);
     assert.equal(store.pendingMessages(first.caseId, cursor).length, 0);
+    if (accepted) {
+      await manager.sendDraft(first.caseId, store.drafts(first.caseId)[0].id);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].messageId, "first");
+      assert.equal(sent[0].senderId, "alice");
+    }
     t.mock.timers.tick(20_000);
-    assert.equal(calls.length, scenario === "accepted" ? 1 : 2);
+    assert.equal(calls.length, accepted ? 1 : 2);
     assert.equal(manager.idle(), true);
   });
 }
 
-test("queued scope changes retain the completed answer in the fresh Codex session", async (t) => {
+for (const elevated of [false, true]) {
+test(`queued scope changes retain the completed answer in the fresh Codex session (elevated=${elevated})`, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-history-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));
   const c = config({ batchWindowMs: 0 });
@@ -538,24 +571,31 @@ test("queued scope changes retain the completed answer in the fresh Codex sessio
     store.close();
     await fs.rm(directory, { recursive: true, force: true });
   });
-  const first = await manager.receive(message("owner", "排查取码失败", {
-    senderId: "owner", mentions: ["bot"],
+  const first = await manager.receive(message("initial", "排查取码失败", {
+    senderId: elevated ? "user" : "owner", mentions: ["bot"],
   }));
   await started.promise;
+  if (elevated) {
+    const followup = await manager.receive(message("owner", "owner authorization", {
+      senderId: "owner", mentions: ["bot"],
+    }));
+    assert.equal(followup.steered, true);
+  }
   await manager.receive(message("followup-1", "@bot", { mentions: ["bot"] }));
   await manager.receive(message("followup-2", "@bot", { mentions: ["bot"] }));
   completion.resolve();
   while (manager.runPromises.size) await Promise.all(manager.runPromises.values());
   assert.equal(calls.length, 2);
-  assert.equal(steers, 0); // Public/support input cannot enter a privileged turn.
+  assert.equal(steers, elevated ? 1 : 0); // Public/support input cannot enter a privileged turn.
   assert.equal(calls[1].sessionId, "");
   assert.match(calls[1].prompt, /Access level: support/);
   assert.ok(calls[1].prompt.includes(`Assistant: ${answer}`));
   const history = calls[1].prompt.split("Bounded conversation history:\n")[1]
     .split("\n\n")[0].trim();
-  assert.equal(history, `User: 排查取码失败\nAssistant: ${answer}`);
-  assert.equal(store.workerSession(first.caseId).last_processed_message_id, 3);
+  assert.equal(history, `User: 排查取码失败\n${elevated ? "User: owner authorization\n" : ""}Assistant: ${answer}`);
+  assert.equal(store.workerSession(first.caseId).last_processed_message_id, elevated ? 4 : 3);
 });
+}
 
 test("mention-only contributors are retained only in allowed groups", () => {
   const c = config();
@@ -732,7 +772,7 @@ test("support scope is trusted configuration and does not expose owner knowledge
     runCodex: async (_, input) => { request = input; return { text: '{"reply_text":"example request","attachments":[]}' }; },
   });
   await provider.reply({ caseId: "case", message: message("1", "怎么传参数"), history: [] });
-  assert.match(request.instancePolicy, /Trusted installation support delegation/);
+  assert.match(request.instancePolicy, /Current trusted requester scope/);
   assert.match(request.instancePolicy, /Read only account A logs/);
   assert.match(request.instancePolicy, /Additional working directories.*support-source/);
   assert.match(request.prompt, /Access level: support/);

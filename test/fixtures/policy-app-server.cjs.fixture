@@ -1,6 +1,17 @@
 #!/usr/bin/env node
 const readline = require("node:readline");
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+let currentPolicy;
+const complete = () => send({
+  method: "turn/completed",
+  params: {
+    threadId: "policy-thread",
+    turn: {
+      id: "policy-turn", status: "completed",
+      items: [{ type: "agentMessage", text: currentPolicy }],
+    },
+  },
+});
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
@@ -18,17 +29,23 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       send({ id: request.id, error: { message: "trusted current policy missing" } });
       return;
     }
+    currentPolicy = context.value;
     result = { turn: { id: "policy-turn" } };
-    setTimeout(() => send({
-      method: "turn/completed",
-      params: {
-        threadId: "policy-thread",
-        turn: {
-          id: "policy-turn", status: "completed",
-          items: [{ type: "agentMessage", text: context.value }],
-        },
-      },
-    }), 20);
+    if (!request.params.input.some((item) => item.text === "wait for steering")) {
+      setTimeout(complete, 20);
+    }
+  }
+  if (request.method === "turn/steer") {
+    const context = request.params.additionalContext?.["webot.instance-policy"];
+    if (request.params.threadId !== "policy-thread" ||
+        request.params.expectedTurnId !== "policy-turn" ||
+        (context && (context.kind !== "application" || !context.value))) {
+      send({ id: request.id, error: { message: "invalid steering context" } });
+      return;
+    }
+    if (context) currentPolicy = context.value;
+    result = { turnId: "policy-turn" };
+    setTimeout(complete, 20);
   }
   send({ id: request.id, result });
 });
