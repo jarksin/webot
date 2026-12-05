@@ -58,10 +58,19 @@ human answer; a subsequent customer question can start a new turn. Canceled
 drafts remain recorded as `superseded` and cannot be sent again. These account
 IDs affect reply scheduling only and never grant owner access.
 
-`mentionDisplayNames` maps trusted member IDs to display aliases. In group
-replies, an explicit `@alias` in generated text also adds that member to the
+Group answers use the confirmed gateway's `/v1/messages/quote` endpoint when
+the incoming message has an exact server ID and usable sender/type metadata.
+The reply quotes the first question in the current batch, even after accepted
+steering messages. Processed-message cursors and human-handoff checks still
+advance through accepted supplements. Missing quote metadata uses ordinary text;
+a failed quote is not automatically resent as text because delivery may be uncertain.
+QW messages retain their existing transport.
+
+`mentionDisplayNames` maps trusted member IDs to display aliases. In plain-text
+group replies, an explicit `@alias` in generated text also adds that member to the
 gateway's native mention list, alongside the triggering sender. Private replies
-and unknown aliases do not create mentions.
+and unknown aliases do not create mentions. Native quote replies use the
+sender's display name without a separate mention message.
 
 ## Automatic Friend Acceptance and Red Packets
 

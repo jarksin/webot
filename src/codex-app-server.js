@@ -79,6 +79,7 @@ class AppServerClient {
       this.stderr = `${this.stderr}${chunk}`.slice(-256 * 1024);
     });
     await this.request("initialize", {
+      capabilities: { experimentalApi: true },
       clientInfo: {
         name: "webot",
         title: "Webot",
@@ -231,7 +232,6 @@ export async function runCodexAppServer(config, request) {
       model: runtime.effective.model || null,
       approvalPolicy: "never",
       sandbox: "danger-full-access",
-      developerInstructions: clean(request.instancePolicy),
       serviceTier: runtime.effective.serviceTier || null,
       config: appServerConfig(runtime),
     };
@@ -251,6 +251,14 @@ export async function runCodexAppServer(config, request) {
     const started = await client.request("turn/start", {
       threadId,
       input: codexImageInput(request.prompt, request.images),
+      // Resume does not replace the historical developer message. Send the
+      // current policy as keyed application context on every delivered turn.
+      additionalContext: {
+        "webot.instance-policy": {
+          kind: "application",
+          value: clean(request.instancePolicy),
+        },
+      },
       model: runtime.effective.model || null,
       effort: runtime.effective.reasoningEffort || null,
       approvalPolicy: "never",
@@ -262,13 +270,21 @@ export async function runCodexAppServer(config, request) {
     request.onActiveTurn?.({
       threadId,
       turnId: activeTurnId,
-      async steer(text, clientUserMessageId = "", images = []) {
+      async steer(text, clientUserMessageId = "", images = [], instancePolicy) {
         if (completed || aborted) return { accepted: false, reason: "turn-ended" };
         const result = await client.request("turn/steer", {
           threadId,
           expectedTurnId: activeTurnId,
           input: codexImageInput(clean(text), images),
           clientUserMessageId: clean(clientUserMessageId) || null,
+          ...(instancePolicy === undefined ? {} : {
+            additionalContext: {
+              "webot.instance-policy": {
+                kind: "application",
+                value: clean(instancePolicy),
+              },
+            },
+          }),
         });
         return {
           accepted: clean(result?.turnId) === activeTurnId,

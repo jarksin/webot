@@ -67,7 +67,10 @@ enter another repository only for work on that project.
 The private instance `workspace/AGENTS.md`, edited in Webot Settings, defines
 instance identity, requester permissions, credential delivery, and default
 business directories. It is read at the start of each worker run and injected
-into Codex turns, including resumed sessions. System instructions and framework
+into each Codex `turn/start` as keyed application context, including resumed
+sessions. The app-server client negotiates the experimental API capability for
+this field; a `thread/resume` configuration override alone does not replace the
+historical developer message. System instructions and framework
 access checks still apply. Providers pass trusted requester roles as metadata,
 not a hard-coded business permission matrix. Configure internal investigation,
 business writes, and response disclosure separately in Settings; restricting
@@ -80,6 +83,9 @@ testing, and delivery for their respective projects, not unrelated messaging or
 instance permissions. Private policies and business paths are not committed to
 the source repository. Changing Settings does not erase conversation history;
 an already-running worker retains the policy and directory it started with.
+Ordinary replies use native text; attachments and internal tool requests retain
+their JSON envelopes. Disabling the knowledge base also disables retrieval and
+omits its tool instructions, without deleting the saved knowledge.
 
 ## Attachment Read Boundary
 
@@ -88,6 +94,9 @@ decoding their text into the initial model prompt. That prompt contains metadata
 and current-turn references only. The assistant chooses whether to read the
 files required by the task; receiving an attachment alone does not request a
 read.
+For batched group requests, text and media share the worker's observed-time
+cutoff, including supplements arriving after the mention but before execution.
+Media still belongs to the same sender, account, conversation and named session.
 
 Files already visible in the conversation have the same metadata-first read
 workflow regardless of sender identity. Verified full cache paths remain
@@ -119,6 +128,11 @@ the Codex session and account for the extra model requests.
 - Group batching does not delay active-turn steering. Compatible group member
   messages try the running turn first; idle input and rejected follow-ups use
   the configured batch window. Access scope checks still apply to each message.
+- A verified owner can steer and elevate an active non-owner turn in the same
+  conversation and named session. The steering RPC replaces trusted requester
+  context; Webot updates tool scope and owner completion hooks only after
+  acceptance. Later non-owner input queues for a separate, unprivileged session.
+  Existing trigger rules still apply; background owner chatter does not elevate.
 - Active-turn follow-ups carry the initiating request as context and explicitly
   preserve unfinished objectives, while allowing cancellation or replacement.
   The worker policy requires checking all active outcomes before a final reply.

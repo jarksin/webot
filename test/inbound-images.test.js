@@ -320,12 +320,19 @@ test("provider steers only verified images within the original requester scope",
   })).accepted, true);
   assert.deepEqual(inputs[0].images, [{ path: "/cache/verified.png", messageId: "photo" }]);
   assert.doesNotMatch(inputs[0].text, /hidden|untrusted\.png|verified\.png/);
-  for (const extra of [{ chatId: "other" }, { sourceId: "other" }, { senderId: "owner" }]) {
+  for (const extra of [{ chatId: "other" }, { sourceId: "other" }]) {
     assert.equal((await provider.steer({
       caseId: "images", text: "wrong scope", message: { ...quoted, ...extra },
     })).accepted, false);
   }
   assert.equal(inputs.length, 1);
+  assert.equal((await provider.steer({
+    caseId: "images", text: "owner supplement", message: { ...quoted, senderId: "owner" },
+  })).accepted, true);
+  assert.deepEqual(inputs[1].images, inputs[0].images);
+  assert.equal((await provider.steer({
+    caseId: "images", text: "member supplement", message: quoted,
+  })).accepted, false);
   completion.resolve();
   await run;
 });

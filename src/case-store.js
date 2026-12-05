@@ -1061,7 +1061,7 @@ export class CaseStore {
     if (!["telegram", "pad"].includes(message?.transport)) return [];
     const pad = message.transport === "pad";
     const includeSupportFile = pad && options.includeSupportFile === true;
-    const timestamp = Number(message.timestamp || now());
+    const timestamp = Number(options.observedThrough ?? message.timestamp ?? now());
     const recentSince = timestamp - 10 * 60_000;
     const fileSince = includeSupportFile ? timestamp - 2 * 60 * 60_000 : recentSince;
     const limit = Math.min(Math.max(Number(options.limit) || (pad ? 2 : 20), 1), 100);
@@ -1280,9 +1280,9 @@ export class CaseStore {
     if (options.includeLaterObserved) {
       const latest = this.db.prepare(`
         SELECT id, timestamp FROM group_context_messages
-        WHERE source_id=? AND conversation_id=?
+        WHERE source_id=? AND conversation_id=? AND timestamp<=?
         ORDER BY timestamp DESC, id DESC LIMIT 1
-      `).get(sourceId, conversationId);
+      `).get(sourceId, conversationId, Number(options.observedThrough ?? now()));
       // Include supplements observed during the batch window after its trigger.
       if (latest) upper = { timestamp: latest.timestamp, id: latest.id + 1 };
     }

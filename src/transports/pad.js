@@ -700,6 +700,20 @@ export class PadTransport {
     if (!displayName) {
       displayName = cleanPadMentionDisplayName(message.senderName, at);
     }
+    const quote = message.replyContext;
+    if (this.config.requireWriteConfirmation && message.chatType === "group" &&
+        quote && quote.to_wxid === message.chatId &&
+        quote.chat_user_id === message.chatId &&
+        quote.from_user_id === message.senderId &&
+        (!message.replyTarget || message.replyTarget === message.chatId)) {
+      return this.request("/v1/messages/quote", {
+        content: replyText,
+        display_name: displayName || "微信用户",
+        reply_context: quote,
+      }, message).then((outbound) => ({
+        ...outbound, quotedMessageId: quote.new_msg_id, mentionedUserIds: [],
+      }));
+    }
     let content = at
       ? formatPadMentionText(replyText, displayName, at)
       : replyText;

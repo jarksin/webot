@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HookTransport } from "../src/transports/hook.js";
+import { normalizePadEnvelope } from "../src/normalize.js";
 import {
   cleanPadMentionDisplayName,
   formatPadReplyText,
@@ -91,6 +92,59 @@ test("Pad transport sends the expected text contract", async (context) => {
   assert.equal(call.body.type, 1);
   assert.equal(call.body.confirm, true);
   assert.match(call.body.request_id, /^[0-9a-f-]{36}$/);
+});
+
+test("Pad group replies quote the exact original message through the confirmed gateway API", async () => {
+  const calls = [];
+  const source = {
+    id: "small", apiUrl: "http://pad.local/api", selfId: "wxid_bot",
+    requireWriteConfirmation: true,
+  };
+  const transport = new PadTransport(source, "live", console, async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body) });
+    return Response.json({ Code: 0 });
+  });
+  const original = {
+    new_msg_id: "18446744073709551615", msg_type: 1,
+    from_user_name: "room@chatroom", to_user_name: "wxid_bot",
+    content: "wxid_member:\noriginal <question> & details", actual_nickname: "Member",
+  };
+  for (const msgType of [1, 3, 49]) {
+    const raw = { ...original, msg_type: msgType,
+      ...(msgType !== 1 ? { content: "<msg>original media</msg>", actual_sender: "wxid_member" } : {}),
+    };
+    const [message] = normalizePadEnvelope({ data: [raw] }, source);
+    const result = await transport.send(message, "answer");
+    const call = calls.at(-1);
+    assert.equal(call.url, "http://pad.local/api/v1/messages/quote");
+    assert.deepEqual(call.body.reply_context, {
+      new_msg_id: original.new_msg_id, msg_type: msgType,
+      from_user_id: "wxid_member", chat_user_id: "room@chatroom", to_wxid: "room@chatroom",
+      quote_content: msgType === 1 ? "original <question> & details" : raw.content,
+    });
+    assert.equal(call.body.content, "answer");
+    assert.equal(call.body.display_name, "Member");
+    assert.equal(call.body.confirm, true);
+    assert.match(call.body.request_id, /^[0-9a-f-]{36}$/);
+    assert.equal(result.quotedMessageId, original.new_msg_id);
+  }
+  for (const id of [undefined, 9007199254740992, "18446744073709551616", "not-a-server-id"]) {
+    const [message] = normalizePadEnvelope({ data: [{ ...original, new_msg_id: id, MsgId: 123 }] }, source);
+    assert.equal(message.replyContext, undefined);
+    await transport.send(message, "answer");
+    assert.equal(calls.at(-1).url, "http://pad.local/api/v1/messages/send-text");
+    assert.equal(calls.at(-1).body.at, "wxid_member");
+  }
+  const [message] = normalizePadEnvelope({ data: [original] }, source);
+  await transport.send({ ...message, replyTarget: "different@chatroom" }, "answer");
+  assert.equal(calls.at(-1).url, "http://pad.local/api/v1/messages/send-text");
+  let attempts = 0;
+  const failing = new PadTransport(source, "live", console, async () => {
+    attempts++;
+    return Response.json({ Code: 1, Message: "quote rejected" });
+  });
+  await assert.rejects(failing.send(message, "answer"), /quote rejected/);
+  assert.equal(attempts, 1); // Never send a duplicate plain reply after an ambiguous quote failure.
 });
 
 test("Pad transport mentions the triggering sender in group replies", async (context) => {
