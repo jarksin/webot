@@ -11,6 +11,7 @@ import {
 import { assistantConfigForMessage } from "./assistant-routing.js";
 import { parseAssistantResult } from "./codex-provider.js";
 import { groupPolicyForMessage } from "./group-policy.js";
+import { MAIN_SESSION_NAME } from "./named-sessions.js";
 
 function acceptsOwnerIntermediateItems(message) {
   return Boolean(
@@ -215,7 +216,7 @@ export class CaseManager {
   }
 
   sessionOutputText(caseId, text, name = this.outputSessionName(caseId)) {
-    return name ? `[${name}] ${text}` : text;
+    return name && name !== MAIN_SESSION_NAME ? `[${name}] ${text}` : text;
   }
 
   groupContextSettings() {

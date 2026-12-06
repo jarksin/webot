@@ -130,7 +130,7 @@ test("clear waits for an active task and resets only its continuation and contex
 });
 
 for (const transport of ["telegram", "pad"]) {
-  test(`${transport} labels overlapping sessions through the last completion`, async (t) => {
+  test(`${transport} labels overlapping named sessions but leaves main unlabelled`, async (t) => {
     const f = await fixture(t, transport);
     const scope = await f.ingest();
     const main = await f.start(scope);
@@ -146,11 +146,11 @@ for (const transport of ["telegram", "pad"]) {
     await main.finish("main finished");
     assert.deepEqual(f.sent.map((item) => item.text), [
       "before overlap",
-      "[main] main progress",
+      "main progress",
       "[project-a] project progress",
       "[project-a] [done] project finished",
-      "[main] main still running",
-      "[main] [done] main finished",
+      "main still running",
+      "[done] main finished",
     ]);
     assert.equal(f.caseStore.detail(projectCaseId).drafts[0].text, "project finished");
     assert.equal((await f.sessionStore.history(scope)).at(-1).content, "main finished");
@@ -160,8 +160,8 @@ for (const transport of ["telegram", "pad"]) {
     await next.progress("next progress");
     await next.finish("next finished");
     assert.deepEqual(f.sent.slice(-2).map((item) => item.text), [
-      "[main] next progress",
-      "[main] [done] next finished",
+      "next progress",
+      "[done] next finished",
     ]);
   });
 }
@@ -241,7 +241,7 @@ test("delayed draft sends retain their session labels after both runs finish", a
   await f.manager.sendDraft(scope, mainDraft.id);
   assert.deepEqual(f.sent.map((item) => item.text), [
     "[project-a] [done] project finished",
-    "[main] [done] main finished",
+    "[done] main finished",
   ]);
   await f.manager.sendDraft(namedId, projectDraft.id);
   assert.equal(f.sent.length, 2);
@@ -290,7 +290,7 @@ test("oversized attachment fallback replies retain the originating session label
   await main.finish();
   assert.match(f.sent[0].text, /^\[project-a\] \[done\] /);
   assert.match(f.sent[0].text, /large\.zip/);
-  assert.equal(f.sent[1].text, "[main] [done] finished");
+  assert.equal(f.sent[1].text, "[done] finished");
 });
 
 test("session prefixes do not depend on intermediate output settings", async (t) => {
@@ -306,7 +306,7 @@ test("session prefixes do not depend on intermediate output settings", async (t)
   await main.finish();
   assert.deepEqual(f.sent.map((item) => item.text), [
     "[project-a] finished",
-    "[main] finished",
+    "finished",
   ]);
 });
 
@@ -319,7 +319,7 @@ test("overlapping silent sessions remain silent", async (t) => {
   const named = await f.start(namedId);
   await named.finish('{"reply_text":"","attachments":[]}');
   await main.finish();
-  assert.deepEqual(f.sent.map((item) => item.text), ["[main] [done] finished"]);
+  assert.deepEqual(f.sent.map((item) => item.text), ["[done] finished"]);
   assert.equal(f.caseStore.detail(namedId).drafts.length, 0);
 });
 
@@ -330,7 +330,7 @@ for (const transport of ["telegram", "pad"]) {
     const main = await f.start(scope);
     await main.finish({ text: "main result", model: "main-model" });
     await f.ingest("test-self", "test-source", "/session new project-a");
-    assert.match(f.sent.at(-1).text, /^\[main\] 已新建并切换 session「main」→「project-a」/);
+    assert.match(f.sent.at(-1).text, /^已新建并切换 session「main」→「project-a」/);
     const namedId = await f.ingest();
     const named = await f.start(namedId);
     await named.finish({ text: "project result", model: "gpt-6-astra" });
@@ -340,7 +340,7 @@ for (const transport of ["telegram", "pad"]) {
       "[project-a] 已切换 session「project-a」→「main」。\nuser: task\nmain-model: main result");
     await f.ingest("test-self", "test-source", "/session project-a");
     assert.equal(f.sent.at(-1).text,
-      "[main] 已切换 session「main」→「project-a」。\nuser: task\ngpt-6-astra: project result");
+      "已切换 session「main」→「project-a」。\nuser: task\ngpt-6-astra: project result");
     await f.ingest("test-self", "test-source", "/status");
     assert.match(f.sent.at(-1).text, /^\[project-a\] 当前 session/);
     const status = f.sent.at(-1).text;
@@ -349,7 +349,7 @@ for (const transport of ["telegram", "pad"]) {
     await f.ingest("test-self", "test-source", "/session main");
     await f.ingest("test-self", "test-source", "/session project-a");
     assert.equal(f.sent.at(-1).text,
-      "[main] 已切换 session「main」→「project-a」。\nuser: task\ngpt-6-astra: project result");
+      "已切换 session「main」→「project-a」。\nuser: task\ngpt-6-astra: project result");
     assert.equal((await f.sessionStore.history(namedId)).at(-1).content, "project result");
   });
 }
@@ -377,7 +377,7 @@ test("single-session output stays unlabelled and deleted sessions do not count",
   ]);
 });
 
-test("a draft created before a second session is labelled when sent later", async (t) => {
+test("a main draft created before a second session stays unlabelled when sent later", async (t) => {
   const f = await fixture(t, "telegram", false);
   const scope = await f.ingest();
   const main = await f.start(scope);
@@ -386,5 +386,5 @@ test("a draft created before a second session is labelled when sent later", asyn
   assert.equal(draft.output_session_name, "");
   f.caseStore.createSession(scope, "project-a");
   await f.manager.sendDraft(scope, draft.id);
-  assert.equal(f.sent.at(-1).text, "[main] [done] main result");
+  assert.equal(f.sent.at(-1).text, "[done] main result");
 });
