@@ -115,6 +115,7 @@ export class WebotApplication {
     this.restartOperation = null;
     this.sourceActivator = createSourceActivator({
       env,
+      fetchImpl,
       launchdReload,
       ready: () => !this.pendingSettings && !this.settingsApplying,
       idle: () => !this.padAutomaticReplies && this.caseManager?.idle() === true,

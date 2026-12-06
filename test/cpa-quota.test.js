@@ -91,6 +91,7 @@ test("quota SSH uses the model-probe host and sends only a read-only program on 
   ]);
   assert.equal(f.calls.length, 1);
   assert.equal(cpaSshHost({}), "a30");
+  assert.equal(cpaSshHost(env, { sshHost: "explicit-host" }), "explicit-host");
   await assert.rejects(queryCpaQuota({ WEBOT_CPA_SSH_HOST: "-oCommand" }), /配置无效/);
 });
 

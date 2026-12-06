@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { WebotApplication } from "../src/application.js";
 import { loadConfig } from "../src/config.js";
 
-function fixture() {
+function fixture(options = {}) {
   const app = new WebotApplication({
     env: {},
     settingsStore: { file: "/fixture/settings.json" },
+    ...options,
   });
   app.config = loadConfig({ WEBOT_CHANNELS: "pad" });
   app.config.pad.sources = [
@@ -42,6 +44,56 @@ test("an enabled source without a WS is unhealthy", () => {
   assert.equal(app.status().ok, false);
   app.config.pad.sources = [];
   assert.equal(app.status().ok, false);
+});
+
+test("source restart support needs a controller or a launchd handoff", () => {
+  const app = fixture({ env: { WEBOT_RUNTIME_MODE: "source" } });
+  assert.equal(app.status().restart.supported, false);
+  const configured = fixture({ env: {
+    WEBOT_RUNTIME_MODE: "source",
+    WEBOT_ACTIVATION_BROKER_URL: "http://broker.invalid",
+  } });
+  assert.equal(configured.status().restart.supported, true);
+  const launchd = fixture({
+    env: { WEBOT_RUNTIME_MODE: "source" },
+    launchdReload: async () => {},
+  });
+  assert.equal(launchd.status().restart.supported, true);
+});
+
+test("automatic reload submits with offline ingress without reporting it healthy", async () => {
+  for (const padConnected of [true, false]) {
+    let submitted;
+    const app = fixture({
+      env: {
+        WEBOT_RUNTIME_MODE: "source",
+        WEBOT_SOURCE_REVISION: "0".repeat(40),
+        WEBOT_REPO_DIR: fileURLToPath(new URL("..", import.meta.url)),
+        WEBOT_ACTIVATION_BROKER_URL: "http://broker.invalid",
+      },
+      fetchImpl: async (_url, options) => {
+        submitted = JSON.parse(options.body);
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+    });
+    app.config.channels.add("telegram");
+    app.config.telegram.sources = [{ id: "offline", enabled: true }];
+    app.padClients = [{
+      source: { id: "active" },
+      status: () => ({ connected: padConnected }),
+    }];
+    app.caseManager.idle = () => true;
+    app.caseManager.reserveIdle = () => ({ release() {} });
+    const before = app.status().ingress;
+    assert.equal(before.ready, false);
+    assert.equal((await app.sourceActivator.activate({
+      caseId: "owner-case", sourceId: "active", message: { text: "update" },
+    })).requested, true);
+    assert.equal(submitted.expected_source_id, "active");
+    assert.equal(submitted.restart_mode, undefined, "automatic reload must not cancel workers");
+    assert.deepEqual(app.status().ingress, before);
+    assert.equal(app.status().ok, false);
+  }
 });
 
 test("starting connectors resumes work without account HTTP probes or polling", async () => {

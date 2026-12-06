@@ -30,7 +30,7 @@ test("resolves a committed source candidate newer than the runtime", async () =>
 test("submits owner source activation to the external broker", async () => {
   let request = null;
   const activator = createSourceActivator({
-    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
+    env: { WEBOT_ACTIVATION_BROKER_URL: " http://broker.test/ " },
     candidate: async () => ({
       version: "0.6.15",
       revision: "3".repeat(40),

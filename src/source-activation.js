@@ -52,9 +52,7 @@ export function createSourceActivator({
   now = Date.now,
   readinessTimeoutMs = 300_000,
 } = {}) {
-  const brokerUrl = String(
-    env.WEBOT_ACTIVATION_BROKER_URL || "",
-  ).replace(/\/+$/, "");
+  const brokerUrl = String(env.WEBOT_ACTIVATION_BROKER_URL || "").trim().replace(/\/+$/, "");
   const available = Boolean(brokerUrl || launchdReload);
   const pending = new Map();
   let manualRestart = false;
