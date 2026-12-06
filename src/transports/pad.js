@@ -443,10 +443,11 @@ export class PadTransport {
     }
 
     const payload = { ...body };
-    if (message.protocol === "qw_pad") {
-      payload.request_id = crypto.randomUUID();
-    } else if (this.config.requireWriteConfirmation) {
+    const isQw = message.protocol === "qw_pad";
+    if (!isQw && this.config.requireWriteConfirmation) {
       payload.confirm = true;
+    }
+    if (isQw || this.config.requireWriteConfirmation || path === "/v1/messages/send-text") {
       payload.request_id = crypto.randomUUID();
     }
     const response = await this.fetch(
