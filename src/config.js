@@ -177,14 +177,14 @@ export function loadConfig(env = process.env, settings = {}) {
         assistantSettings.llmBaseUrl,
         env.WEBOT_LLM_BASE_URL || "https://api.openai.com/v1",
       ),
-      llmApiKey: value(
-        assistantSettings.llmApiKey,
-        env.WEBOT_LLM_API_KEY || "",
-      ),
+      llmApiKey: assistantSettings.llmApiKey || env.WEBOT_LLM_API_KEY || "",
       llmModel: value(
         assistantSettings.llmModel,
         env.WEBOT_LLM_MODEL || "",
       ),
+      agyBin: value(assistantSettings.agyBin, env.WEBOT_AGY_BIN || "agy"),
+      agyModel: value(assistantSettings.agyModel, env.WEBOT_AGY_MODEL || ""),
+      agyHome: value(assistantSettings.agyHome, env.WEBOT_AGY_HOME || os.homedir()),
       codexBin: value(
         assistantSettings.codexBin,
         env.WEBOT_CODEX_BIN || "",

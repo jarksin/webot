@@ -18,10 +18,18 @@ const [html, css] = await Promise.all([
   fs.readFile(path.join(root, "ui", "admin.css"), "utf8"),
 ]);
 const javascript = result.outputFiles[0].text;
+const [chatHtml, chatCss, chatJs] = await Promise.all(
+  ["chat.html", "chat.css", "chat.js"].map((file) =>
+    fs.readFile(path.join(root, "ui", file), "utf8"),
+  ),
+);
 const generated = [
   `export const ADMIN_HTML = ${JSON.stringify(html)};`,
   `export const ADMIN_CSS = ${JSON.stringify(css)};`,
   `export const ADMIN_JS = ${JSON.stringify(javascript)};`,
+  `export const CHAT_HTML = ${JSON.stringify(chatHtml)};`,
+  `export const CHAT_CSS = ${JSON.stringify(chatCss)};`,
+  `export const CHAT_JS = ${JSON.stringify(chatJs)};`,
   "",
 ].join("\n");
 await fs.writeFile(

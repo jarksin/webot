@@ -192,6 +192,37 @@ cards. Public users can receive permitted public answers; access to private
 files, credentials, development tools, and operational actions requires the
 configured owner's explicit authorization and instance policy.
 
+## Chat workspace and Portal
+
+The local console opens **聊天**. Switch between configured WeChat, WeCom or
+Telegram accounts, open a conversation and compose a manual message. The view
+uses Webot's captured history and the account's existing gateway. Actual sends
+use `WEBOT_OUTBOUND_MODE=live`.
+
+Use **聊天设置** for the global assistant. The account and conversation dialogs
+can override the backend, model, instructions, draft generation and automatic
+delivery. Blank fields inherit from the account and then the global setting.
+In draft mode, an operator can review and edit the proposed text before sending.
+
+- **Codex** uses the configured local CLI and existing named sessions.
+- **API Key** uses an OpenAI-compatible `/chat/completions` endpoint. Enter the
+  base URL, model and key in Webot, or set `WEBOT_LLM_BASE_URL`,
+  `WEBOT_LLM_MODEL` and `WEBOT_LLM_API_KEY` on the server.
+- **Antigravity CLI** uses authenticated headless `agy`. Configure
+  `WEBOT_AGY_BIN`, `WEBOT_AGY_MODEL` and, if needed, `WEBOT_AGY_HOME`.
+  Sign in as the service user first. Customer conversations use CLI
+  `toolPermission: "strict"` with outside-workspace access disabled.
+  See [Google's CLI guide](https://antigravity.google/docs/cli/headless/).
+
+For Portal, set `WEBOT_PORTAL_BINDINGS` on Webot to a private JSON array. Each
+entry contains `instanceId`, `sourceId`, `selfId`, `product` (`personal` or
+`wecom`) and a distinct random `token` of at least 32 characters. The source
+uses the bound instance's account and gateway. On Portal, set
+`PORTAL_WEBOT_BINDINGS` with the same instance and token, its Portal `codeId`,
+and Webot's HTTPS `origin`. Colocated deployments can use loopback HTTP.
+Once bound, the instance's **AI 客服** opens the shared chat workspace. Configure
+the API Key in Webot before enabling Portal customer service.
+
 ## Owner Slash Commands
 
 Send these as messages in an accepted WeChat or Telegram conversation.

@@ -1,9 +1,11 @@
+import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { MAX_MODEL_IMAGES } from "./inbound-images.js";
 import { markHydratedFile, MAX_MODEL_FILES } from "./inbound-files.js";
 import { effectiveRuntime } from "./control-commands.js";
 import { assistantConfigForMessage } from "./assistant-routing.js";
 import { CaseManager } from "./case-manager.js";
+import { ChatWorkspace, chatError } from "./chat.js";
 import { CaseStore } from "./case-store.js";
 import {
   directoryContactCursor,
@@ -44,6 +46,13 @@ const DIRECTORY_DETAIL_BATCH_SIZE = 20;
 const DIRECTORY_REQUEST_TIMEOUT_MS = 180_000;
 const PAD_BUSINESS_REQUEST_GAP_MS = 10_000;
 const DIRECTORY_MAX_LIST_PAGES = 20;
+
+function validChatToken(expected, provided) {
+  if (typeof expected !== "string" || expected.length < 32 || typeof provided !== "string") return false;
+  const left = Buffer.from(expected);
+  const right = Buffer.from(provided);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
 
 function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -146,6 +155,7 @@ export class WebotApplication {
       },
     });
     this.fetch = fetchImpl;
+    this.chats = new ChatWorkspace(this);
   }
 
   connectedRestartSource() {
@@ -215,7 +225,7 @@ export class WebotApplication {
       );
     return {
       accessForMessage,
-      provider: createProvider(config.assistant, {
+      provider: this.chatProvider(config, {
         requesterAccess: accessForMessage,
         supportInstructionsForMessage: (message) =>
           groupPolicyForMessage(config, message)?.supportInstructions || "",
@@ -225,6 +235,53 @@ export class WebotApplication {
         readAgentPolicy: () => this.workspacePolicy.read(),
       }),
     };
+  }
+
+  chatProvider(config, options) {
+    const settings = config.assistant;
+    const defaultProvider = createProvider(settings, options);
+    const codex = settings.mode === "codex" ? defaultProvider :
+      createProvider({ ...settings, mode: "codex" }, options);
+    return {
+      ...codex,
+      reply: async (request) => {
+        const chat = this.chats.forMessage(request.message);
+        const mode = chat.mode || settings.mode;
+        const lastMode = this.caseStore.runtimeSetting(`chat_provider:${request.caseId}`, "codex");
+        const variant = { ...settings, mode, systemPrompt: chat.systemPrompt ?? settings.systemPrompt };
+        if (chat.model && mode === "openai-compatible") variant.llmModel = chat.model;
+        if (chat.model && mode === "antigravity") variant.agyModel = chat.model;
+        const provider = mode === "codex" ? codex :
+          mode === settings.mode && !chat.model && chat.systemPrompt === undefined
+            ? defaultProvider : createProvider(variant, options);
+        const result = await provider.reply(mode === "codex" ? {
+          ...request,
+          codexSessionId: lastMode === "codex" ? request.codexSessionId : "",
+          chatSystemPrompt: chat.systemPrompt,
+          runtimeOverrides: { model: chat.model, ...Object.fromEntries(
+            Object.entries(request.runtimeOverrides || {}).filter(([, value]) => value),
+          ) },
+        } : request);
+        if (!request.signal?.aborted && request.caseId) {
+          this.caseStore.setRuntimeSetting(`chat_provider:${request.caseId}`, mode);
+        }
+        return mode === "openai-compatible" && typeof result === "string"
+          ? { text: result, model: variant.llmModel } : result;
+      },
+    };
+  }
+
+  portalChatAccount(instanceId, token, selfId, product) {
+    const bindings = JSON.parse(this.env.WEBOT_PORTAL_BINDINGS || "[]");
+    const binding = bindings.find((item) => item.instanceId === instanceId);
+    if (!binding || !validChatToken(binding.token, token)) throw chatError(403, "Webot 绑定无效");
+    const account = this.chats.account("pad", binding.sourceId);
+    if (!account?.selfId || account.selfId.toLowerCase() !== String(binding.selfId).toLowerCase() ||
+      account.selfId.toLowerCase() !== String(selfId).toLowerCase() ||
+      binding.product !== product || !["personal", "wecom"].includes(product)) {
+      throw chatError(409, "Webot 账号与实例绑定不一致");
+    }
+    return { ...account, product: binding.product };
   }
 
   async generatePadAutoReply(message, operation, actionId) {
@@ -341,6 +398,7 @@ export class WebotApplication {
       transports,
       requesterAccess: accessForMessage,
       hydratePadMedia: (message) => this.hydratePadMedia(message),
+      chatSettingsForMessage: (message) => this.chats.forMessage(message),
       afterOwnerRun: (context) => this.sourceActivator.activate(context),
       logger: this.logger,
     });

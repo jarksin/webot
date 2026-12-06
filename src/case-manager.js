@@ -1,3 +1,4 @@
+import { recordChatOutbound } from "./chat.js";
 import path from "node:path";
 import { isConversationConversion } from "./inbound-files.js";
 import { markHydratedImage } from "./inbound-images.js";
@@ -98,6 +99,7 @@ export class CaseManager {
     requesterAccess = () => "public",
     hydratePadMedia = async (message) => message,
     afterOwnerRun = null,
+    chatSettingsForMessage = () => ({}),
     quotaQuery,
     logger = console,
   }) {
@@ -117,6 +119,7 @@ export class CaseManager {
     this.queue = [];
     this.rerun = new Set();
     this.forced = new Set();
+    this.chatSettingsForMessage = chatSettingsForMessage;
     this.active = 0;
     this.draining = false;
     this.idleDrain = null;
@@ -382,7 +385,8 @@ export class CaseManager {
       }
     }
     await this.sessionStore.append(ingested.caseId, "user", clean.text, ingested.messageRow);
-    if (this.caseSettings().autoRun !== false) {
+    const autoRun = this.chatSettingsForMessage(clean).autoRun ?? (this.caseSettings().autoRun !== false);
+    if (autoRun) {
       const activeRun = this.running.get(ingested.caseId);
       let steered = false;
       if (
@@ -482,7 +486,7 @@ export class CaseManager {
     return {
       accepted: true,
       caseId: ingested.caseId,
-      queued: this.caseSettings().autoRun !== false,
+      queued: autoRun,
     };
   }
 
@@ -567,11 +571,10 @@ export class CaseManager {
   }
 
   resumePending() {
-    if (this.caseSettings().autoRun === false) {
-      return { queued: 0 };
-    }
     let queued = 0;
     for (const caseId of this.caseStore.pendingCaseIds()) {
+      const entry = this.caseStore.latestMessage(caseId);
+      if (!(this.chatSettingsForMessage(entry?.message || {}).autoRun ?? (this.caseSettings().autoRun !== false))) continue;
       const result = this.enqueue(caseId);
       if (result.queued) queued += 1;
     }
@@ -648,6 +651,7 @@ export class CaseManager {
       this.rerun.add(caseId);
     }
     const trigger = pending[pending.length - 1];
+    if (!force && this.chatSettingsForMessage(trigger.message).autoRun === false) return;
     const previousMessage = previousSession?.last_processed_message_id
       ? this.caseStore.messageByRowId(
           caseId,
@@ -899,7 +903,7 @@ export class CaseManager {
           "",
           completionCutoffMessageId,
         );
-        if (this.caseSettings().autoSend !== false) {
+        if (this.chatSettingsForMessage(trigger.message).autoSend ?? (this.caseSettings().autoSend !== false)) {
           try {
             await this.sendDraft(caseId, draftId);
           } catch (error) {
@@ -1061,14 +1065,12 @@ export class CaseManager {
       acceptsOwnerIntermediateItems(target.message) &&
       !parseControlCommand(target.message.text)
     );
-    const textOutbound = await transport.send(
-      target.message,
-      this.sessionOutputText(
+    const outboundText = this.sessionOutputText(
         caseId,
         markCompleted ? completedDraftText(draft.text) : draft.text,
         draft.output_session_name || this.outputSessionName(caseId),
-      ),
     );
+    const textOutbound = await transport.send(target.message, outboundText);
     const outbound = {
       ok: true,
       dryRun:
@@ -1082,6 +1084,11 @@ export class CaseManager {
       return outbound;
     }
     this.caseStore.markSent(caseId, draftId, outbound);
+    try {
+      recordChatOutbound(this.caseStore, target.message, outboundText, textOutbound, "ai", this.groupContextSettings());
+    } catch (error) {
+      this.logger.error("AI reply could not be added to chat history", { error: error.message });
+    }
     this.caseStore.addProgress(
       caseId,
       0,

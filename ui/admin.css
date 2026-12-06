@@ -530,3 +530,5 @@ body.case-resizing { cursor: col-resize; user-select: none; }
   .service-state code { display: none; }
   .nav-item { min-width: 32px; padding: 0 5px; }
 }
+
+.chat-frame { display: block; width: 100%; height: max(570px, calc(100dvh - 160px)); border: 0; border-radius: 14px; }

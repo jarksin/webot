@@ -580,10 +580,12 @@ export function createCodexProvider(config, options = {}) {
       signal,
       onItem,
       runtimeOverrides = {},
+      chatSystemPrompt,
     }) {
       const routedConfig = assistantConfigForMessage(config, message);
       const effectiveConfig = {
         ...routedConfig,
+        systemPrompt: chatSystemPrompt ?? routedConfig.systemPrompt,
         codexModel:
           nonEmpty(runtimeOverrides.model) || routedConfig.codexModel,
         reasoningEffort:

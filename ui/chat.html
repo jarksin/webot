@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Webot 聊天</title>
+  <link rel="stylesheet" href="./style">
+</head>
+<body>
+  <main id="chat-workspace">
+    <aside class="inbox">
+      <div class="inbox-head">
+        <label for="account">聊天账号</label>
+        <select id="account" aria-label="聊天账号"></select>
+        <input id="search" type="search" placeholder="搜索会话" aria-label="搜索会话">
+      </div>
+      <nav id="conversations" aria-label="会话列表"></nav>
+      <footer><button type="button" id="account-settings">账号聊天设置</button></footer>
+    </aside>
+    <section class="conversation" aria-label="聊天内容">
+      <header>
+        <button type="button" id="back" aria-label="返回会话">‹</button>
+        <div class="title"><h1 id="title">选择一个会话</h1><small id="peer"></small></div>
+        <button type="button" id="settings" disabled>聊天设置</button>
+      </header>
+      <div class="timeline" id="timeline" tabindex="0" aria-label="消息记录">
+        <button type="button" id="older" hidden>加载更早消息</button>
+        <div id="messages"></div>
+      </div>
+      <form id="composer">
+        <div id="draft" hidden><span id="draft-text"></span><button type="button" id="use-draft">使用 AI 草稿</button></div>
+        <label class="sr-only" for="message">消息</label>
+        <textarea id="message" placeholder="输入消息" rows="3" disabled></textarea>
+        <div class="compose-actions"><span id="status" role="status"></span><button class="primary" id="send" disabled>发送</button></div>
+      </form>
+    </section>
+    <dialog id="policy-dialog">
+      <form id="policy">
+        <div class="dialog-head"><h2 id="policy-title">聊天设置</h2><button type="button" id="close-policy" aria-label="关闭">×</button></div>
+        <p id="effective"></p>
+        <label>AI 后端<select name="mode"></select></label>
+        <label>模型<input name="model" placeholder="留空继承默认模型" maxlength="12000"></label>
+        <div class="toggles">
+          <label>生成 AI 回复<select name="autoRun"><option value="">继承</option><option value="true">开启</option><option value="false">关闭</option></select></label>
+          <label>自动发送<select name="autoSend"><option value="">继承</option><option value="true">开启</option><option value="false">关闭</option></select></label>
+        </div>
+        <label>客服指令<textarea name="systemPrompt" rows="4" placeholder="留空继承上级设置" maxlength="12000"></textarea></label>
+        <div class="dialog-actions"><span id="policy-status" role="status"></span><button class="primary">保存设置</button></div>
+      </form>
+    </dialog>
+  </main>
+  <script type="module" src="./script"></script>
+</body>
+</html>

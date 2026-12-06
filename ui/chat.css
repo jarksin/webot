@@ -1,0 +1,59 @@
+:root { font: 14px/1.5 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: #19282b; background: #fff; color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .45; }
+button, input, select, textarea { border: 1px solid #d9e3e2; border-radius: 8px; background: white; }
+button { padding: 7px 12px; font-weight: 600; }
+button:hover:enabled { background: #eff7f5; }
+button.primary { background: #086c5b; border-color: #086c5b; color: white; padding-inline: 18px; }
+button.primary:hover:enabled { background: #07584c; }
+:focus-visible { outline: 2px solid #087a67; outline-offset: 2px; }
+[hidden] { display: none !important; }
+#chat-workspace { display: grid; grid-template-columns: clamp(220px, 31%, 320px) minmax(0, 1fr); height: 100dvh; border: 1px solid #dce6e4; border-radius: 12px; overflow: hidden; }
+.inbox, .conversation { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+.inbox { background: #f5f8f7; border-right: 1px solid #dce6e4; }
+.inbox-head { display: grid; gap: 9px; padding: 18px; }
+.inbox-head label { font-size: 12px; color: #49605d; font-weight: 700; }
+select, input { min-width: 0; padding: 8px 9px; }
+#conversations { flex: 1; overflow: auto; padding: 0 8px; }
+.chat-row { width: 100%; color: inherit; border: 0; text-align: left; padding: 11px 9px; margin-bottom: 2px; display: grid; grid-template-columns: 38px minmax(0,1fr) auto; gap: 9px; background: transparent; align-items: center; }
+.chat-row[aria-current="true"] { background: #dceee8; }
+.avatar { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: #d5e9e4; color: #126453; font-weight: 700; }
+.chat-summary { min-width: 0; display: grid; gap: 1px; }
+.ellipsis { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-row small, small, time { color: #526965; font-size: 11px; font-weight: 400; }
+.inbox footer { border-top: 1px solid #dce6e4; padding: 12px 17px; }
+.conversation header { min-height: 68px; border-bottom: 1px solid #dce6e4; display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 10px 19px; }
+.title { min-width: 0; flex: 1; overflow: hidden; }
+h1, h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+#back { display: none; }
+.timeline { background: #f4f7f6; min-height: 0; flex: 1; overflow: auto; padding: 17px clamp(12px, 4%, 38px); }
+#older { display: block; margin: 0 auto 10px; }
+.message { display: flex; flex-direction: column; align-items: flex-start; margin-block: 0 15px; }
+.message.outgoing { align-items: flex-end; }
+.message p { background: #fff; border: 1px solid #e1e9e7; border-radius: 3px 12px 12px 12px; max-width: min(84%, 620px); white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 11px; margin: 3px 0 0; }
+.message.outgoing p { background: #d9f0e7; border-color: #d1e9e1; border-radius: 12px 3px 12px 12px; }
+.placeholder { text-align: center; color: #536966; margin: 26px 12px; }
+#composer { border-top: 1px solid #dce6e4; padding: 10px 18px 12px; }
+#draft { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 7px 9px; margin-bottom: 9px; background: #edf5f3; border-radius: 8px; }
+#draft-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#use-draft { flex: none; }
+textarea { width: 100%; padding: 8px 9px; resize: vertical; }
+#message { border-color: transparent; padding-inline: 0; resize: none; }
+.compose-actions, .dialog-head, .dialog-actions { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+#status, #policy-status, #effective { color: #526965; font-size: 12px; }
+dialog { border: 1px solid #d9e3e2; border-radius: 12px; width: min(470px, calc(100% - 24px)); padding: 20px; }
+dialog::backdrop { background: #122a2855; }
+#policy, #policy label { display: grid; gap: 7px; }
+#policy { gap: 13px; }
+#policy p { margin: 0; }
+.toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sr-only { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 600px) {
+  #chat-workspace { grid-template-columns: minmax(0,1fr); }
+  .conversation, .show-chat .inbox { display: none; }
+  .show-chat .conversation { display: flex; }
+  #back { display: inline-block; }
+}

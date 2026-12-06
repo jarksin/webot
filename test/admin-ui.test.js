@@ -398,13 +398,13 @@ test("account settings expose source blacklists and a searchable ID directory", 
   assert.match(css, /@keyframes directory-spin/);
 });
 
-test("admin header owns worker and auto reply controls", () => {
+test("chat settings own auto reply while the header keeps worker control", () => {
   assert.match(html, /id="worker-toggle"/);
   assert.match(html, /data-action="workers-toggle"/);
-  assert.match(html, /id="auto-reply-toggle"/);
-  assert.match(html, /data-action="auto-reply-toggle"/);
+  assert.match(html, /data-view="chat-settings"/);
+  assert.doesNotMatch(html, /id="auto-reply-toggle"/);
   assert.doesNotMatch(javascript, /data-action="workers-paused"/);
-  assert.doesNotMatch(javascript, /id="case-auto-send"/);
+  assert.match(javascript, /toggle\("自动发送 AI 回复", "case-auto-send"/);
   assert.doesNotMatch(javascript, /发送控制/);
   assert.doesNotMatch(javascript, /data-action="outbound-mode"/);
 });
