@@ -335,6 +335,7 @@ export function isSameAccountPrivateReply(message = {}, source = {}) {
 }
 
 export function formatPadReplyText(text, message = {}, source = {}) {
+  if (message.manual) return String(text || "");
   const selfGroupReply =
     message.chatType === "group" &&
     message.direction === "outgoing" &&

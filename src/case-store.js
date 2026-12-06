@@ -284,7 +284,9 @@ export class CaseStore {
         chat_id, COALESCE(json_extract(message_json, '$.chatName'), ''), text,
         COALESCE(json_extract(message_json, '$.attachments'), '[]'),
         COALESCE(json_extract(message_json, '$.mentions'), '[]'),
-        '{}', 'accepted', 1, created_at, ${migratedAt}
+        json_object('transport', json_extract(message_json, '$.transport'),
+          'selfId', json_extract(message_json, '$.selfId'), 'protocol', json_extract(message_json, '$.protocol')),
+        'accepted', 1, created_at, ${migratedAt}
       FROM messages;
 
       INSERT OR IGNORE INTO synced_messages(
@@ -299,9 +301,27 @@ export class CaseStore {
         COALESCE(json_extract(message_json, '$.chatName'), ''), text,
         COALESCE(json_extract(message_json, '$.attachments'), '[]'),
         COALESCE(json_extract(message_json, '$.mentions'), '[]'),
-        '{}', 'context-stored', 0, created_at, ${migratedAt}
+        json_object('transport', json_extract(message_json, '$.transport'),
+          'selfId', json_extract(message_json, '$.selfId'), 'protocol', json_extract(message_json, '$.protocol')),
+        'context-stored', 0, created_at, ${migratedAt}
       FROM group_context_messages;
     `);
+    if (this.runtimeSetting("chat_metadata_backfill") !== "1") {
+      this.db.exec(`
+        UPDATE synced_messages AS s
+        SET metadata_json=COALESCE((
+          SELECT json_object('transport', json_extract(m.message_json, '$.transport'),
+            'selfId', json_extract(m.message_json, '$.selfId'), 'protocol', json_extract(m.message_json, '$.protocol'))
+          FROM messages m WHERE m.source_id=s.source_id AND m.message_id=s.message_id
+        ), (
+          SELECT json_object('transport', json_extract(g.message_json, '$.transport'),
+            'selfId', json_extract(g.message_json, '$.selfId'), 'protocol', json_extract(g.message_json, '$.protocol'))
+          FROM group_context_messages g WHERE g.source_id=s.source_id AND g.message_id=s.message_id
+        ), '{}')
+        WHERE s.metadata_json='{}';
+      `);
+      this.setRuntimeSetting("chat_metadata_backfill", "1");
+    }
     installNamedSessionSchema(this.db);
     ensureColumn(
       this.db,
@@ -982,6 +1002,61 @@ export class CaseStore {
         LIMIT ?
       ) ORDER BY timestamp ASC, id ASC
     `).all(...parameters, limit).map(syncedMessageRow);
+  }
+
+  chatConversations(account, protocol) {
+    return this.db.prepare(`
+      SELECT conversation_id AS id, chat_id AS peer, chat_name AS name,
+             chat_type AS type, sender_name AS sender, direction, text, timestamp AS at
+      FROM (
+        SELECT *, ROW_NUMBER() OVER (
+          PARTITION BY conversation_id ORDER BY timestamp DESC, id DESC
+        ) AS position
+        FROM synced_messages
+        WHERE source_id=? AND json_extract(metadata_json, '$.transport')=?
+          AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
+          AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
+          AND chat_type IN ('private', 'group') AND chat_id!=''
+      ) WHERE position=1
+      ORDER BY at DESC, id
+    `).all(account.id, account.transport, account.selfId, account.selfId, protocol, protocol);
+  }
+
+  chatDraft(account, conversationId, protocol) {
+    return this.db.prepare(`
+      SELECT d.text FROM drafts d
+      JOIN messages m ON m.id=d.trigger_message_id AND m.case_id=d.case_id
+      JOIN synced_messages s ON s.source_id=m.source_id AND s.message_id=m.message_id
+      WHERE d.status='draft' AND d.text!='' AND s.source_id=? AND s.conversation_id=?
+        AND json_extract(s.metadata_json, '$.transport')=?
+        AND (?='' OR LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?))
+        AND (?='' OR COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?)
+        AND NOT EXISTS (
+          SELECT 1 FROM synced_messages o
+          WHERE o.source_id=s.source_id AND o.conversation_id=s.conversation_id
+            AND o.direction='outgoing' AND o.timestamp>=d.created_at
+        )
+      ORDER BY d.created_at DESC, d.id DESC LIMIT 1
+    `).get(account.id, conversationId, account.transport, account.selfId, account.selfId,
+      protocol, protocol)?.text || "";
+  }
+
+  chatMessages(account, conversationId, protocol, before) {
+    const until = Number(before) || 0;
+    return this.db.prepare(`
+      SELECT * FROM synced_messages
+      WHERE source_id=? AND conversation_id=?
+        AND json_extract(metadata_json, '$.transport')=?
+        AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
+        AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
+        AND (?=0 OR (timestamp, id)<(
+          SELECT timestamp, id FROM synced_messages
+          WHERE id=? AND source_id=? AND conversation_id=?
+        ))
+      ORDER BY timestamp DESC, id DESC
+      LIMIT 51
+    `).all(account.id, conversationId, account.transport, account.selfId, account.selfId,
+      protocol, protocol, until, until, account.id, conversationId).map(syncedMessageRow);
   }
 
   syncedMessagePage(options = {}) {

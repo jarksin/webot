@@ -50,6 +50,8 @@ const iconSet = {
 };
 
 const views = {
+  chat: ["CHAT", "聊天"],
+  "chat-settings": ["CHAT", "全局聊天设置"],
   cases: ["CASES", "消息 Case"],
   captured: ["MONITOR", "All Captured"],
   directory: ["DIRECTORY", "微信 ID 目录"],
@@ -59,7 +61,7 @@ const views = {
 
 let activeView = views[location.hash.slice(1)]
   ? location.hash.slice(1)
-  : "cases";
+  : "chat";
 let settings = null;
 let status = null;
 let selectedSource = 0;
@@ -93,7 +95,7 @@ let casePointerSelecting = false;
 let caseWorkspaceResizeObserver = null;
 let agentDocument = null;
 let agentDirty = false;
-const settingsFoldOpen = new Set();
+const settingsFoldOpen = new Set(["assistant"]);
 let knowledgeDocuments = [];
 let selectedKnowledge = null;
 let knowledgeDirty = false;
@@ -985,7 +987,8 @@ function assistantMarkup() {
             <option value="codex" ${assistant.mode === "codex" ? "selected" : ""}>本机 Codex</option>
             <option value="echo" ${assistant.mode === "echo" ? "selected" : ""}>Echo</option>
             <option value="webhook" ${assistant.mode === "webhook" ? "selected" : ""}>Webhook</option>
-            <option value="openai-compatible" ${assistant.mode === "openai-compatible" ? "selected" : ""}>OpenAI Compatible</option>
+            <option value="openai-compatible" ${assistant.mode === "openai-compatible" ? "selected" : ""}>API Key（OpenAI 兼容）</option>
+            <option value="antigravity" ${assistant.mode === "antigravity" ? "selected" : ""}>Antigravity CLI</option>
           </select></div>
           ${field("历史轮数", "assistant-history", assistant.historyTurns, { type: "number" })}
           ${field("Worker 超时（毫秒）", "assistant-timeout", assistant.timeoutMs, { type: "number", note: "0 表示不限制" })}
@@ -1000,6 +1003,9 @@ function assistantMarkup() {
           ${field("LLM Base URL", "assistant-base-url", assistant.llmBaseUrl, { full: true })}
           ${field("OpenAI Compatible 模型", "assistant-model", assistant.llmModel)}
           ${field("API Key", "assistant-api-key", "", { type: "password", note: assistant.llmApiKeyConfigured ? "已配置" : "" })}
+          ${field("Antigravity 可执行文件", "assistant-agy-bin", assistant.agyBin || "agy")}
+          ${field("Antigravity 模型", "assistant-agy-model", assistant.agyModel)}
+          ${field("Antigravity 认证目录", "assistant-agy-home", assistant.agyHome, { full: true })}
           ${field("Webhook URL", "assistant-webhook-url", assistant.webhookUrl, { full: true })}
           ${field("Webhook Token", "assistant-webhook-token", "", { type: "password", note: assistant.webhookTokenConfigured ? "已配置" : "" })}
           ${field("System Prompt", "assistant-prompt", assistant.systemPrompt, { textarea: true, full: true, note: "Codex 模式下作为 developer_instructions 生效" })}
@@ -1011,6 +1017,7 @@ function assistantMarkup() {
     </details>
     <div class="section settings-card">
       <div class="section-head"><div><h2>Case 自动化</h2><p>入站先形成 Case，再由 worker 生成 draft</p></div></div>
+      ${toggle("自动发送 AI 回复", "case-auto-send", caseManagement.autoSend !== false, "关闭后保留生成的 draft") }
       ${toggle("自动运行 Worker", "case-auto-run", caseManagement.autoRun !== false, "新消息进入后自动生成 draft")}
       ${toggle("本人私聊接收中间回复", "case-owner-intermediate-items", caseManagement.ownerIntermediateItems === true, "仅账号自聊和已配置关联账号私聊发送 Codex 中间 item；群聊及其他私聊不发送")}
       <div class="form-grid three">
@@ -1088,7 +1095,6 @@ function renderSettings() {
     <div class="settings-panel">
       ${accountsMarkup()}
       ${knowledgeSettingsMarkup()}
-      ${assistantMarkup()}
     </div>`;
 }
 
@@ -1129,10 +1135,6 @@ function renderHeaderControls() {
   discard.textContent = `Discard (${discardable})`;
   discard.disabled = workerEnabled || discardable === 0;
 
-  const autoReplyEnabled = settings.caseManagement?.autoSend !== false;
-  document.querySelector("#auto-reply-toggle").checked = autoReplyEnabled;
-  document.querySelector("#auto-reply-label").textContent =
-    autoReplyEnabled ? "Auto reply ON" : "Auto reply OFF";
 }
 
 function render() {
@@ -1149,7 +1151,7 @@ function render() {
   document.querySelectorAll(".nav-item").forEach((item) => {
     item.classList.toggle("active", item.dataset.view === activeView);
   });
-  const configurable = activeView === "settings";
+  const configurable = ["settings", "chat-settings"].includes(activeView);
   document.querySelector("#save-button").classList.toggle("hidden", !configurable);
   saveState.classList.toggle("hidden", !configurable);
   if (!settings || !status) {
@@ -1159,6 +1161,10 @@ function render() {
   else if (activeView === "directory") renderDirectory();
   else if (activeView === "knowledge") renderKnowledge();
   else if (activeView === "settings") renderSettings();
+  else if (activeView === "chat-settings") content.innerHTML =
+    `<div class="settings-panel">${assistantMarkup()}</div>`;
+  else if (activeView === "chat" && !content.querySelector(".chat-frame")) content.innerHTML =
+    '<iframe class="chat-frame" src="/chat/ui" title="Webot 聊天"></iframe>';
   renderRuntimeIdentity();
   renderHeaderControls();
   icons();
@@ -1227,6 +1233,9 @@ function readAssistantForm() {
     llmBaseUrl: document.querySelector("#assistant-base-url").value.trim(),
     llmModel: document.querySelector("#assistant-model").value.trim(),
     llmApiKey: document.querySelector("#assistant-api-key").value,
+    agyBin: document.querySelector("#assistant-agy-bin").value.trim() || "agy",
+    agyModel: document.querySelector("#assistant-agy-model").value.trim(),
+    agyHome: document.querySelector("#assistant-agy-home").value.trim() || settings.assistant.agyHome,
     webhookUrl: document.querySelector("#assistant-webhook-url").value.trim(),
     webhookToken: document.querySelector("#assistant-webhook-token").value,
     systemPrompt: document.querySelector("#assistant-prompt").value,
@@ -1242,6 +1251,7 @@ function readAssistantForm() {
   settings.caseManagement = {
     ...settings.caseManagement,
     autoRun: document.querySelector("#case-auto-run").checked,
+    autoSend: document.querySelector("#case-auto-send").checked,
     ownerIntermediateItems: document.querySelector(
       "#case-owner-intermediate-items",
     ).checked,
@@ -1278,8 +1288,8 @@ function readCurrentForm() {
   if (activeView === "settings") {
     readAccountForm();
     readKnowledgeForm();
-    readAssistantForm();
   }
+  if (activeView === "chat-settings") readAssistantForm();
 }
 
 async function load() {
@@ -1773,22 +1783,7 @@ document.addEventListener("click", async (event) => {
       });
       await refreshCases(false);
       showNotice(event.target.checked ? "Workers 已开启" : "Workers 已暂停");
-    } else if (action === "auto-reply-toggle") {
-      if (dirty) {
-        render();
-        throw new Error("请先保存当前配置");
-      }
-      const enabled = event.target.checked;
-      settings = (
-        await api("/api/admin/settings", {
-          method: "PUT",
-          body: JSON.stringify({
-            caseManagement: { autoSend: enabled },
-          }),
-        })
-      ).settings;
-      showNotice(enabled ? "Auto reply 已开启" : "Auto reply 已关闭");
-      render();
+
     }
   } catch (error) {
     showNotice(error.message, true);
