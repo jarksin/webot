@@ -80,6 +80,12 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   assert.equal(read.caseDetail.worker.codexSessionId, undefined);
   const retired = await (await fetch(route("messages?conversation=private%3Aold&allowEmpty=1"), { headers: scope })).json();
   assert.equal(retired.caseDetail, undefined);
+  const aiSessions = await (await fetch(route("case-list?sourceId=two"), { headers: scope })).json();
+  assert.deepEqual(aiSessions.cases.map((item) => item.conversation), ["private:peer"]);
+  const detail = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.deepEqual(detail.caseDetail, read.caseDetail);
+  assert.equal((await fetch(route("case-detail?conversation=private%3Aold"), { headers: scope })).status, 404);
+  assert.equal((await fetch(route("case-list"), { headers: { ...scope, "x-webot-account": "two" } })).status, 409);
   const list = await (await fetch(route("conversations"), { headers: scope })).json();
   assert.equal(list.conversations.length, 1);
   const put = (content) => fetch(route("settings"), {

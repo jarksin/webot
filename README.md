@@ -232,7 +232,11 @@ and Webot's HTTPS `origin`. Colocated deployments can use loopback HTTP.
 Once bound, the instance's **AI 客服** tab embeds the single-account workspace
 with Antigravity CLI base-model free trial enabled by default
 (`WEBOT_PORTAL_TRIAL_LIMIT`, `WEBOT_PORTAL_TRIAL_MODEL`,
-`WEBOT_PORTAL_RECHARGE_URL`). Once the trial quota is reached, users can enter
+`WEBOT_PORTAL_RECHARGE_URL`). Set `WEBOT_PORTAL_TRIAL_MODEL` to an ID listed by
+`agy models` to choose the Portal default. With this unset, Webot uses the
+configured Antigravity model or the CLI default. The shared chat workspace
+puts Case status and reply details in **AI 会话** and links to it from **消息**.
+Once the trial quota is reached, users can enter
 their own OpenAI-compatible API Key or top up quota to continue.
 
 ## Owner Slash Commands

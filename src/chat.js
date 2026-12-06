@@ -331,6 +331,17 @@ export class ChatWorkspace {
       }
     }
 
+    if (action === "case-list") {
+      return { cases: this.app.caseStore.chatCaseList(account, protocol) };
+    }
+
+    if (action === "case-detail") {
+      if (!conversation) throw chatError(400, "请选择 AI 会话");
+      const detail = this.app.caseStore.chatConversationCase(account, conversation, protocol, Boolean(scopedAccount));
+      if (!detail) throw chatError(404, "当前会话暂无关联 Case");
+      return { caseDetail: detail };
+    }
+
     const rows = conversation
       ? this.app.caseStore.chatMessages(account, conversation, protocol, input.before)
       : [];

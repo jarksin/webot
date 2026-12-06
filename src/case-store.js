@@ -1149,6 +1149,34 @@ export class CaseStore {
     `).run(Number(draftId), String(caseId || ""));
   }
 
+  chatCaseList(account, protocol) {
+    return this.db.prepare(`
+      WITH ranked AS (
+        SELECT s.conversation_id AS conversation, c.title, c.status, c.updated_at AS at,
+          w.model, ROW_NUMBER() OVER (
+            PARTITION BY s.conversation_id ORDER BY s.timestamp DESC, s.id DESC
+          ) AS rank
+        FROM synced_messages s
+        JOIN messages m ON m.source_id=s.source_id AND m.message_id=s.message_id AND m.chat_id=s.chat_id
+        JOIN cases c ON c.case_id=m.case_id
+        LEFT JOIN worker_sessions w ON w.case_id=c.case_id
+        WHERE s.source_id=? AND s.conversation_id!=''
+          AND json_extract(s.metadata_json, '$.transport')=?
+          AND json_extract(m.message_json, '$.transport')=?
+          AND (?='' OR (
+            LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?)
+            AND LOWER(json_extract(m.message_json, '$.selfId'))=LOWER(?)
+          ))
+          AND (?='' OR (
+            COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?
+            AND COALESCE(json_extract(m.message_json, '$.protocol'), 'gw')=?
+          ))
+      )
+      SELECT conversation, title, status, at, model FROM ranked WHERE rank=1 ORDER BY at DESC LIMIT 200
+    `).all(account.id, account.transport, account.transport, account.selfId, account.selfId, account.selfId,
+      protocol, protocol, protocol);
+  }
+
   chatConversationCase(account, conversationId, protocol, scoped = false) {
     const linked = this.db.prepare(`
       SELECT m.case_id AS caseId

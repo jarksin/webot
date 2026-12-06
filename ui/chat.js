@@ -139,6 +139,7 @@ const draftTextEl = $("draft-text");
 const draftBadge = $("draft-badge");
 const contactsStage = $("contacts-stage");
 const settingsStage = $("settings-stage");
+const aiSessionsStage = $("ai-sessions-stage");
 const toastEl = $("toast");
 
 const accountKey = (account) => (account ? `${account.transport}:${account.id}` : "");
@@ -148,7 +149,7 @@ const state = {
   scoped: false,
   accounts: [],
   activeAccountKey: "",
-  activeTab: "messages", // "messages" | "contacts" | "ai-settings"
+  activeTab: "messages",
   conversations: [],
   conversationFilter: "all", // "all" | "private" | "group" | "draft"
   selectedConvId: "",
@@ -159,7 +160,9 @@ const state = {
   draft: "",
   draftDetail: null,
   caseDetail: null,
-  caseExpanded: false,
+  aiCases: [],
+  selectedCaseConversation: "",
+  selectedCaseDetail: null,
   caseBusy: false,
   workerToggleBusy: false,
   contacts: [],
@@ -453,8 +456,7 @@ function renderCaseDetailsBlock(detail) {
     caseStatusText(running ? "running" : detail.status),
   ].filter(Boolean);
 
-  const details = el("details", { className: "reply-case-details", open: state.caseExpanded });
-  details.addEventListener("toggle", () => { state.caseExpanded = details.open; });
+  const details = el("details", { className: "reply-case-details", open: true });
 
   const progressItems = (detail.progress || []).slice(0, 12);
   details.append(
@@ -541,6 +543,94 @@ function renderCaseDetailsBlock(detail) {
   return details;
 }
 
+function renderAiSessions() {
+  if (state.activeTab !== "ai-sessions") return;
+  const query = state.searchQuery.trim().toLowerCase();
+  const visible = state.aiCases.filter((item) =>
+    !query || [item.title, item.model, caseStatusText(item.status)]
+      .some((text) => String(text || "").toLowerCase().includes(query)));
+  listScroll.replaceChildren(...(visible.length ? visible.map((item) =>
+    el("button", {
+      type: "button",
+      className: `conv-row${item.conversation === state.selectedCaseConversation ? " is-active" : ""}`,
+      "aria-current": String(item.conversation === state.selectedCaseConversation),
+      onClick: () => { void selectCaseSession(item.conversation); },
+    },
+    makeAvatar(item.title, { size: "md", seed: item.conversation }),
+    el("span", { className: "row-body" },
+      el("span", { className: "row-top" },
+        el("strong", { className: "ellipsis", text: item.title }),
+        el("time", { text: formatShortTime(item.at) })),
+      el("span", { className: "row-sub" },
+        el("span", { className: "ellipsis", text: [caseStatusText(item.status), item.model].filter(Boolean).join(" · ") })))),
+  ) : [el("div", { className: "list-empty" }, el("strong", { text: query ? "未找到相关 AI 会话" : "暂无 AI 会话" }))]));
+
+  const selected = state.aiCases.find((item) => item.conversation === state.selectedCaseConversation);
+  aiSessionsStage.replaceChildren(
+    el("div", { className: "ai-session-detail" },
+      el("div", { className: "ai-session-header" },
+        el("button", {
+          type: "button", className: "btn btn-ghost btn-sm mobile-only", text: "返回列表",
+          onClick: () => workspace.classList.remove("show-detail"),
+        }),
+        el("h1", { text: selected?.title || "AI 会话" }),
+        selected ? el("button", {
+          type: "button", className: "btn btn-secondary btn-sm", text: "查看消息",
+          onClick: async () => {
+            await switchTab("messages");
+            await selectConversation(selected.conversation);
+          },
+        }) : null),
+      state.selectedCaseDetail
+        ? renderCaseDetailsBlock(state.selectedCaseDetail)
+        : el("p", { className: "muted", text: selected ? "正在读取会话详情…" : "请选择一个 AI 会话" })),
+  );
+  hydrateIcons();
+}
+
+async function loadAiSessions() {
+  const account = activeAccount();
+  if (!account) return;
+  const { cases } = await chatApi(account, "case-list");
+  if (accountKey(account) !== state.activeAccountKey || state.activeTab !== "ai-sessions") return;
+  state.aiCases = cases || [];
+  renderAiSessions();
+}
+
+async function selectCaseSession(conversation, showDetail = true) {
+  const account = activeAccount();
+  if (!account || !conversation) return;
+  if (state.selectedCaseConversation !== conversation) {
+    state.selectedCaseDetail = null;
+    state.selectedCaseConversation = conversation;
+    renderAiSessions();
+  }
+  if (showDetail) workspace.classList.add("show-detail");
+  try {
+    const { caseDetail } = await chatApi(account, "case-detail", { conversation });
+    if (accountKey(account) !== state.activeAccountKey || conversation !== state.selectedCaseConversation ||
+        state.activeTab !== "ai-sessions") return;
+    state.selectedCaseDetail = caseDetail;
+    renderAiSessions();
+  } catch (error) {
+    if (showDetail) showToast(error.message, true);
+  }
+}
+
+function aiSessionLink(conversation) {
+  return el("button", {
+    type: "button", className: "btn btn-ghost btn-xs", text: "查看 AI 会话",
+    onClick: async () => {
+      try {
+        await switchTab("ai-sessions");
+        await selectCaseSession(conversation);
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    },
+  });
+}
+
 function renderCaseLiveBar() {
   const detail = state.caseDetail;
   const running = detail?.worker?.status === "running";
@@ -560,25 +650,7 @@ function renderCaseLiveBar() {
       el("strong", { text: running ? "AI 处理中" : "AI 回复异常" }),
       el("span", { className: "ellipsis", text: latest }),
     ),
-    el(
-      "div",
-      { className: "case-live-actions" },
-      running
-        ? el("button", {
-          type: "button",
-          className: "btn btn-secondary btn-xs danger-text",
-          disabled: state.caseBusy,
-          text: "停止",
-          onClick: () => { void handleCaseAction("stop"); },
-        })
-        : el("button", {
-          type: "button",
-          className: "btn btn-secondary btn-xs",
-          disabled: state.caseBusy,
-          text: "重试",
-          onClick: () => { void handleCaseAction("run"); },
-        }),
-    ),
+    aiSessionLink(state.selectedConvId),
   );
 }
 
@@ -660,10 +732,10 @@ function renderTimeline(scrollToEnd = false) {
       nodes.push(renderOfficialArticle(msg));
     }
   } else {
-    let lastOutgoingIdx = -1;
+    let lastAiReplyIdx = -1;
     for (let i = state.messages.length - 1; i >= 0; i -= 1) {
-      if (state.messages[i].direction === "outgoing") {
-        lastOutgoingIdx = i;
+      if (state.messages[i].direction === "outgoing" && state.messages[i].origin === "ai") {
+        lastAiReplyIdx = i;
         break;
       }
     }
@@ -700,7 +772,7 @@ function renderTimeline(scrollToEnd = false) {
         el("time", { text: formatShortTime(msg.at) }),
       );
 
-      const attachCase = index === lastOutgoingIdx && state.caseDetail;
+      const attachCase = index === lastAiReplyIdx && state.caseDetail;
       nodes.push(
         el(
           "article",
@@ -711,7 +783,7 @@ function renderTimeline(scrollToEnd = false) {
             { className: "msg-col" },
             metaRow,
             el("div", { className: "msg-bubble" }, ...bubbleChildren),
-            attachCase ? renderCaseDetailsBlock(state.caseDetail) : null,
+            attachCase ? aiSessionLink(state.selectedConvId) : null,
           ),
           outgoing
             ? makeAvatar(isAi ? "AI" : (account?.name || "我"), { size: "sm", seed: isAi ? "ai-bot" : accountKey(account) })
@@ -719,8 +791,8 @@ function renderTimeline(scrollToEnd = false) {
         ),
       );
     });
-    if (lastOutgoingIdx < 0 && state.caseDetail) {
-      nodes.push(el("div", { className: "standalone-case-wrap" }, renderCaseDetailsBlock(state.caseDetail)));
+    if (lastAiReplyIdx < 0 && state.caseDetail && !state.caseDetail.lastError && state.caseDetail.worker?.status !== "running") {
+      nodes.push(el("div", { className: "standalone-case-wrap" }, aiSessionLink(state.selectedConvId)));
     }
   }
 
@@ -939,6 +1011,7 @@ function applyTabLayout() {
   chatStage.hidden = state.activeTab !== "messages";
   contactsStage.hidden = state.activeTab !== "contacts";
   settingsStage.hidden = state.activeTab !== "ai-settings";
+  aiSessionsStage.hidden = state.activeTab !== "ai-sessions";
   newChatBtn.hidden = state.activeTab !== "messages";
   syncContactsBtn.hidden = state.activeTab !== "contacts" || !state.canSyncContacts;
 
@@ -949,6 +1022,12 @@ function applyTabLayout() {
     renderConversationList();
     renderTimeline(false);
     renderDrawer();
+  } else if (state.activeTab === "ai-sessions") {
+    listHeading.textContent = "AI 会话";
+    searchInput.placeholder = "搜索 AI 会话、模型或状态";
+    filterBar.replaceChildren();
+    convDrawer.hidden = true;
+    renderAiSessions();
   } else if (state.activeTab === "contacts") {
     listHeading.textContent = "通讯录";
     searchInput.placeholder = "搜索姓名、备注或 wxid";
@@ -987,6 +1066,9 @@ async function switchTab(tab) {
       state.syncedContactAccounts.add(key);
       void handleSyncContacts();
     }
+  } else if (tab === "ai-sessions") {
+    await loadAiSessions();
+    if (state.selectedCaseConversation) await selectCaseSession(state.selectedCaseConversation, false);
   } else if (tab === "ai-settings") {
     await loadAccountSettings();
   }
@@ -1140,6 +1222,9 @@ async function switchAccount(key) {
   state.conversations = [];
   state.messages = [];
   state.caseDetail = null;
+  state.aiCases = [];
+  state.selectedCaseDetail = null;
+  state.selectedCaseConversation = "";
   state.contacts = [];
   state.selectedContactId = "";
   state.accountSettings = null;
@@ -1157,6 +1242,7 @@ async function switchAccount(key) {
     }
     if (state.activeTab === "contacts") await loadContacts();
     if (state.activeTab === "ai-settings") await loadAccountSettings();
+    if (state.activeTab === "ai-sessions") await loadAiSessions();
   } catch (error) {
     showToast(error.message, true);
   }
@@ -1220,22 +1306,23 @@ async function handleDraftAction(action) {
 }
 
 async function handleCaseAction(action) {
-  if (!state.selectedConvId || state.caseBusy) return;
+  if (!state.selectedCaseConversation || state.caseBusy) return;
   if (action === "clear" && !confirm("确认清空此会话的 AI 上下文（Clear）？")) return;
   state.caseBusy = true;
-  renderTimeline(false);
+  renderAiSessions();
   try {
     await chatApi(activeAccount(), "case-action", {
-      conversation: state.selectedConvId,
+      conversation: state.selectedCaseConversation,
       action,
     }, "POST");
     showToast({ run: "已触发重新生成", stop: "已停止当前 Worker", clear: "已清空会话上下文" }[action] || "操作完成");
-    await loadMessages();
+    await loadAiSessions();
+    await selectCaseSession(state.selectedCaseConversation, false);
   } catch (error) {
     showToast(error.message, true);
   } finally {
     state.caseBusy = false;
-    renderTimeline(false);
+    renderAiSessions();
   }
 }
 
@@ -1297,6 +1384,7 @@ searchInput.addEventListener("input", () => {
   state.searchQuery = searchInput.value;
   if (state.activeTab === "messages") renderConversationList();
   else if (state.activeTab === "contacts") renderContactsPane();
+  else if (state.activeTab === "ai-sessions") renderAiSessions();
 });
 
 $("back-btn").addEventListener("click", () => {
@@ -1353,6 +1441,9 @@ async function bootstrap() {
         if (state.selectedConvId && !state.pendingContactChat) {
           void loadMessages().catch(() => {});
         }
+      } else if (state.activeTab === "ai-sessions" && !state.caseBusy) {
+        void loadAiSessions().catch(() => {});
+        if (state.selectedCaseConversation) void selectCaseSession(state.selectedCaseConversation, false);
       }
     }, 3500);
   } catch (error) {

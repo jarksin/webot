@@ -137,7 +137,7 @@ export function createServer({
         return;
       }
 
-      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|kb|send|test-backend|draft-action|case-action|workers)$/);
+      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|kb|send|test-backend|draft-action|case-list|case-detail|case-action|workers)$/);
       if (chat && application) {
         const [, prefix, action] = chat;
         const portal = prefix === "api/portal-chat";

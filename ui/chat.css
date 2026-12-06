@@ -1465,3 +1465,8 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
   .chat-app.show-detail .list-pane { display: none; }
   .chat-app.show-detail .main-pane { display: flex; }
 }
+
+.ai-session-detail { overflow: auto; padding: 24px; }
+.ai-session-header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.ai-session-header h1 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 20px; }
+.ai-session-detail .reply-case-details { max-width: 760px; }
