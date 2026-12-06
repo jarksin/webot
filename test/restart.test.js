@@ -76,11 +76,10 @@ test("manual restart cancels deferred automatic submissions", async () => {
   assert.equal(submissions, 1);
 });
 
-test("only confirmed manual restart can proceed with degraded ingress", async () => {
+test("both console restart modes reject configuration that is not ready", async () => {
   let requests = 0;
   const activation = createSourceActivator({
     ready: () => false,
-    restartReady: () => true,
     candidate: async () => ({ revision: "a".repeat(40), version: "0.6.43" }),
     fetchImpl: async () => {
       requests++;
@@ -93,10 +92,10 @@ test("only confirmed manual restart can proceed with degraded ingress", async ()
     activation.restartFromConsole({ sourceId: "fixture" }), /尚未就绪/,
   );
   assert.equal(requests, 0);
-  assert.equal((await activation.restartFromConsole({
-    sourceId: "fixture", stopRunning: true,
-  })).requested, true);
-  assert.equal(requests, 1);
+  await assert.rejects(
+    activation.restartFromConsole({ sourceId: "fixture", stopRunning: true }), /尚未就绪/,
+  );
+  assert.equal(requests, 0);
 });
 
 function restartApplication(restartFromConsole) {
@@ -113,7 +112,7 @@ function restartApplication(restartFromConsole) {
   return app;
 }
 
-test("manual restart selects a connected Pad instead of an offline first account", async () => {
+test("idle and manual restart select a connected Pad despite degraded ingress", async () => {
   let submitted;
   const app = restartApplication(async (options) => {
     submitted = options;
@@ -128,18 +127,38 @@ test("manual restart selects a connected Pad instead of an offline first account
       { id: "fixture", enabled: true, websocket: { connected: true } },
     ],
   });
-  await assert.rejects(app.requestRestart(), /尚未就绪/);
+  assert.equal((await app.requestRestart()).requested, true);
+  assert.deepEqual(submitted, { sourceId: "fixture", stopRunning: false });
   assert.equal((await app.requestRestart({ stopRunning: true })).requested, true);
   assert.deepEqual(submitted, { sourceId: "fixture", stopRunning: true });
 });
 
-test("manual restart still rejects pending settings and wholly offline ingress", async () => {
+test("manual restart still rejects pending settings and missing accounts", async () => {
   const app = restartApplication(() => assert.fail("must not submit"));
   app.pendingSettings = {};
   await assert.rejects(app.requestRestart({ stopRunning: true }), /尚未就绪/);
   app.pendingSettings = null;
   app.status = () => ({ ok: false, padSources: [] });
+  app.config.pad.sources = [];
   await assert.rejects(app.requestRestart({ stopRunning: true }), /Pad/);
+});
+
+test("wholly offline ingress does not prevent an owner console restart", async () => {
+  const submitted = [];
+  const app = restartApplication(async (options) => {
+    submitted.push(options);
+    return { requested: true };
+  });
+  app.status = () => ({
+    ok: false,
+    padSources: [{ id: "fixture", enabled: true, websocket: { connected: false } }],
+  });
+  assert.equal((await app.requestRestart()).requested, true);
+  assert.equal((await app.requestRestart({ stopRunning: true })).requested, true);
+  assert.deepEqual(submitted, [
+    { sourceId: "fixture", stopRunning: false },
+    { sourceId: "fixture", stopRunning: true },
+  ]);
 });
 
 test("duplicate clicks share one request and acceptance is not completion", async () => {
@@ -200,7 +219,7 @@ test("uncertain submissions never retry; known rejections can be corrected", asy
     assert.equal(calls, uncertain ? 1 : 2);
   }
   const app = restartApplication(() => assert.fail("must not submit"));
-  app.status = () => ({ ok: false });
+  app.settingsApplying = true;
   await assert.rejects(app.requestRestart(), /尚未就绪/);
 });
 

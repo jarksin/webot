@@ -96,10 +96,10 @@ function deferredActivationFixture() {
   return { activator, callbacks, completions, state, context };
 }
 
-test("deferred activation releases the worker before waiting for ingress health", async () => {
+test("deferred activation releases the worker before waiting for settings readiness", async () => {
   const f = deferredActivationFixture();
   assert.deepEqual(await f.activator.activate(f.context), {
-    requested: false, pending: true, reason: "waiting-for-ingress",
+    requested: false, pending: true, reason: "waiting-for-settings",
   });
   assert.equal(f.state.requests, 0);
   await f.callbacks.shift()();
@@ -113,7 +113,7 @@ test("deferred activation releases the worker before waiting for ingress health"
   assert.equal(f.callbacks.length, 0);
 });
 
-test("deferred activation times out without weakening the health gate", async () => {
+test("deferred activation times out without bypassing settings readiness", async () => {
   const f = deferredActivationFixture();
   await f.activator.activate(f.context);
   f.state.time = 5000;

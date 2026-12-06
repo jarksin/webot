@@ -275,12 +275,14 @@ Owner requests a change
 The worker must **never stop, signal, reinstall, or restart its own service**,
 and must not invoke the activation broker itself. Automatic submission is
 handled by the Webot parent after an authorized owner run. Reload requires
-source mode, the configured external activation broker, and healthy ingress.
+source mode, ready settings, and the configured external activation broker.
+Pre-existing offline channels do not block a reload or become healthy merely
+because the reload succeeds.
 Set `WEBOT_ACTIVATION_BROKER_URL` for your installation's broker; installing
 Webot alone does not create that external controller.
 
 While an automatic reload waits, new tasks continue to run. Only the final
-idle handoff briefly reserves scheduling. Once work is idle, unhealthy ingress
+idle handoff briefly reserves scheduling. Once work is idle, pending settings
 may defer submission for up to five minutes; busy workers are not treated as
 a readiness timeout. Ambiguous submissions are not automatically retried.
 
@@ -294,12 +296,13 @@ source change, or the local console's power-icon Restart control:
 | Confirmed console Restart | Stops running tasks before external reload. Stopped inputs are not automatically rerun; queued work, account configuration, and stored history are retained. |
 | `/stop` | Stops only the selected session's task; no service reload. |
 
-The console Restart control requires source mode, a connected enabled Pad
+The console Restart control requires source mode, a configured enabled Pad
 account, ready settings, and the external broker. A confirmed manual restart
-can retain an already offline account, but must preserve all account identities,
-enabled states, and previously connected Pad and Telegram sources. Offline
-accounts remain reported as degraded; automatic activation still requires
-healthy ingress. The control uses an
+and an automatic reload may retain already offline accounts. The external broker
+must support this policy and verify a pre-restart baseline: all account identities,
+enabled states, and previously connected Pad and Telegram sources must be
+preserved. Offline accounts remain reported as degraded; disabling them or
+reporting aggregate health as ready is not a workaround. The control uses an
 origin-bound, per-process console token and explicit confirmation. It can
 reload the current commit, not only a newer commit.
 
