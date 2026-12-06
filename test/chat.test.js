@@ -288,3 +288,82 @@ printf '%s\\n' '{"status":"SUCCESS","response":"trial reply"}'
   assert.equal(byokReply.text, "byok ok");
   assert.equal(byokCalls.length, 2);
 });
+
+test("official accounts aggregate cleanly, status-notify noise is hidden, nicknames resolve, and inline case details attach", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-chat-agg-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({
+    channels: ["pad"],
+    caseManagement: { autoRun: false },
+    pad: {
+      sources: [{
+        id: "main", selfId: "wxid_bot", apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: "tok",
+      }],
+    },
+  });
+  const app = new WebotApplication({ settingsStore, logger: quiet, env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo" } });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  app.caseStore.importDirectory([
+    { sourceId: "main", entityType: "user", entityId: "wxid_friend1", displayName: "张三丰", searchNames: ["张三丰"], origin: "contacts", lastSeen: Date.now() },
+    { sourceId: "main", entityType: "group", entityId: "12345@chatroom", displayName: "产品研发群", searchNames: ["产品研发群"], origin: "contacts", lastSeen: Date.now() },
+  ]);
+  const now = Date.now();
+  // Two official accounts + one status-notify XML noise + one real group chat without chat_name/sender_name
+  app.caseStore.ingestSyncedMessage({
+    transport: "pad", protocol: "gw", sourceId: "main", selfId: "wxid_bot",
+    chatId: "gh_aaa111", chatName: "", chatType: "private", conversationId: "private:gh_aaa111",
+    senderId: "gh_aaa111", senderName: "", direction: "incoming",
+    text: "[分享] 第一篇行业观察 https://mp.weixin.qq.com/s/article1", messageId: "gh1", timestamp: now - 2000,
+  });
+  app.caseStore.ingestSyncedMessage({
+    transport: "pad", protocol: "gw", sourceId: "main", selfId: "wxid_bot",
+    chatId: "gh_bbb222", chatName: "", chatType: "private", conversationId: "private:gh_bbb222",
+    senderId: "gh_bbb222", senderName: "", direction: "incoming",
+    text: "[分享] 第二篇深度报道 https://mp.weixin.qq.com/s/article2", messageId: "gh2", timestamp: now - 1000,
+  });
+  app.caseStore.ingestSyncedMessage({
+    transport: "pad", protocol: "gw", sourceId: "main", selfId: "wxid_bot",
+    chatId: "gh_bbb222", chatName: "", chatType: "private", conversationId: "private:gh_bbb222",
+    senderId: "wxid_bot", senderName: "", direction: "outgoing",
+    text: "<msg>\n<op id='1'>\n<username>gh_bbb222</username></op></msg>", messageId: "gh3", timestamp: now - 500,
+  });
+  app.caseStore.ingestSyncedMessage({
+    transport: "pad", protocol: "gw", sourceId: "main", selfId: "wxid_bot",
+    chatId: "12345@chatroom", chatName: "", chatType: "group", conversationId: "group:12345@chatroom",
+    senderId: "wxid_friend1", senderName: "", direction: "incoming",
+    text: "大家好，今天发布新版", messageId: "g1", timestamp: now - 1500,
+  });
+  const ingested = app.caseStore.ingest({
+    transport: "pad", sourceId: "main", selfId: "wxid_bot",
+    chatId: "12345@chatroom", chatName: "产品研发群", chatType: "group", conversationId: "group:12345@chatroom",
+    senderId: "wxid_friend1", senderName: "张三丰", messageId: "g1", text: "大家好，今天发布新版", timestamp: now - 1500,
+  }, "大家好，今天发布新版");
+  app.caseStore.addProgress(ingested.caseId, 1, "已读取上下文并生成回复");
+
+  const convs = await app.chats.request("conversations", { transport: "pad", sourceId: "main" });
+  assert.equal(convs.conversations.length, 2);
+  const official = convs.conversations.find((c) => c.id === "official:subscriptions");
+  const group = convs.conversations.find((c) => c.id === "group:12345@chatroom");
+  assert.ok(official);
+  assert.equal(official.officialCount, 2);
+  assert.equal(official.text, "第二篇深度报道");
+  assert.equal(group.name, "产品研发群");
+
+  const officialMsgs = await app.chats.request("messages", {
+    transport: "pad", sourceId: "main", conversation: "official:subscriptions",
+  });
+  assert.equal(officialMsgs.readOnly, true);
+  assert.equal(officialMsgs.messages.length, 2);
+  assert.equal(officialMsgs.messages[1].article.url, "https://mp.weixin.qq.com/s/article2");
+
+  const groupMsgs = await app.chats.request("messages", {
+    transport: "pad", sourceId: "main", conversation: "group:12345@chatroom",
+  });
+  assert.equal(groupMsgs.messages[0].sender, "张三丰");
+  assert.equal(groupMsgs.caseDetail.caseId, ingested.caseId);
+  assert.equal(groupMsgs.caseDetail.progress[0].message, "已读取上下文并生成回复");
+});

@@ -271,12 +271,13 @@ test("admin status exceptions do not suppress HTTP or other API errors", async (
   assert.equal((await adminRequest(200, { ok: true })("/api/admin/status")).ok, true);
 });
 
-test("admin navigation exposes cases, captured messages, ID directory, knowledge, and settings", () => {
-  assert.match(html, /data-view="cases"/);
+test("admin navigation exposes streamlined chat, captured, knowledge, settings, and top-bar account switcher", () => {
+  assert.match(html, /id="header-account-switcher"/);
+  assert.match(html, /data-view="chat"/);
   assert.match(html, /data-view="captured"/);
-  assert.match(html, /data-view="directory"/);
   assert.match(html, /data-view="knowledge"/);
   assert.match(html, /data-view="settings"/);
+  assert.doesNotMatch(html, /data-view="cases"/);
   assert.doesNotMatch(html, /data-view="overview"/);
   assert.doesNotMatch(html, /data-view="release"/);
 });
@@ -398,13 +399,14 @@ test("account settings expose source blacklists and a searchable ID directory", 
   assert.match(css, /@keyframes directory-spin/);
 });
 
-test("chat settings own auto reply while the header keeps worker control", () => {
+test("account settings own assistant and auto reply while the header keeps worker control", () => {
   assert.match(html, /id="worker-toggle"/);
   assert.match(html, /data-action="workers-toggle"/);
-  assert.match(html, /data-view="chat-settings"/);
+  assert.match(html, /data-view="settings"/);
   assert.doesNotMatch(html, /id="auto-reply-toggle"/);
   assert.doesNotMatch(javascript, /data-action="workers-paused"/);
   assert.match(javascript, /toggle\("自动发送 AI 回复", "case-auto-send"/);
+  assert.match(javascript, /function renderSettings\(\)[\s\S]*\$\{assistantMarkup\(\)\}/);
   assert.doesNotMatch(javascript, /发送控制/);
   assert.doesNotMatch(javascript, /data-action="outbound-mode"/);
 });

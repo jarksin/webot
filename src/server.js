@@ -110,7 +110,7 @@ export function createServer({
         return;
       }
 
-      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|send|test-backend|draft-action)$/);
+      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|send|test-backend|draft-action|case-action)$/);
       if (chat && application) {
         const [, prefix, action] = chat;
         const portal = prefix === "api/portal-chat";
@@ -133,7 +133,7 @@ export function createServer({
             respond(response, 200, ...assets[action], "SAMEORIGIN");
             return;
           }
-          const postActions = new Set(["send", "sync-contacts", "test-backend", "draft-action"]);
+          const postActions = new Set(["send", "sync-contacts", "test-backend", "draft-action", "case-action"]);
           const write = (postActions.has(action) && request.method === "POST") ||
             (action === "settings" && request.method === "PUT");
           if (!write && (request.method !== "GET" || assets[action] || postActions.has(action))) {

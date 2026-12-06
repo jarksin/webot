@@ -4,11 +4,14 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ContactRound,
   Copy,
   Cpu,
   CreditCard,
+  Eraser,
+  ExternalLink,
   FileEdit,
   FileText,
   Film,
@@ -17,13 +20,16 @@ import {
   KeyRound,
   MessageCircle,
   Mic,
+  Newspaper,
   PanelRight,
   Paperclip,
+  Play,
   RefreshCw,
   Save,
   Search,
   Send,
   Sparkles,
+  Square,
   SquarePen,
   Terminal,
   UserCheck,
@@ -53,11 +59,14 @@ const ICONS = {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ContactRound,
   Copy,
   Cpu,
   CreditCard,
+  Eraser,
+  ExternalLink,
   FileEdit,
   FileText,
   Film,
@@ -66,13 +75,16 @@ const ICONS = {
   KeyRound,
   MessageCircle,
   Mic,
+  Newspaper,
   PanelRight,
   Paperclip,
+  Play,
   RefreshCw,
   Save,
   Search,
   Send,
   Sparkles,
+  Square,
   SquarePen,
   Terminal,
   UserCheck,
@@ -86,8 +98,9 @@ function hydrateIcons() {
 }
 
 const $ = (id) => document.getElementById(id);
+const hostedInAdmin = new URLSearchParams(location.search).get("host") === "admin";
 const workspace = $("chat-workspace");
-const accountRail = $("account-rail");
+const accountBar = $("account-bar");
 const accountListEl = $("account-list");
 const activeAccountBtn = $("active-account-btn");
 const listPane = $("list-pane");
@@ -112,6 +125,7 @@ const chatEmpty = $("chat-empty");
 const timeline = $("timeline");
 const olderBtn = $("older-btn");
 const messagesEl = $("messages");
+const caseLiveBar = $("case-live-bar");
 const composer = $("composer");
 const messageInput = $("message-input");
 const sendBtn = $("send-btn");
@@ -125,7 +139,8 @@ const aiModePill = $("ai-mode-pill");
 const aiModePillLabel = $("ai-mode-pill-label");
 const toastEl = $("toast");
 
-const accountKey = (account) => account ? `${account.transport}:${account.id}` : "";
+const accountKey = (account) => (account ? `${account.transport}:${account.id}` : "");
+const numFmt = new Intl.NumberFormat("zh-CN");
 
 const state = {
   scoped: false,
@@ -135,14 +150,18 @@ const state = {
   conversations: [],
   conversationFilter: "all", // "all" | "private" | "group" | "draft"
   selectedConvId: "",
-  pendingContactChat: null, // { id, peer, name, type, conversationId }
+  pendingContactChat: null,
   messages: [],
+  readOnly: false,
   hasMoreMessages: false,
   draft: "",
   draftDetail: null,
+  caseDetail: null,
+  caseExpanded: false,
+  caseBusy: false,
   contacts: [],
   canSyncContacts: false,
-  contactFilter: "", // "" | "user" | "group"
+  contactFilter: "",
   selectedContactId: "",
   syncingContacts: false,
   drawerOpen: false,
@@ -173,6 +192,7 @@ function activeAccount() {
 }
 
 function convDisplayName(chat) {
+  if (chat.type === "official") return chat.name || "订阅号消息";
   return chat.name || (chat.type === "private" && chat.direction === "incoming" && chat.sender) || chat.peer || "未命名会话";
 }
 
@@ -198,12 +218,29 @@ function composeDraftKey() {
   return `${state.activeAccountKey}::${state.selectedConvId}`;
 }
 
-function renderAccountRail() {
-  const showRail = !state.scoped && state.accounts.length > 1;
-  accountRail.hidden = !showRail;
-  workspace.classList.toggle("has-account-rail", showRail);
+function notifyParentAccounts() {
+  if (!hostedInAdmin || window.parent === window) return;
+  window.parent.postMessage({
+    type: "webot:accounts",
+    accounts: state.accounts.map((a) => ({
+      key: accountKey(a),
+      id: a.id,
+      transport: a.transport,
+      name: a.name,
+      enabled: a.enabled,
+      connected: a.connected,
+      protocol: a.protocol,
+      product: a.product,
+    })),
+    activeKey: state.activeAccountKey,
+  }, location.origin);
+}
 
-  if (showRail) {
+function renderAccountBar() {
+  const showBar = !hostedInAdmin && !state.scoped && state.accounts.length > 1;
+  accountBar.hidden = !showBar;
+
+  if (showBar) {
     accountListEl.replaceChildren(
       ...state.accounts.map((account) => {
         const active = accountKey(account) === state.activeAccountKey;
@@ -213,14 +250,14 @@ function renderAccountRail() {
           "button",
           {
             type: "button",
-            className: `account-item${active ? " is-active" : ""}`,
+            className: `account-pill${active ? " is-active" : ""}`,
             title: `${account.name} (${badge.label}) · ${!account.enabled ? "已停用" : account.connected ? "在线" : "未连接"}`,
             "aria-current": String(active),
             onClick: () => { void switchAccount(accountKey(account)); },
           },
-          makeAvatar(account.name, { size: "md", seed: accountKey(account) }),
-          el("span", { className: `account-channel-tag`, text: badge.short }),
-          el("span", { className: `account-dot ${dotClass}` }),
+          el("span", { className: `account-dot-inline ${dotClass}` }),
+          el("span", { className: "ellipsis", text: account.name }),
+          el("span", { className: "account-pill-tag", text: badge.short }),
         );
       }),
     );
@@ -246,6 +283,7 @@ function renderAccountRail() {
     aiModePill.className = "rail-status-pill tone-muted";
     aiModePillLabel.textContent = "未接入";
   }
+  notifyParentAccounts();
 }
 
 function renderFilterBar() {
@@ -326,16 +364,23 @@ function renderConversationList() {
     ...visible.map((chat) => {
       const title = convDisplayName(chat);
       const active = chat.id === state.selectedConvId;
+      const isOfficial = chat.type === "official";
       const isGroup = chat.type === "group";
       const preview = chat.text || (chat.attachmentKind ? `[${attachmentLabel(chat.attachmentKind)}]` : "暂无消息");
-      const previewPrefix = chat.hasDraft
-        ? el("span", { className: "preview-tag amber", text: "[草稿]" })
-        : chat.origin === "ai"
-          ? el("span", { className: "preview-tag blue", text: "[AI]" })
-          : chat.direction === "outgoing"
-            ? el("span", { className: "preview-tag muted", text: "我:" })
-            : null;
+      const previewPrefix = isOfficial
+        ? el("span", { className: "preview-tag green", text: `[${chat.officialCount || 1}个号]` })
+        : chat.hasDraft
+          ? el("span", { className: "preview-tag amber", text: "[草稿]" })
+          : chat.origin === "ai"
+            ? el("span", { className: "preview-tag blue", text: "[AI]" })
+            : chat.direction === "outgoing"
+              ? el("span", { className: "preview-tag muted", text: "我:" })
+              : null;
       const aiMeta = aiStateMeta(chat.aiState);
+
+      const avatarNode = isOfficial
+        ? el("span", { className: "avatar avatar-md is-official" }, icon("newspaper", "avatar-ico"))
+        : makeAvatar(title, { isGroup, size: "md", seed: chat.peer });
 
       return el(
         "button",
@@ -345,7 +390,7 @@ function renderConversationList() {
           "aria-current": String(active),
           onClick: () => { void selectConversation(chat.id); },
         },
-        makeAvatar(title, { isGroup, size: "md", seed: chat.peer }),
+        avatarNode,
         el(
           "span",
           { className: "row-body" },
@@ -359,7 +404,7 @@ function renderConversationList() {
             "span",
             { className: "row-sub" },
             el("span", { className: "preview-line" }, previewPrefix, el("span", { className: "ellipsis", text: preview })),
-            el("span", { className: `ai-dot tone-${aiMeta.tone}`, title: aiMeta.label }),
+            !isOfficial ? el("span", { className: `ai-dot tone-${aiMeta.tone}`, title: aiMeta.label }) : null,
           ),
         ),
       );
@@ -383,82 +428,304 @@ function renderAttachmentChip(att) {
   );
 }
 
+function caseStatusText(status) {
+  return {
+    new: "待处理",
+    waiting: "排队中",
+    running: "生成中",
+    draft_ready: "待发送",
+    replied: "已回复",
+    failed: "失败",
+    stopped: "已停止",
+  }[status] || status || "空闲";
+}
+
+function renderCaseDetailsBlock(detail) {
+  if (!detail) return null;
+  const worker = detail.worker || {};
+  const running = worker.status === "running";
+  const tokens = Number(worker.totalTokens || 0);
+  const cost = worker.estimatedCostUsd != null && Number.isFinite(Number(worker.estimatedCostUsd))
+    ? `$${Number(worker.estimatedCostUsd).toFixed(4)}`
+    : "";
+  const summaryParts = [
+    worker.model || "默认模型",
+    tokens > 0 ? `${numFmt.format(tokens)} tok` : "",
+    cost,
+    caseStatusText(running ? "running" : detail.status),
+  ].filter(Boolean);
+
+  const details = el("details", { className: "reply-case-details", open: state.caseExpanded });
+  details.addEventListener("toggle", () => { state.caseExpanded = details.open; });
+
+  const progressItems = (detail.progress || []).slice(0, 12);
+  details.append(
+    el(
+      "summary",
+      { className: "reply-case-summary" },
+      icon("cpu"),
+      el("span", { text: `回复详情 · ${summaryParts.join(" · ")}` }),
+      icon("chevron-down", "chev"),
+    ),
+    el(
+      "div",
+      { className: "reply-case-body" },
+      el(
+        "div",
+        { className: "case-stat-grid" },
+        el("div", { className: "case-stat" }, el("span", { text: "Case 状态" }), el("strong", { text: caseStatusText(running ? "running" : detail.status) })),
+        el("div", { className: "case-stat" }, el("span", { text: "使用模型" }), el("strong", { text: worker.model || "默认" })),
+        el("div", { className: "case-stat" }, el("span", { text: "Token / 费用" }), el("strong", { text: tokens > 0 ? `${numFmt.format(tokens)}${cost ? ` · ${cost}` : ""}` : "未记录" })),
+        worker.codexSessionId
+          ? el("div", { className: "case-stat" }, el("span", { text: "Codex Session" }), el("code", { className: "ellipsis", text: worker.codexSessionId }))
+          : null,
+      ),
+      detail.lastError
+        ? el("div", { className: "case-inline-error", text: `错误：${detail.lastError}` })
+        : null,
+      progressItems.length
+        ? el(
+          "div",
+          { className: "case-progress-list" },
+          el("div", { className: "case-progress-head", text: `执行进展（最近 ${progressItems.length} 条）` }),
+          ...progressItems.map((entry) =>
+            el(
+              "div",
+              { className: `case-progress-row level-${entry.level}` },
+              el("time", { text: formatShortTime(entry.at) }),
+              el("span", { text: entry.message }),
+            ),
+          ),
+        )
+        : null,
+      el(
+        "div",
+        { className: "case-inline-actions" },
+        running
+          ? el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-xs danger-text",
+              disabled: state.caseBusy,
+              onClick: () => { void handleCaseAction("stop"); },
+            },
+            icon("square"),
+            el("span", { text: "停止 Worker" }),
+          )
+          : el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-xs",
+              disabled: state.caseBusy,
+              onClick: () => { void handleCaseAction("run"); },
+            },
+            icon("play"),
+            el("span", { text: "重新生成" }),
+          ),
+        !running
+          ? el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-ghost btn-xs",
+              disabled: state.caseBusy,
+              onClick: () => { void handleCaseAction("clear"); },
+            },
+            icon("eraser"),
+            el("span", { text: "清空上下文" }),
+          )
+          : null,
+      ),
+    ),
+  );
+  return details;
+}
+
+function renderCaseLiveBar() {
+  const detail = state.caseDetail;
+  const running = detail?.worker?.status === "running";
+  const failed = Boolean(detail?.lastError && !running);
+  if (!detail || (!running && !failed) || state.readOnly) {
+    caseLiveBar.hidden = true;
+    return;
+  }
+  caseLiveBar.hidden = false;
+  const latest = detail.progress?.[0]?.message || (running ? "Worker 正在分析消息并生成回复…" : detail.lastError);
+  caseLiveBar.className = `case-live-bar ${running ? "is-running" : "is-error"}`;
+  caseLiveBar.replaceChildren(
+    el(
+      "div",
+      { className: "case-live-copy" },
+      icon(running ? "sparkles" : "alert-circle"),
+      el("strong", { text: running ? "AI 处理中" : "AI 回复异常" }),
+      el("span", { className: "ellipsis", text: latest }),
+    ),
+    el(
+      "div",
+      { className: "case-live-actions" },
+      running
+        ? el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-xs danger-text",
+          disabled: state.caseBusy,
+          text: "停止",
+          onClick: () => { void handleCaseAction("stop"); },
+        })
+        : el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-xs",
+          disabled: state.caseBusy,
+          text: "重试",
+          onClick: () => { void handleCaseAction("run"); },
+        }),
+    ),
+  );
+}
+
+function renderOfficialArticle(msg) {
+  const article = msg.article || { title: msg.text, url: "", source: msg.sender || "公众号" };
+  return el(
+    "article",
+    { className: "article-card" },
+    el(
+      "div",
+      { className: "article-card-meta" },
+      el("span", { className: "pill green", text: article.source || "公众号" }),
+      el("time", { text: formatDividerTime(msg.at) }),
+    ),
+    el("h3", { className: "article-card-title", text: article.title }),
+    article.url
+      ? el(
+        "div",
+        { className: "article-card-foot" },
+        el(
+          "a",
+          {
+            className: "article-link",
+            href: article.url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+          },
+          el("span", { text: "阅读原文" }),
+          icon("external-link"),
+        ),
+      )
+      : null,
+  );
+}
+
 function renderTimeline(scrollToEnd = false) {
   const conv = activeConversation();
   const hasConv = Boolean(conv);
+  const isOfficial = conv?.type === "official" || state.readOnly;
   chatHeader.hidden = !hasConv;
   timeline.hidden = !hasConv;
-  composer.hidden = !hasConv;
+  composer.hidden = !hasConv || isOfficial;
   chatEmpty.hidden = hasConv;
+  chatAiPill.hidden = isOfficial;
+  drawerToggle.hidden = isOfficial;
 
-  if (!conv) return;
+  if (!conv) {
+    caseLiveBar.hidden = true;
+    return;
+  }
 
   const isGroup = conv.type === "group";
-  chatHeaderAvatar.replaceChildren(makeAvatar(conv.displayTitle, { isGroup, size: "sm", seed: conv.peer }));
-  chatTitle.textContent = conv.displayTitle;
-  chatTypeTag.hidden = false;
-  chatTypeTag.textContent = isGroup ? "群聊" : "私聊";
-  chatTypeTag.className = `pill ${isGroup ? "indigo" : "blue"}`;
-  chatPeer.textContent = conv.peer;
-
-  const aiMeta = aiStateMeta(conv.aiState);
-  chatAiPill.className = `ai-status-chip tone-${aiMeta.tone}`;
-  chatAiPillText.textContent = aiMeta.label;
-  drawerToggle.classList.toggle("is-active", state.drawerOpen);
+  if (isOfficial) {
+    chatHeaderAvatar.replaceChildren(
+      el("span", { className: "avatar avatar-sm is-official" }, icon("newspaper", "avatar-ico")),
+    );
+    chatTitle.textContent = "订阅号消息";
+    chatTypeTag.hidden = false;
+    chatTypeTag.textContent = `${conv.officialCount || 0} 个公众号聚合`;
+    chatTypeTag.className = "pill green";
+    chatPeer.textContent = "所有公众号文章已自动聚合在此，避免打扰正常聊天会话";
+  } else {
+    chatHeaderAvatar.replaceChildren(makeAvatar(conv.displayTitle, { isGroup, size: "sm", seed: conv.peer }));
+    chatTitle.textContent = conv.displayTitle;
+    chatTypeTag.hidden = false;
+    chatTypeTag.textContent = isGroup ? "群聊" : "私聊";
+    chatTypeTag.className = `pill ${isGroup ? "indigo" : "blue"}`;
+    chatPeer.textContent = conv.displayTitle !== conv.peer ? conv.peer : "";
+    const aiMeta = aiStateMeta(conv.aiState);
+    chatAiPill.className = `ai-status-chip tone-${aiMeta.tone}`;
+    chatAiPillText.textContent = aiMeta.label;
+    drawerToggle.classList.toggle("is-active", state.drawerOpen);
+  }
 
   const nodes = [];
   let lastDividerAt = 0;
   const account = activeAccount();
 
-  for (const msg of state.messages) {
-    if (!lastDividerAt || Math.abs((msg.at || 0) - lastDividerAt) > 5 * 60_000) {
-      nodes.push(
-        el("div", { className: "time-divider" }, el("span", { text: formatDividerTime(msg.at) })),
-      );
-      lastDividerAt = msg.at || 0;
+  if (isOfficial) {
+    for (const msg of state.messages) {
+      nodes.push(renderOfficialArticle(msg));
     }
-    const outgoing = msg.direction === "outgoing";
-    const isAi = msg.origin === "ai";
-    const senderLabel = isAi ? "AI 客服" : outgoing ? (account?.name || "我") : (msg.sender || conv.displayTitle);
-    const bubbleChildren = [];
-    if (msg.text) {
-      bubbleChildren.push(el("div", { className: "bubble-text", text: msg.text }));
+  } else {
+    let lastOutgoingIdx = -1;
+    for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+      if (state.messages[i].direction === "outgoing") {
+        lastOutgoingIdx = i;
+        break;
+      }
     }
-    if (msg.attachments?.length) {
-      bubbleChildren.push(
-        el("div", { className: "bubble-attachments" }, ...msg.attachments.map(renderAttachmentChip)),
-      );
-    }
-    if (!bubbleChildren.length) {
-      bubbleChildren.push(el("div", { className: "bubble-text muted", text: "[空消息]" }));
-    }
+    state.messages.forEach((msg, index) => {
+      if (!lastDividerAt || Math.abs((msg.at || 0) - lastDividerAt) > 5 * 60_000) {
+        nodes.push(
+          el("div", { className: "time-divider" }, el("span", { text: formatDividerTime(msg.at) })),
+        );
+        lastDividerAt = msg.at || 0;
+      }
+      const outgoing = msg.direction === "outgoing";
+      const isAi = msg.origin === "ai";
+      const senderLabel = isAi ? "AI 客服" : outgoing ? (account?.name || "我") : (msg.sender || conv.displayTitle);
+      const bubbleChildren = [];
+      if (msg.text) {
+        bubbleChildren.push(el("div", { className: "bubble-text", text: msg.text }));
+      }
+      if (msg.attachments?.length) {
+        bubbleChildren.push(
+          el("div", { className: "bubble-attachments" }, ...msg.attachments.map(renderAttachmentChip)),
+        );
+      }
+      if (!bubbleChildren.length) {
+        bubbleChildren.push(el("div", { className: "bubble-text muted", text: "[空消息]" }));
+      }
 
-    const metaRow = el(
-      "div",
-      { className: "msg-meta" },
-      isAi ? el("span", { className: "origin-tag ai" }, icon("sparkles"), el("span", { text: "AI 客服" })) : null,
-      !isAi && (isGroup || outgoing)
-        ? el("span", { className: "msg-sender", text: outgoing && msg.origin === "manual" ? "人工回复" : senderLabel })
-        : null,
-      el("time", { text: formatShortTime(msg.at) }),
-    );
-
-    nodes.push(
-      el(
-        "article",
-        { className: `msg-row${outgoing ? " is-outgoing" : " is-incoming"}${isAi ? " is-ai" : ""}` },
-        !outgoing ? makeAvatar(senderLabel, { size: "sm", seed: msg.sender || conv.peer }) : null,
-        el(
-          "div",
-          { className: "msg-col" },
-          metaRow,
-          el("div", { className: "msg-bubble" }, ...bubbleChildren),
-        ),
-        outgoing
-          ? makeAvatar(isAi ? "AI" : (account?.name || "我"), { size: "sm", seed: isAi ? "ai-bot" : accountKey(account) })
+      const metaRow = el(
+        "div",
+        { className: "msg-meta" },
+        isAi ? el("span", { className: "origin-tag ai" }, icon("sparkles"), el("span", { text: "AI 客服" })) : null,
+        !isAi
+          ? el("span", { className: "msg-sender", text: outgoing && msg.origin === "manual" ? "人工回复" : senderLabel })
           : null,
-      ),
-    );
+        el("time", { text: formatShortTime(msg.at) }),
+      );
+
+      const attachCase = index === lastOutgoingIdx && state.caseDetail;
+      nodes.push(
+        el(
+          "article",
+          { className: `msg-row${outgoing ? " is-outgoing" : " is-incoming"}${isAi ? " is-ai" : ""}` },
+          !outgoing ? makeAvatar(senderLabel, { size: "sm", seed: msg.sender || conv.peer }) : null,
+          el(
+            "div",
+            { className: "msg-col" },
+            metaRow,
+            el("div", { className: "msg-bubble" }, ...bubbleChildren),
+            attachCase ? renderCaseDetailsBlock(state.caseDetail) : null,
+          ),
+          outgoing
+            ? makeAvatar(isAi ? "AI" : (account?.name || "我"), { size: "sm", seed: isAi ? "ai-bot" : accountKey(account) })
+            : null,
+        ),
+      );
+    });
+    if (lastOutgoingIdx < 0 && state.caseDetail) {
+      nodes.push(el("div", { className: "standalone-case-wrap" }, renderCaseDetailsBlock(state.caseDetail)));
+    }
   }
 
   if (!nodes.length) {
@@ -469,7 +736,9 @@ function renderTimeline(scrollToEnd = false) {
         el("p", {
           text: conv.isPendingNew
             ? `准备向「${conv.displayTitle}」发送第一条消息`
-            : "暂无历史消息记录",
+            : isOfficial
+              ? "暂无公众号文章推送"
+              : "暂无历史消息记录",
         }),
       ),
     );
@@ -477,8 +746,9 @@ function renderTimeline(scrollToEnd = false) {
 
   messagesEl.replaceChildren(...nodes);
   olderBtn.hidden = !state.hasMoreMessages;
-  draftBanner.hidden = !state.draft;
+  draftBanner.hidden = isOfficial || !state.draft;
   draftTextEl.textContent = state.draft || "";
+  renderCaseLiveBar();
   hydrateIcons();
   if (scrollToEnd) timeline.scrollTop = timeline.scrollHeight;
 }
@@ -486,7 +756,7 @@ function renderTimeline(scrollToEnd = false) {
 function updateComposerState() {
   const account = activeAccount();
   const conv = activeConversation();
-  const enabled = Boolean(conv && account?.enabled);
+  const enabled = Boolean(conv && conv.type !== "official" && account?.enabled);
   messageInput.disabled = !enabled;
   messageInput.placeholder = !account?.enabled
     ? "当前账号已停用，启用后可发送消息"
@@ -526,9 +796,10 @@ function renderContactsPane() {
 
 function renderDrawer() {
   const conv = activeConversation();
+  const allowed = Boolean(conv && conv.type !== "official");
   renderConversationDrawer(convDrawer, {
-    open: state.activeTab === "messages" && state.drawerOpen && Boolean(conv),
-    conversation: conv,
+    open: state.activeTab === "messages" && state.drawerOpen && allowed,
+    conversation: allowed ? conv : null,
     settingsState: state.convSettings,
     saving: state.savingConvSettings,
     onClose: () => {
@@ -656,15 +927,10 @@ async function switchTab(tab) {
   state.activeTab = tab;
   state.searchQuery = "";
   searchInput.value = "";
-  if (tab === "ai-settings") {
-    workspace.classList.add("show-detail");
-  }
+  if (tab === "ai-settings") workspace.classList.add("show-detail");
   applyTabLayout();
-  if (tab === "contacts") {
-    await loadContacts();
-  } else if (tab === "ai-settings") {
-    await loadAccountSettings();
-  }
+  if (tab === "contacts") await loadContacts();
+  else if (tab === "ai-settings") await loadAccountSettings();
 }
 
 async function refreshAccountsMetadata() {
@@ -672,9 +938,13 @@ async function refreshAccountsMetadata() {
   state.scoped = Boolean(res.scoped);
   state.accounts = res.accounts || [];
   if (!state.accounts.some((a) => accountKey(a) === state.activeAccountKey)) {
-    state.activeAccountKey = accountKey(state.accounts[0]);
+    // Prefer first enabled & connected account by default
+    const preferred = state.accounts.find((a) => a.enabled && a.connected) ||
+      state.accounts.find((a) => a.enabled) ||
+      state.accounts[0];
+    state.activeAccountKey = accountKey(preferred);
   }
-  renderAccountRail();
+  renderAccountBar();
 }
 
 async function loadConversations() {
@@ -719,7 +989,7 @@ async function loadAccountSettings() {
 
 async function loadConversationSettings() {
   const account = activeAccount();
-  if (!account || !state.selectedConvId) return;
+  if (!account || !state.selectedConvId || state.selectedConvId === "official:subscriptions") return;
   const res = await chatApi(account, "settings", { conversation: state.selectedConvId });
   state.convSettings = res;
   renderDrawer();
@@ -738,6 +1008,7 @@ async function loadMessages({ older = false, first = false } = {}) {
     ...(older && state.messages.length ? { before: state.messages[0].id } : {}),
   });
   if (rev !== state.messageRev) return;
+  state.readOnly = Boolean(res.readOnly);
   if (older) {
     state.messages = [...res.messages, ...state.messages];
     state.hasMoreMessages = Boolean(res.more);
@@ -752,11 +1023,10 @@ async function loadMessages({ older = false, first = false } = {}) {
     }
     state.draft = res.draft || "";
     state.draftDetail = res.draftDetail || null;
+    state.caseDetail = res.caseDetail || null;
   }
   renderTimeline(!older && (first || nearBottom));
-  if (older) {
-    timeline.scrollTop = prevTop + timeline.scrollHeight - prevHeight;
-  }
+  if (older) timeline.scrollTop = prevTop + timeline.scrollHeight - prevHeight;
 }
 
 async function selectConversation(id) {
@@ -766,9 +1036,12 @@ async function selectConversation(id) {
   state.selectedConvId = id;
   state.messageRev += 1;
   state.messages = [];
+  state.readOnly = id === "official:subscriptions";
   state.hasMoreMessages = false;
   state.draft = "";
   state.draftDetail = null;
+  state.caseDetail = null;
+  state.caseExpanded = false;
   state.convSettings = null;
   composerStatus.textContent = "";
   messageInput.value = state.drafts.get(composeDraftKey()) || "";
@@ -778,7 +1051,7 @@ async function selectConversation(id) {
   renderTimeline(false);
   if (id) {
     await loadMessages({ first: true });
-    if (state.drawerOpen) await loadConversationSettings();
+    if (state.drawerOpen && !state.readOnly) await loadConversationSettings();
   } else {
     renderDrawer();
   }
@@ -798,7 +1071,7 @@ async function startChatWithContact(contact) {
 }
 
 async function switchAccount(key) {
-  if (key === state.activeAccountKey) return;
+  if (!key || key === state.activeAccountKey) return;
   if (state.selectedConvId) {
     state.drafts.set(composeDraftKey(), messageInput.value);
   }
@@ -807,6 +1080,7 @@ async function switchAccount(key) {
   state.pendingContactChat = null;
   state.conversations = [];
   state.messages = [];
+  state.caseDetail = null;
   state.contacts = [];
   state.selectedContactId = "";
   state.accountSettings = null;
@@ -814,11 +1088,14 @@ async function switchAccount(key) {
   state.testResult = null;
   state.drawerOpen = false;
   workspace.classList.remove("show-detail");
-  renderAccountRail();
+  renderAccountBar();
   updateComposerState();
   applyTabLayout();
   try {
     await loadConversations();
+    if (state.activeTab === "messages" && state.conversations.length && window.innerWidth > 720) {
+      await selectConversation(state.conversations[0].id);
+    }
     if (state.activeTab === "contacts") await loadContacts();
     if (state.activeTab === "ai-settings") await loadAccountSettings();
   } catch (error) {
@@ -830,7 +1107,7 @@ async function handleSendMessage(event) {
   event?.preventDefault();
   const text = messageInput.value.trim();
   const conv = activeConversation();
-  if (!text || state.sending || !conv) return;
+  if (!text || state.sending || !conv || conv.type === "official") return;
   const key = composeDraftKey();
   state.sending = true;
   updateComposerState();
@@ -883,6 +1160,26 @@ async function handleDraftAction(action) {
   }
 }
 
+async function handleCaseAction(action) {
+  if (!state.selectedConvId || state.caseBusy) return;
+  if (action === "clear" && !confirm("确认清空此会话的 AI 上下文（Clear）？")) return;
+  state.caseBusy = true;
+  renderTimeline(false);
+  try {
+    await chatApi(activeAccount(), "case-action", {
+      conversation: state.selectedConvId,
+      action,
+    }, "POST");
+    showToast({ run: "已触发重新生成", stop: "已停止当前 Worker", clear: "已清空会话上下文" }[action] || "操作完成");
+    await loadMessages();
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    state.caseBusy = false;
+    renderTimeline(false);
+  }
+}
+
 async function handleSyncContacts() {
   if (state.syncingContacts) return;
   state.syncingContacts = true;
@@ -893,6 +1190,7 @@ async function handleSyncContacts() {
     const first = res.synced?.results?.[0];
     showToast(first ? `通讯录同步完成：已同步 ${first.resolved || first.discovered || 0} 位联系人` : "通讯录同步完成");
     await loadContacts();
+    await loadConversations();
   } catch (error) {
     showToast(error.message, true);
   } finally {
@@ -900,6 +1198,14 @@ async function handleSyncContacts() {
     renderContactsPane();
   }
 }
+
+// Listen for top-bar account selection from parent Webot desktop shell
+window.addEventListener("message", (event) => {
+  if (event.origin !== location.origin) return;
+  if (event.data?.type === "webot:select-account" && typeof event.data.key === "string") {
+    void switchAccount(event.data.key);
+  }
+});
 
 // Event wiring
 document.querySelectorAll(".nav-tab").forEach((btn) => {

@@ -1,8 +1,25 @@
 import { randomUUID } from "node:crypto";
+import { directoryEntriesFromContacts, isDirectoryContactId } from "./contact-directory.js";
 import { createProvider } from "./providers.js";
 
 const ALL_MODES = ["codex", "antigravity", "openai-compatible", "webhook", "echo"];
 const PORTAL_MODES = ["antigravity", "openai-compatible"];
+const NICKNAME_PROBE_COOLDOWN_MS = 10 * 60_000;
+
+export function parseArticleMessage(text, sourceLabel = "") {
+  const raw = String(text || "").trim();
+  if (!raw) return null;
+  const urlMatch = raw.match(/https?:\/\/[^\s<>"]+/);
+  const url = urlMatch ? urlMatch[0] : "";
+  const withoutTag = raw.replace(/^\[分享\]\s*/, "").replace(url, "").trim();
+  const title = withoutTag || (url ? "公众号文章" : raw.slice(0, 80));
+  return {
+    title,
+    url,
+    source: sourceLabel && !/^gh_/i.test(sourceLabel) ? sourceLabel : "公众号",
+    sourceId: sourceLabel,
+  };
+}
 
 export function chatError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
@@ -53,6 +70,52 @@ export function recordChatOutbound(store, target, text, delivery, origin, retent
 export class ChatWorkspace {
   constructor(app) {
     this.app = app;
+    this.nicknameProbes = new Map();
+    this.nicknameHydrating = new Set();
+  }
+
+  hydrateMissingNicknames(account, peerIds = []) {
+    if (!account || account.transport !== "pad" || !account.enabled || !account.connected) return;
+    if (this.nicknameHydrating.has(account.id)) return;
+    const source = this.app.config.pad?.sources?.find((item) => item.id === account.id);
+    if (!source?.apiUrl || !source?.accessToken) return;
+    const now = Date.now();
+    const candidates = [...new Set(peerIds.map((id) => String(id || "").trim()))]
+      .filter((id) => isDirectoryContactId(id))
+      .filter((id) => {
+        const key = `${account.id}:${id.toLowerCase()}`;
+        return (now - (this.nicknameProbes.get(key) || 0)) > NICKNAME_PROBE_COOLDOWN_MS;
+      })
+      .slice(0, 20);
+    if (!candidates.length) return;
+    for (const id of candidates) {
+      this.nicknameProbes.set(`${account.id}:${id.toLowerCase()}`, now);
+    }
+    this.nicknameHydrating.add(account.id);
+    const fetchImpl = this.app.fetch || globalThis.fetch;
+    void fetchImpl(`${source.apiUrl.replace(/\/$/, "")}/v1/contacts/detail`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Access-Token": source.accessToken,
+      },
+      body: JSON.stringify({ userName: candidates.join(",") }),
+      signal: AbortSignal.timeout(15_000),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        if (!body) return;
+        const entries = directoryEntriesFromContacts(body, source.id)
+          .filter((entry) => entry.displayName)
+          .map((entry) => ({ ...entry, lastSeen: Date.now() }));
+        if (entries.length) {
+          this.app.caseStore.importDirectory(entries);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.nicknameHydrating.delete(account.id);
+      });
   }
 
   connectedFor(transport, sourceId) {
@@ -169,7 +232,21 @@ export class ChatWorkspace {
       scopedAccount?.product === "personal" ? "gw" : "";
 
     if (action === "conversations") {
-      const conversations = this.app.caseStore.chatConversations(account, protocol).map((chat) => {
+      const rawConversations = this.app.caseStore.chatConversations(account, protocol);
+      const unnamedPeers = rawConversations
+        .filter((chat) => chat.type !== "official" && !chat.name)
+        .map((chat) => chat.peer);
+      if (unnamedPeers.length) this.hydrateMissingNicknames(account, unnamedPeers);
+      const conversations = rawConversations.map((chat) => {
+        if (chat.type === "official") {
+          const parsed = parseArticleMessage(chat.text, chat.sender);
+          return {
+            ...chat,
+            text: parsed?.title || chat.text,
+            aiState: "manual",
+            hasOverride: false,
+          };
+        }
         const eff = this.effective(account, chat.id, undefined, scopedAccount || this.portalBinding(account));
         const convOverride = this.overrides(account, chat.id);
         return {
@@ -210,31 +287,63 @@ export class ChatWorkspace {
 
     if (action === "messages") {
       if (!conversation) throw chatError(400, "请选择会话");
-      const allowEmpty = input.allowEmpty === "1" || input.allowEmpty === true;
+      const isOfficial = conversation === "official:subscriptions";
+      const allowEmpty = input.allowEmpty === "1" || input.allowEmpty === true || isOfficial;
       if (!rows.length && !input.before && !allowEmpty) throw chatError(404, "会话不存在");
-      const draftDetail = !input.before
+      const draftDetail = !input.before && !isOfficial
         ? this.app.caseStore.chatDraftDetail(account, conversation, protocol)
         : null;
+      const caseDetail = !input.before && !isOfficial && !scopedAccount
+        ? this.app.caseStore.chatConversationCase(account, conversation, protocol)
+        : null;
+      const unnamedSenders = rows
+        .filter((row) => !isOfficial && row.direction === "incoming" && row.sender_id && (!row.resolved_sender || row.resolved_sender === row.sender_id))
+        .map((row) => row.sender_id);
+      if (unnamedSenders.length) this.hydrateMissingNicknames(account, unnamedSenders);
       return {
-        messages: rows.slice(0, 50).reverse().map((row) => ({
-          id: row.id,
-          text: row.text,
-          at: row.timestamp,
-          direction: row.direction,
-          sender: row.sender_name || row.sender_id,
-          origin: row.metadata.outboundOrigin || "",
-          attachments: row.attachments.map(({ kind, filename, name, url }) => ({
-            kind,
-            name: filename || name || "",
-            ...(url ? { url } : {}),
-          })),
-        })),
+        readOnly: isOfficial,
+        messages: rows.slice(0, 50).reverse().map((row) => {
+          const sender = row.resolved_sender || row.sender_name || row.sender_id;
+          const article = isOfficial ? parseArticleMessage(row.text, sender) : null;
+          return {
+            id: row.id,
+            text: row.text,
+            at: row.timestamp,
+            direction: row.direction,
+            sender,
+            origin: row.metadata.outboundOrigin || "",
+            ...(article ? { article } : {}),
+            attachments: row.attachments.map(({ kind, filename, name, url }) => ({
+              kind,
+              name: filename || name || "",
+              ...(url ? { url } : {}),
+            })),
+          };
+        }),
         more: rows.length > 50,
         ...(!input.before && {
           draft: draftDetail?.text || "",
           draftDetail,
+          ...(caseDetail ? { caseDetail } : {}),
         }),
       };
+    }
+
+    if (action === "case-action") {
+      if (scopedAccount) throw chatError(403, "Portal 模式不支持直接操作 Worker Case");
+      if (!conversation) throw chatError(400, "请选择会话");
+      const detail = this.app.caseStore.chatConversationCase(account, conversation, protocol);
+      if (!detail?.caseId) throw chatError(404, "当前会话暂无关联 Case");
+      if (input.action === "run") {
+        return { ran: true, ...this.app.runCase(detail.caseId) };
+      }
+      if (input.action === "stop") {
+        return { stopped: this.app.stopCase(detail.caseId) };
+      }
+      if (input.action === "clear") {
+        return { cleared: true, ...(await this.app.clearCaseContext(detail.caseId)) };
+      }
+      throw chatError(400, "未知 Case 操作");
     }
 
     if (action === "draft-action") {
