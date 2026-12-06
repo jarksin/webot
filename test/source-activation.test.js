@@ -67,12 +67,12 @@ function deferredActivationFixture() {
   const callbacks = [];
   const completions = [];
   const state = {
-    healthy: false, idle: true, time: 0, requests: 0,
+    settingsReady: false, idle: true, time: 0, requests: 0,
     reservations: 0, releases: 0, fail: false,
   };
   const activator = createSourceActivator({
     env: {},
-    ready: () => state.healthy,
+    ready: () => state.settingsReady,
     idle: () => state.idle,
     reserveIdle: () => {
       state.reservations++;
@@ -96,24 +96,24 @@ function deferredActivationFixture() {
   return { activator, callbacks, completions, state, context };
 }
 
-test("deferred activation releases the worker before waiting for ingress health", async () => {
+test("deferred activation releases the worker before waiting for settings", async () => {
   const f = deferredActivationFixture();
   assert.deepEqual(await f.activator.activate(f.context), {
-    requested: false, pending: true, reason: "waiting-for-ingress",
+    requested: false, pending: true, reason: "waiting-for-settings",
   });
   assert.equal(f.state.requests, 0);
   await f.callbacks.shift()();
   assert.equal(f.state.requests, 0);
   await f.activator.activate(f.context);
   assert.equal(f.callbacks.length, 1, "same case must not queue duplicate attempts");
-  f.state.healthy = true;
+  f.state.settingsReady = true;
   await f.callbacks.shift()();
   assert.equal(f.state.requests, 1);
   assert.equal(f.completions[0][1].requested, true);
   assert.equal(f.callbacks.length, 0);
 });
 
-test("deferred activation times out without weakening the health gate", async () => {
+test("deferred activation times out without weakening the settings gate", async () => {
   const f = deferredActivationFixture();
   await f.activator.activate(f.context);
   f.state.time = 5000;
@@ -125,7 +125,7 @@ test("deferred activation times out without weakening the health gate", async ()
 
 test("long-running and new tasks retain priority without timing out the reload", async () => {
   const f = deferredActivationFixture();
-  f.state.healthy = true;
+  f.state.settingsReady = true;
   f.state.idle = false;
   assert.deepEqual(await f.activator.activate(f.context), {
     requested: false, pending: true, reason: "waiting-for-idle",
@@ -146,7 +146,7 @@ test("long-running and new tasks retain priority without timing out the reload",
 
 test("console reload also waits for idle without entering drain mode", async () => {
   const f = deferredActivationFixture();
-  f.state.healthy = true;
+  f.state.settingsReady = true;
   f.state.idle = false;
   const result = await f.activator.restartFromConsole({ sourceId: "small" });
   assert.equal(result.pending, true);
@@ -220,7 +220,7 @@ test("explicit suppression cancels a pending activation for that owner case", as
   const f = deferredActivationFixture();
   await f.activator.activate(f.context);
   await f.activator.activate({ ...f.context, message: { text: "暂不重启" } });
-  f.state.healthy = true;
+  f.state.settingsReady = true;
   await f.callbacks.shift()();
   assert.equal(f.state.requests, 0);
 });
@@ -228,7 +228,7 @@ test("explicit suppression cancels a pending activation for that owner case", as
 test("uncertain deferred broker submission is reported once and never retried", async () => {
   const f = deferredActivationFixture();
   await f.activator.activate(f.context);
-  f.state.healthy = true;
+  f.state.settingsReady = true;
   f.state.fail = true;
   await f.callbacks.shift()();
   assert.equal(f.state.requests, 1);
@@ -237,10 +237,10 @@ test("uncertain deferred broker submission is reported once and never retried", 
   assert.equal(f.callbacks.length, 0);
 });
 
-test("an immediate healthy activation invalidates the pending attempt", async () => {
+test("an activation after settings settle invalidates the pending attempt", async () => {
   const f = deferredActivationFixture();
   await f.activator.activate(f.context);
-  f.state.healthy = true;
+  f.state.settingsReady = true;
   await f.activator.activate(f.context);
   await f.callbacks.shift()();
   assert.equal(f.state.requests, 1);

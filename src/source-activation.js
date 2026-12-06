@@ -45,7 +45,6 @@ export function createSourceActivator({
   fetchImpl = fetch,
   candidate = sourceCandidate,
   ready = () => true,
-  restartReady = ready,
   idle = () => true,
   reserveIdle = () => ({ release() {} }),
   onDeferredResult = () => {},
@@ -125,7 +124,7 @@ export function createSourceActivator({
           return;
         }
         try {
-          // Busy workers are not a failed health check and never time out a reload.
+          // Busy workers are not a failed readiness check and never time out a reload.
           if (!idle()) {
             deadline = now() + readinessTimeoutMs;
           } else if (!ready()) {
@@ -156,7 +155,7 @@ export function createSourceActivator({
     return {
       requested: false,
       pending: true,
-      reason: idle() ? "waiting-for-ingress" : "waiting-for-idle",
+      reason: idle() ? "waiting-for-settings" : "waiting-for-idle",
       ...(pinnedCandidate ? {
         version: pinnedCandidate.version,
         revision: pinnedCandidate.revision,
@@ -166,8 +165,8 @@ export function createSourceActivator({
 
   return {
     async restartFromConsole({ sourceId, stopRunning = false }) {
-      if (!(stopRunning ? restartReady() : ready())) {
-        throw new Error("连接或配置尚未就绪，暂不能提交受控重载；请查看账号连接状态。");
+      if (!ready()) {
+        throw new Error("配置尚未就绪，暂不能提交受控重载；请等待配置应用完成。");
       }
       const next = await candidate({ env, includeCurrent: true });
       if (!next) throw new Error("当前运行模式不支持源码重载");

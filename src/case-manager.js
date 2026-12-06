@@ -933,13 +933,13 @@ export class CaseManager {
               `已提交 Webot v${activation.version} 受控激活请求`,
             );
           } else if (activation?.reason === "waiting-for-idle" ||
-                     activation?.reason === "waiting-for-ingress") {
+                     activation?.reason === "waiting-for-settings") {
             this.caseStore.addProgress(
               caseId,
               session.run_count,
               activation.reason === "waiting-for-idle"
                 ? "Webot 激活等待任务空闲，新任务继续正常调度"
-                : "Webot 激活等待连接配置应用和入站健康恢复",
+                : "Webot 激活等待配置应用完成",
             );
           }
         } catch (error) {
