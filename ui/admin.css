@@ -365,7 +365,7 @@ tbody tr:hover td { background: #fafbfd; }
 }
 .settings-rail {
   position: sticky;
-  top: 112px;
+  top: 18px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: #fff;

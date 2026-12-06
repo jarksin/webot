@@ -70,6 +70,7 @@ let activeView = views[location.hash.slice(1)]
 let settings = null;
 let status = null;
 let selectedSource = 0;
+let selectedSourceInitialized = false;
 let dirty = false;
 let cases = [];
 let workers = {};
@@ -1666,6 +1667,12 @@ async function load() {
   accountAgentDirty = false;
   settings.pad ||= { sources: [] };
   settings.pad.sources ||= [];
+  if (!selectedSourceInitialized && settings.pad.sources.length) {
+    const preferred = settings.pad.sources.findIndex((src) => src.enabled && sourceStatus(src)?.websocket?.connected);
+    const enabledIdx = settings.pad.sources.findIndex((src) => src.enabled);
+    selectedSource = preferred >= 0 ? preferred : enabledIdx >= 0 ? enabledIdx : 0;
+    selectedSourceInitialized = true;
+  }
   await Promise.all(settings.pad.sources.map((src) => loadAccountAgentDoc(src.id, true)));
   knowledgeDocuments = knowledgeBody.documents || [];
   directoryEntries = directoryBody.entries || [];
@@ -1694,8 +1701,6 @@ async function load() {
   ) {
     selectedCase = null;
   }
-  settings.pad ||= { sources: [] };
-  settings.pad.sources ||= [];
   if (activeView === "captured") await loadCaptured();
   document.querySelector("#service-dot").classList.add("ok");
   document.querySelector("#service-label").textContent = "服务运行中";
