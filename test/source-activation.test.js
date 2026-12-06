@@ -260,3 +260,26 @@ test("an unconfigured broker never contacts an implicit local controller", async
   });
   await assert.rejects(activator.restartFromConsole({ sourceId: "fixture" }), /WEBOT_ACTIVATION_BROKER_URL/);
 });
+
+test("connection refusal reports an unsent request and releases the manual restart latch", async () => {
+  let requests = 0;
+  const activator = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
+    candidate: async () => ({ version: "0.6.44", revision: "a".repeat(40) }),
+    fetchImpl: async () => {
+      requests++;
+      if (requests === 1) {
+        throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await assert.rejects(activator.restartFromConsole({ sourceId: "fixture", stopRunning: true }), (error) => {
+    assert.equal(error.activationUncertain, false);
+    assert.match(error.message, /连接被拒绝，重启请求未提交/);
+    return true;
+  });
+  assert.equal(requests, 1);
+  assert.equal((await activator.activate({ caseId: "owner" })).requested, true);
+  assert.equal(requests, 2);
+});

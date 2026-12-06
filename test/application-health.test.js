@@ -59,3 +59,20 @@ test("starting connectors resumes work without account HTTP probes or polling", 
   assert.equal(resumed, true);
   assert.equal(app.padTimer, undefined);
 });
+
+test("restart status distinguishes submission errors from pending requests", () => {
+  const app = fixture();
+  for (const result of [
+    { requested: false, failed: true, message: "connection refused" },
+    { requested: false, uncertain: true, message: "acknowledgement lost" },
+  ]) {
+    app.restartResult = result;
+    assert.equal(app.status().restart.pending, false);
+    assert.equal(app.status().restart.error, result.message);
+  }
+  for (const result of [{ requested: true }, { pending: true }]) {
+    app.restartResult = result;
+    assert.equal(app.status().restart.pending, true);
+    assert.equal(app.status().restart.error, "");
+  }
+});

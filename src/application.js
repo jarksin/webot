@@ -123,6 +123,7 @@ export class WebotApplication {
             ? {
                 requested: false,
                 failed: !error.activationUncertain,
+                uncertain: Boolean(error.activationUncertain),
                 message: `重载未完成：${error.message}`,
               }
             : { ...result, message: "已提交空闲重载请求，等待版本验证。" };
@@ -182,9 +183,18 @@ export class WebotApplication {
         };
         return this.restartResult;
       } catch (error) {
+        this.restartResult = {
+          requested: false,
+          failed: !error.activationUncertain,
+          uncertain: Boolean(error.activationUncertain),
+          stopRunning,
+          message: error.activationUncertain
+            ? "重启结果未确认，请检查外部重载服务，勿重复提交。"
+            : `重启未提交：${error.message}`,
+        };
+        this.logger.warn("Webot restart submission failed", { error: this.restartResult.message });
         if (!error.activationUncertain) throw error;
         // A lost acknowledgement must not trigger a duplicate restart.
-        this.restartResult = { requested: false, message: "重启结果未确认，请检查外部重载服务，勿重复提交。" };
         return this.restartResult;
       } finally {
         this.restartOperation = null;
@@ -1145,8 +1155,9 @@ export class WebotApplication {
       },
       restart: {
         pending: Boolean(this.restartOperation ||
-          (this.restartResult && !this.restartResult.failed)),
-        error: this.restartResult?.failed ? this.restartResult.message : "",
+          this.restartResult?.requested || this.restartResult?.pending),
+        error: this.restartResult?.failed || this.restartResult?.uncertain
+          ? this.restartResult.message : "",
         stopRunning: this.restartResult?.stopRunning !== false,
         supported: this.env.WEBOT_RUNTIME_MODE === "source" &&
           this.config.pad.sources.some((source) => source.enabled),

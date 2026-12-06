@@ -114,6 +114,7 @@ function restartApplication(restartFromConsole) {
   app.config = { pad: { sources: [{ id: "fixture", enabled: true }] } };
   app.restartResult = null;
   app.restartOperation = null;
+  app.logger = { warn() {} };
   app.status = () => ({
     ok: true,
     padSources: [{ id: "fixture", enabled: true, websocket: { connected: true } }],
@@ -201,9 +202,13 @@ test("uncertain submissions never retry; known rejections can be corrected", asy
     });
     if (uncertain) {
       assert.equal((await app.requestRestart()).requested, false);
+      assert.equal(app.restartResult.uncertain, true);
+      assert.equal(app.restartResult.failed, false);
       await app.requestRestart();
     } else {
       await assert.rejects(app.requestRestart(), /fixture broker failure/);
+      assert.equal(app.restartResult.failed, true);
+      assert.match(app.restartResult.message, /重启未提交/);
       await assert.rejects(app.requestRestart(), /fixture broker failure/);
     }
     assert.equal(calls, uncertain ? 1 : 2);

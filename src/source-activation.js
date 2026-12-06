@@ -80,7 +80,9 @@ export function createSourceActivator({
       );
       body = await response.json();
     } catch (error) {
-      error.activationUncertain = true;
+      const refused = !response && (error.cause?.code || error.code) === "ECONNREFUSED";
+      error.activationUncertain = !refused;
+      if (refused) error.message = "无法连接 Webot 外部更新控制器：连接被拒绝，重启请求未提交。";
       throw error;
     }
     if (!response.ok || body.ok !== true) {
