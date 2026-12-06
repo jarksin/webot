@@ -1149,20 +1149,26 @@ export class CaseStore {
     `).run(Number(draftId), String(caseId || ""));
   }
 
-  chatConversationCase(account, conversationId, protocol) {
+  chatConversationCase(account, conversationId, protocol, scoped = false) {
     const linked = this.db.prepare(`
       SELECT m.case_id AS caseId
       FROM synced_messages s
-      JOIN messages m ON m.source_id=s.source_id AND m.message_id=s.message_id
+      JOIN messages m ON m.source_id=s.source_id AND m.message_id=s.message_id AND m.chat_id=s.chat_id
       WHERE s.source_id=? AND s.conversation_id=?
         AND json_extract(s.metadata_json, '$.transport')=?
         AND (?='' OR LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?))
         AND (?='' OR COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?)
+        AND (?=0 OR (
+          LOWER(json_extract(m.message_json, '$.selfId'))=LOWER(?)
+          AND json_extract(m.message_json, '$.transport')=?
+          AND COALESCE(json_extract(m.message_json, '$.protocol'), 'gw')=?
+        ))
       ORDER BY s.timestamp DESC, s.id DESC
       LIMIT 1
-    `).get(account.id, conversationId, account.transport, account.selfId, account.selfId, protocol, protocol);
+    `).get(account.id, conversationId, account.transport, account.selfId, account.selfId, protocol,
+      protocol, Number(scoped), account.selfId, account.transport, protocol);
     let caseId = linked?.caseId || "";
-    if (!caseId) {
+    if (!caseId && !scoped) {
       const sample = this.db.prepare(`
         SELECT chat_id FROM synced_messages
         WHERE source_id=? AND conversation_id=?
@@ -1181,6 +1187,19 @@ export class CaseStore {
     const item = this.caseRow(caseId);
     if (!item) return null;
     const session = this.workerSession(caseId);
+    if (scoped) {
+      return {
+        status: item.status,
+        updatedAt: item.updated_at,
+        lastError: item.last_error || session?.last_error ? "本次回复处理失败" : "",
+        worker: session ? {
+          status: session.status,
+          model: session.model || "",
+          totalTokens: Number(session.input_tokens || 0) + Number(session.output_tokens || 0),
+          estimatedCostUsd: session.estimated_cost_usd ?? null,
+        } : null,
+      };
+    }
     const progress = this.progress(caseId, 30);
     const drafts = this.drafts(caseId, 30);
     return {

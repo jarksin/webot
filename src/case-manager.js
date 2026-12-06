@@ -651,7 +651,8 @@ export class CaseManager {
       this.rerun.add(caseId);
     }
     const trigger = pending[pending.length - 1];
-    if (!force && this.chatSettingsForMessage(trigger.message).autoRun === false) return;
+    const chatSettings = this.chatSettingsForMessage(trigger.message);
+    if (chatSettings.workersPaused || (!force && chatSettings.autoRun === false)) return;
     const previousMessage = previousSession?.last_processed_message_id
       ? this.caseStore.messageByRowId(
           caseId,

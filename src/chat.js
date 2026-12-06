@@ -223,9 +223,17 @@ export class ChatWorkspace {
     return { ...values, ...overrides };
   }
 
+  workersPaused(account) {
+    return this.app.caseStore.runtimeSetting(`workers-paused:${chatSettingKey(account)}`, "0") === "1";
+  }
+
   forMessage(message) {
     const account = this.account(message.transport, message.sourceId);
-    return account ? this.effective(account, messageConversation(message)) : {};
+    if (!account) return {};
+    const settings = this.effective(account, messageConversation(message));
+    return this.workersPaused(account)
+      ? { ...settings, workersPaused: true, autoRun: false, autoSend: false }
+      : settings;
   }
 
   sanitizeOverrides(raw = {}) {
@@ -244,6 +252,7 @@ export class ChatWorkspace {
       ...account,
       aiState,
       mode: eff.mode,
+      workersPaused: this.workersPaused(account),
       ...(scopedAccount ? { scoped: true, trial: this.trialStatus(account, scopedAccount) } : {}),
     };
   }
@@ -261,6 +270,16 @@ export class ChatWorkspace {
     const conversation = typeof input.conversation === "string" ? input.conversation : "";
     const protocol = scopedAccount?.product === "wecom" ? "qw_pad" :
       scopedAccount?.product === "personal" ? "gw" : "";
+
+    if (action === "workers") {
+      if (Object.hasOwn(input, "paused")) {
+        if (typeof input.paused !== "boolean") throw chatError(400, "Worker 开关无效");
+        this.app.caseStore.setRuntimeSetting(
+          `workers-paused:${chatSettingKey(account)}`, input.paused ? "1" : "0",
+        );
+      }
+      return { paused: this.workersPaused(account) };
+    }
 
     if (action === "conversations") {
       const rawConversations = this.app.caseStore.chatConversations(account, protocol);
@@ -324,8 +343,8 @@ export class ChatWorkspace {
       const draftDetail = !input.before && !isOfficial
         ? this.app.caseStore.chatDraftDetail(account, conversation, protocol)
         : null;
-      const caseDetail = !input.before && !isOfficial && !scopedAccount
-        ? this.app.caseStore.chatConversationCase(account, conversation, protocol)
+      const caseDetail = !input.before && !isOfficial
+        ? this.app.caseStore.chatConversationCase(account, conversation, protocol, Boolean(scopedAccount))
         : null;
       const unnamedSenders = rows
         .filter((row) => !isOfficial && row.direction === "incoming" && row.sender_id && (!row.resolved_sender || row.resolved_sender === row.sender_id))

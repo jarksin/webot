@@ -48,11 +48,15 @@ test("chat scopes its history, policies, and manual sends to the selected instan
     await rm(directory, { recursive: true, force: true });
   });
   for (const sourceId of ["one", "two"]) {
-    app.caseStore.ingestSyncedMessage({
+    const message = {
       sourceId, selfId: sourceId, chatId: "peer", chatType: "private",
       conversationId: "private:peer", senderId: "peer", transport: "pad",
       messageId: "same-id", text: `message-${sourceId}`,
-    });
+    };
+    app.caseStore.ingestSyncedMessage(message);
+    const { caseId } = app.caseStore.ingest(message);
+    app.caseStore.startRun(caseId);
+    app.caseStore.addProgress(caseId, 1, "internal progress fixture");
   }
   app.caseStore.ingestSyncedMessage({
     sourceId: "one", selfId: "retired", chatId: "old", chatType: "private",
@@ -70,6 +74,12 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   assert.deepEqual((await (await fetch(route("accounts"), { headers: scope })).json()).accounts.map((a) => a.id), ["one"]);
   const read = await (await fetch(route("messages?sourceId=two&conversation=private%3Apeer"), { headers: scope })).json();
   assert.deepEqual(read.messages.map((m) => m.text), ["message-one"]);
+  assert.equal(read.caseDetail.worker.status, "running");
+  assert.equal(read.caseDetail.progress, undefined);
+  assert.equal(read.caseDetail.caseId, undefined);
+  assert.equal(read.caseDetail.worker.codexSessionId, undefined);
+  const retired = await (await fetch(route("messages?conversation=private%3Aold&allowEmpty=1"), { headers: scope })).json();
+  assert.equal(retired.caseDetail, undefined);
   const list = await (await fetch(route("conversations"), { headers: scope })).json();
   assert.equal(list.conversations.length, 1);
   const put = (content) => fetch(route("settings"), {
@@ -82,6 +92,20 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   const effective = app.chats.forMessage({ transport: "pad", sourceId: "one", conversationId: "private:peer" });
   assert.deepEqual(effective, { mode: "openai-compatible", autoRun: true, autoSend: false });
   assert.equal(app.chats.forMessage({ transport: "pad", sourceId: "two", conversationId: "private:peer" }).mode, "echo");
+  const workers = (paused) => fetch(route("workers"), {
+    method: "PUT", headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({ paused, sourceId: "two" }),
+  });
+  assert.equal((await workers("yes")).status, 400);
+  assert.equal((await (await workers(true)).json()).paused, true);
+  assert.equal((await (await fetch(route("workers?paused=false"), { headers: scope })).json()).paused, true);
+  assert.deepEqual(
+    app.chats.forMessage({ transport: "pad", sourceId: "one", conversationId: "private:peer" }),
+    { ...effective, workersPaused: true, autoRun: false, autoSend: false },
+  );
+  assert.equal(app.chats.workersPaused(app.chats.account("pad", "two")), false);
+  assert.equal(app.caseManager.paused(), false);
+  assert.equal((await (await workers(false)).json()).paused, false);
   const attempts = [];
   app.transports.pad.send = async (target, value) => {
     attempts.push({ target, value });

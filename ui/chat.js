@@ -108,6 +108,7 @@ const hostedInAdmin = new URLSearchParams(location.search).get("host") === "admi
 const workspace = $("chat-workspace");
 const accountBar = $("account-bar");
 const accountListEl = $("account-list");
+const workersToggle = $("chat-workers-toggle");
 const listPane = $("list-pane");
 const listHeading = $("list-heading");
 const listAccountSub = $("list-account-sub");
@@ -160,6 +161,7 @@ const state = {
   caseDetail: null,
   caseExpanded: false,
   caseBusy: false,
+  workerToggleBusy: false,
   contacts: [],
   canSyncContacts: false,
   contactFilter: "",
@@ -267,6 +269,12 @@ function renderAccountBar() {
   }
 
   const current = activeAccount();
+  workersToggle.hidden = !current || typeof current.workersPaused !== "boolean";
+  workersToggle.disabled = state.workerToggleBusy || !current?.enabled;
+  workersToggle.setAttribute("aria-pressed", String(Boolean(current && !current.workersPaused)));
+  const workerLabel = current?.workersPaused ? "Workers OFF" : "Workers ON";
+  workersToggle.querySelector("span").textContent = workerLabel;
+  workersToggle.title = current?.workersPaused ? "开启当前账号的 Workers" : "暂停当前账号的 Workers";
   if (current) {
     const badge = channelBadge(current);
     listAccountSub.textContent = `${current.name} · ${badge.label}${current.enabled ? "" : "（已停用）"}`;
@@ -488,7 +496,7 @@ function renderCaseDetailsBlock(detail) {
           ),
         )
         : null,
-      el(
+      state.scoped ? null : el(
         "div",
         { className: "case-inline-actions" },
         running
@@ -1265,6 +1273,23 @@ document.querySelectorAll(".nav-tab").forEach((btn) => {
 
 newChatBtn.addEventListener("click", () => { void switchTab("contacts"); });
 $("empty-go-contacts").addEventListener("click", () => { void switchTab("contacts"); });
+workersToggle.addEventListener("click", async () => {
+  const account = activeAccount();
+  if (!account || state.workerToggleBusy) return;
+  state.workerToggleBusy = true;
+  renderAccountBar();
+  try {
+    const { paused } = await chatApi(account, "workers", { paused: !account.workersPaused }, "PUT");
+    await refreshAccountsMetadata();
+    showToast(paused ? "当前账号 Workers 已暂停" : "当前账号 Workers 已开启");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    state.workerToggleBusy = false;
+    renderAccountBar();
+  }
+});
+
 $("empty-go-ai").addEventListener("click", () => { void switchTab("ai-settings"); });
 syncContactsBtn.addEventListener("click", () => { void handleSyncContacts(); });
 

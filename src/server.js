@@ -137,7 +137,7 @@ export function createServer({
         return;
       }
 
-      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|kb|send|test-backend|draft-action|case-action)$/);
+      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|kb|send|test-backend|draft-action|case-action|workers)$/);
       if (chat && application) {
         const [, prefix, action] = chat;
         const portal = prefix === "api/portal-chat";
@@ -163,7 +163,7 @@ export function createServer({
           const postActions = new Set(["send", "sync-contacts", "test-backend", "draft-action", "case-action"]);
           const write = (postActions.has(action) && request.method === "POST") ||
             (action === "kb" && request.method === "POST") ||
-            (action === "settings" && request.method === "PUT");
+            (["settings", "workers"].includes(action) && request.method === "PUT");
           if (!write && (request.method !== "GET" || assets[action] || postActions.has(action))) {
             respond(response, 405, { ok: false, error: "method not allowed" });
             return;
@@ -179,11 +179,15 @@ export function createServer({
             : Object.fromEntries(url.searchParams);
           // GET requests cannot submit settings.
           if (!input || typeof input !== "object" || Array.isArray(input) ||
-            (write && action === "settings" && !Object.hasOwn(input, "change"))) {
+            (write && action === "settings" && !Object.hasOwn(input, "change")) ||
+            (write && action === "workers" && typeof input.paused !== "boolean")) {
             respond(response, 400, { ok: false, error: "invalid chat request" });
             return;
           }
-          if (!write) delete input.change;
+          if (!write) {
+            delete input.change;
+            delete input.paused;
+          }
           respond(response, 200, { ok: true, ...await application.chats.request(action, input, scoped) });
         } catch (error) {
           const status = error.statusCode || (error instanceof SyntaxError ? 400 : 500);

@@ -214,6 +214,10 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 }
 .nav-tab .ico { width: 19px; height: 19px; }
 .nav-tab:hover { background: rgba(51, 112, 255, 0.08); color: var(--brand); }
+#chat-workers-toggle { margin: auto auto 0; }
+#chat-workers-toggle[aria-pressed="true"] { color: var(--brand); }
+#chat-workers-toggle[hidden] { display: none; }
+
 .nav-tab.is-active {
   background: #dde8ff;
   color: var(--brand);
