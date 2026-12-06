@@ -4,7 +4,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const DEFAULT_BROKER_URL = "http://127.0.0.1:19231";
 
 export function activationSuppressed(text) {
   return /(?:不要|不用|暂不|先不|别)(?:自动|受控)?重启|do not restart|no restart/i.test(
@@ -53,9 +52,7 @@ export function createSourceActivator({
   readinessTimeoutMs = 300_000,
 } = {}) {
   const brokerUrl = String(
-    env.WEBOT_ACTIVATION_BROKER_URL
-      || env.SEATALK_MONITOR_URL
-      || DEFAULT_BROKER_URL,
+    env.WEBOT_ACTIVATION_BROKER_URL || "",
   ).replace(/\/+$/, "");
   const pending = new Map();
   let manualRestart = false;
@@ -165,6 +162,7 @@ export function createSourceActivator({
 
   return {
     async restartFromConsole({ sourceId, stopRunning = false }) {
+      if (!brokerUrl) throw new Error("未配置 Webot 外部更新控制器（WEBOT_ACTIVATION_BROKER_URL）");
       if (!ready()) {
         throw new Error("配置尚未就绪，暂不能提交受控重载；请等待配置应用完成。");
       }
@@ -193,6 +191,7 @@ export function createSourceActivator({
     async activate(context) {
       const { caseId, message } = context;
       if (manualRestart) return { requested: false, reason: "manual-restart-pending" };
+      if (!brokerUrl) return { requested: false, reason: "broker-not-configured" };
       if (activationSuppressed(message?.text)) {
         pending.delete(caseId);
         return { requested: false, reason: "explicitly-suppressed" };

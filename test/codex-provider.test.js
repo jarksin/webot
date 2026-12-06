@@ -394,7 +394,7 @@ test("builds new and resume commands with editable Codex settings", async () => 
   );
   assert.ok(
     fresh.every((item) =>
-      !/seatalk-wechatpad-opt|stable Pad Docker\/Redis/.test(item)),
+      !/stable Pad Docker\/Redis/.test(item)),
   );
   assert.ok(
     fresh.some((item) =>

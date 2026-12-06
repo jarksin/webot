@@ -30,7 +30,7 @@ test("resolves a committed source candidate newer than the runtime", async () =>
 test("submits owner source activation to the external broker", async () => {
   let request = null;
   const activator = createSourceActivator({
-    env: { WEBOT_ACTIVATION_BROKER_URL: "http://127.0.0.1:19231/" },
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     candidate: async () => ({
       version: "0.6.15",
       revision: "3".repeat(40),
@@ -51,7 +51,7 @@ test("submits owner source activation to the external broker", async () => {
     sourceId: "small-opt",
   });
   assert.equal(result.requested, true);
-  assert.equal(request.url, "http://127.0.0.1:19231/api/webot_source_activation");
+  assert.equal(request.url, "http://broker.test/api/webot_source_activation");
   assert.deepEqual(JSON.parse(request.options.body), {
     case_id: "case-1",
     requester_access: "owner",
@@ -71,7 +71,7 @@ function deferredActivationFixture() {
     reservations: 0, releases: 0, fail: false,
   };
   const activator = createSourceActivator({
-    env: {},
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     ready: () => state.settingsReady,
     idle: () => state.idle,
     reserveIdle: () => {
@@ -165,6 +165,7 @@ test("a deferred console reload keeps its exact candidate revision pinned", asyn
   let reads = 0;
   let submitted;
   const activator = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     idle: () => idle,
     candidate: async () => ({
       version: "0.6.42", revision: String(++reads).repeat(40),
@@ -188,6 +189,7 @@ test("a raced idle reservation defers submission without losing the reload", asy
   let canReserve = false;
   let requests = 0;
   const activator = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     candidate: async () => ({ version: "0.6.42", revision: "b".repeat(40) }),
     reserveIdle: () => canReserve ? { release() {} } : null,
     schedule(callback) { callbacks.push(callback); return {}; },
@@ -206,6 +208,7 @@ test("a raced idle reservation defers submission without losing the reload", asy
 test("a rejected broker releases the idle reservation and does not retry", async () => {
   let releases = 0;
   const activator = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     candidate: async () => ({ version: "0.6.42", revision: "b".repeat(40) }),
     reserveIdle: () => ({ release() { releases++; } }),
     fetchImpl: async () => ({
@@ -244,4 +247,16 @@ test("an activation after settings settle invalidates the pending attempt", asyn
   await f.activator.activate(f.context);
   await f.callbacks.shift()();
   assert.equal(f.state.requests, 1);
+});
+
+test("an unconfigured broker never contacts an implicit local controller", async () => {
+  const activator = createSourceActivator({
+    env: {},
+    candidate: () => assert.fail("no candidate is needed without a controller"),
+    fetchImpl: () => assert.fail("no implicit network request"),
+  });
+  assert.deepEqual(await activator.activate({ caseId: "owner" }), {
+    requested: false, reason: "broker-not-configured",
+  });
+  await assert.rejects(activator.restartFromConsole({ sourceId: "fixture" }), /WEBOT_ACTIVATION_BROKER_URL/);
 });

@@ -185,6 +185,7 @@ test("Telegram follow-ups reach a real worker and draft while a reload waits", a
   const callbacks = [];
   let submissions = 0;
   const activator = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     idle: () => manager.idle(),
     reserveIdle: () => manager.reserveIdle(),
     candidate: async () => ({ version: "0.6.42", revision: "a".repeat(40) }),

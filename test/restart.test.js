@@ -19,6 +19,7 @@ test("explicit console restart can resolve the current committed revision", asyn
 test("console restart submits only the pinned revision and source through the parent broker", async () => {
   let payload;
   const activation = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     now: () => 123,
     candidate: async ({ includeCurrent }) => {
       assert.equal(includeCurrent, true);
@@ -41,6 +42,7 @@ test("console restart submits only the pinned revision and source through the pa
 test("confirmed manual restart submits immediately while workers are busy", async () => {
   let payload;
   const activation = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     idle: () => false,
     reserveIdle: () => assert.fail("manual restart must not wait for idle"),
     candidate: async () => ({ revision: "a".repeat(40), version: "0.6.42" }),
@@ -61,6 +63,7 @@ test("manual restart cancels deferred automatic submissions", async () => {
   let submissions = 0;
   let idle = false;
   const activation = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
     idle: () => idle,
     candidate: async () => ({ revision: "a".repeat(40), version: "0.6.42" }),
     schedule(callback) { scheduled.push(callback); return {}; },
@@ -84,7 +87,7 @@ test("all reload modes accept offline ingress while settings must be settled", a
   });
   for (const mode of ["automatic", "idle", "manual"]) {
     const app = new WebotApplication({
-      env: { WEBOT_RUNTIME_MODE: "source" },
+      env: { WEBOT_RUNTIME_MODE: "source", WEBOT_ACTIVATION_BROKER_URL: "http://broker.test" },
       settingsStore: {},
     });
     app.config = { pad: { sources: [{ id: "offline", enabled: true }] } };

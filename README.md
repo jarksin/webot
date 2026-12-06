@@ -203,7 +203,7 @@ additional permissions.
 | --- | --- |
 | `/help` | Shows the control-command summary. |
 | `/status` | Shows the current named session and effective model. Alias: `/st`. |
-| `/quota` | Reads enabled CPA accounts' last-observed quota, reset/observation times, and availability without starting an assistant task or changing credentials. Alias: `/authquota`. Uses the same SSH host as the model probe (`WEBOT_CPA_SSH_HOST`, then `SEATALK_CPA_COMPANY_GATEWAY_SSH_HOST`, then the existing default). Missing quota is reported as unknown; this is not a vxUltra instance quota. |
+| `/quota` | Reads enabled CPA accounts' last-observed quota, reset/observation times, and availability without starting an assistant task or changing credentials. Alias: `/authquota`. Uses the same SSH host as the model probe (`WEBOT_CPA_SSH_HOST`, then the existing default). Missing quota is reported as unknown; this is not a vxUltra instance quota. |
 | `/session` | Shows the current session and available session actions. Aliases: `/session current`, `/session show`. |
 | `/sessions` | Lists sessions in this chat; the active one is marked. |
 | `/session new <name>` | Creates and switches to an isolated named session. Omit the name to generate one automatically. |
@@ -288,8 +288,10 @@ The worker must **never stop, signal, reinstall, or restart its own service**,
 and must not invoke the activation broker itself. Automatic submission is
 handled by the Webot parent after an authorized owner run. Reload requires
 source mode, settled settings, and the configured external activation broker.
-Set `WEBOT_ACTIVATION_BROKER_URL` for your installation's broker; installing
-Webot alone does not create that external controller.
+Set `WEBOT_ACTIVATION_BROKER_URL` for your installation's broker. There is no
+default broker address: without this setting, automatic activation is skipped
+and console restart reports that no controller is configured. Installing Webot
+alone does not create that external controller.
 
 While an automatic reload waits, new tasks continue to run. Only the final
 idle handoff briefly reserves scheduling. Existing channel failures do not block

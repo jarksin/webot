@@ -28,7 +28,6 @@ export function cpaSshHost(env = process.env, options = {}) {
   return clean(
     options.sshHost
       || env.WEBOT_CPA_SSH_HOST
-      || env.SEATALK_CPA_COMPANY_GATEWAY_SSH_HOST
       || "a30",
   );
 }
