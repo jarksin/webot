@@ -296,6 +296,28 @@ export function loadConfig(env = process.env, settings = {}) {
       accessToken: env.WEBOT_HOOK_ACCESS_TOKEN || "",
       callbackSecret: env.WEBOT_HOOK_CALLBACK_SECRET || "",
     },
+    portal: {
+      trialLimit: Math.max(
+        0,
+        integer(
+          value(settings.portal?.trialLimit, env.WEBOT_PORTAL_TRIAL_LIMIT),
+          50,
+        ),
+      ),
+      trialModel: value(
+        settings.portal?.trialModel,
+        env.WEBOT_PORTAL_TRIAL_MODEL || "",
+      ),
+      rechargeUrl: value(
+        settings.portal?.rechargeUrl,
+        env.WEBOT_PORTAL_RECHARGE_URL || "",
+      ),
+      rechargeHint: value(
+        settings.portal?.rechargeHint,
+        env.WEBOT_PORTAL_RECHARGE_HINT ||
+          "免费试用额度已用尽，请配置您自己的 API Key 或联系充值扩容后继续使用 AI 客服",
+      ),
+    },
     pad,
     telegram,
     xianyu: { sources: loadXianyuSources(env, settings.xianyu?.sources) },

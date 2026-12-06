@@ -18,6 +18,7 @@ import {
   Save,
   Send,
   Settings,
+  Sparkles,
   Trash2,
   UserRound,
   Users,
@@ -44,6 +45,7 @@ const iconSet = {
   Save,
   Send,
   Settings,
+  Sparkles,
   Trash2,
   UserRound,
   Users,
@@ -1139,11 +1141,13 @@ function renderHeaderControls() {
 
 function render() {
   const [eyebrow, title] = views[activeView];
+  document.body.classList.toggle("view-chat", activeView === "chat");
   document.body.classList.toggle("view-cases", activeView === "cases");
   document.body.classList.toggle("view-captured", activeView === "captured");
   document.body.classList.toggle("view-directory", activeView === "directory");
   document.body.classList.toggle("view-knowledge", activeView === "knowledge");
   document.body.classList.toggle("view-settings", activeView === "settings");
+  content.classList.toggle("chat-content", activeView === "chat");
   content.classList.toggle("case-content", activeView === "cases");
   content.classList.toggle("knowledge-content", activeView === "knowledge");
   document.querySelector("#view-eyebrow").textContent = eyebrow;

@@ -194,20 +194,22 @@ configured owner's explicit authorization and instance policy.
 
 ## Chat workspace and Portal
 
-The local console opens **聊天**. Switch between configured WeChat, WeCom or
-Telegram accounts, open a conversation and compose a manual message. The view
-uses Webot's captured history and the account's existing gateway. Actual sends
+The local console opens **聊天**, a multi-account workspace with **消息**,
+**通讯录**, and **AI 客服** views. Switch between configured WeChat, WeCom or
+Telegram accounts from the left rail, browse or sync contacts to initiate new
+conversations, manage AI reply drafts, and compose manual replies. Actual sends
 use `WEBOT_OUTBOUND_MODE=live`.
 
-Use **聊天设置** for the global assistant. The account and conversation dialogs
-can override the backend, model, instructions, draft generation and automatic
-delivery. Blank fields inherit from the account and then the global setting.
-In draft mode, an operator can review and edit the proposed text before sending.
+Use **聊天设置** for the global assistant, the **AI 客服** tab for account-level
+policies (including per-account BYOK Base URL / API Key, model, instructions,
+connection tests, and auto-reply / draft-review / manual modes), and the right
+inspector drawer for per-conversation overrides. Blank fields inherit from the
+account and then the global setting.
 
 - **Codex** uses the configured local CLI and existing named sessions.
-- **API Key** uses an OpenAI-compatible `/chat/completions` endpoint. Enter the
-  base URL, model and key in Webot, or set `WEBOT_LLM_BASE_URL`,
-  `WEBOT_LLM_MODEL` and `WEBOT_LLM_API_KEY` on the server.
+- **API Key** uses an OpenAI-compatible `/chat/completions` endpoint. Configure
+  per-account credentials directly in **AI 客服**, or set global defaults via
+  `WEBOT_LLM_BASE_URL`, `WEBOT_LLM_MODEL` and `WEBOT_LLM_API_KEY`.
 - **Antigravity CLI** uses authenticated headless `agy`. Configure
   `WEBOT_AGY_BIN`, `WEBOT_AGY_MODEL` and, if needed, `WEBOT_AGY_HOME`.
   Sign in as the service user first. Customer conversations use CLI
@@ -216,12 +218,15 @@ In draft mode, an operator can review and edit the proposed text before sending.
 
 For Portal, set `WEBOT_PORTAL_BINDINGS` on Webot to a private JSON array. Each
 entry contains `instanceId`, `sourceId`, `selfId`, `product` (`personal` or
-`wecom`) and a distinct random `token` of at least 32 characters. The source
-uses the bound instance's account and gateway. On Portal, set
+`wecom`) and a distinct random `token` of at least 32 characters (plus optional
+`trialLimit`, `extraQuota`, and `rechargeUrl` overrides). On Portal, set
 `PORTAL_WEBOT_BINDINGS` with the same instance and token, its Portal `codeId`,
 and Webot's HTTPS `origin`. Colocated deployments can use loopback HTTP.
-Once bound, the instance's **AI 客服** opens the shared chat workspace. Configure
-the API Key in Webot before enabling Portal customer service.
+Once bound, the instance's **AI 客服** tab embeds the single-account workspace
+with Antigravity CLI base-model free trial enabled by default
+(`WEBOT_PORTAL_TRIAL_LIMIT`, `WEBOT_PORTAL_TRIAL_MODEL`,
+`WEBOT_PORTAL_RECHARGE_URL`). Once the trial quota is reached, users can enter
+their own OpenAI-compatible API Key or top up quota to continue.
 
 ## Owner Slash Commands
 

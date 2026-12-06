@@ -237,6 +237,23 @@ export class WebotApplication {
     };
   }
 
+  portalBindings() {
+    try {
+      const parsed = JSON.parse(this.env.WEBOT_PORTAL_BINDINGS || "[]");
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  portalBindingForAccount(account) {
+    if (!account || account.transport !== "pad") return null;
+    return this.portalBindings().find((item) =>
+      item.sourceId === account.id &&
+      (!account.selfId || String(item.selfId || "").toLowerCase() === account.selfId.toLowerCase()),
+    ) || null;
+  }
+
   chatProvider(config, options) {
     const settings = config.assistant;
     const defaultProvider = createProvider(settings, options);
@@ -245,14 +262,32 @@ export class WebotApplication {
     return {
       ...codex,
       reply: async (request) => {
+        const account = this.chats.account(request.message.transport, request.message.sourceId);
+        const binding = account ? this.portalBindingForAccount(account) : null;
         const chat = this.chats.forMessage(request.message);
         const mode = chat.mode || settings.mode;
+        const isPortalTrial = Boolean(binding && mode === "antigravity");
+        if (isPortalTrial) {
+          const trial = this.chats.trialStatus(account, binding);
+          if (trial.exhausted) {
+            throw new Error(trial.rechargeHint);
+          }
+        }
         const lastMode = this.caseStore.runtimeSetting(`chat_provider:${request.caseId}`, "codex");
         const variant = { ...settings, mode, systemPrompt: chat.systemPrompt ?? settings.systemPrompt };
-        if (chat.model && mode === "openai-compatible") variant.llmModel = chat.model;
-        if (chat.model && mode === "antigravity") variant.agyModel = chat.model;
+        if (mode === "openai-compatible") {
+          if (chat.model) variant.llmModel = chat.model;
+          if (chat.llmBaseUrl) variant.llmBaseUrl = chat.llmBaseUrl;
+          if (chat.llmApiKey) variant.llmApiKey = chat.llmApiKey;
+        }
+        if (mode === "antigravity") {
+          variant.agyModel = chat.model || (isPortalTrial ? config.portal?.trialModel || settings.agyModel : settings.agyModel);
+        }
+        const hasOverrides = Boolean(
+          chat.model || chat.llmBaseUrl || chat.llmApiKey || chat.systemPrompt !== undefined || isPortalTrial,
+        );
         const provider = mode === "codex" ? codex :
-          mode === settings.mode && !chat.model && chat.systemPrompt === undefined
+          mode === settings.mode && !hasOverrides
             ? defaultProvider : createProvider(variant, options);
         const result = await provider.reply(mode === "codex" ? {
           ...request,
@@ -262,8 +297,13 @@ export class WebotApplication {
             Object.entries(request.runtimeOverrides || {}).filter(([, value]) => value),
           ) },
         } : request);
-        if (!request.signal?.aborted && request.caseId) {
-          this.caseStore.setRuntimeSetting(`chat_provider:${request.caseId}`, mode);
+        if (!request.signal?.aborted) {
+          if (request.caseId) {
+            this.caseStore.setRuntimeSetting(`chat_provider:${request.caseId}`, mode);
+          }
+          if (isPortalTrial && account) {
+            this.caseStore.incrementChatTrialUsed(account);
+          }
         }
         return mode === "openai-compatible" && typeof result === "string"
           ? { text: result, model: variant.llmModel } : result;
@@ -272,8 +312,7 @@ export class WebotApplication {
   }
 
   portalChatAccount(instanceId, token, selfId, product) {
-    const bindings = JSON.parse(this.env.WEBOT_PORTAL_BINDINGS || "[]");
-    const binding = bindings.find((item) => item.instanceId === instanceId);
+    const binding = this.portalBindings().find((item) => item.instanceId === instanceId);
     if (!binding || !validChatToken(binding.token, token)) throw chatError(403, "Webot 绑定无效");
     const account = this.chats.account("pad", binding.sourceId);
     if (!account?.selfId || account.selfId.toLowerCase() !== String(binding.selfId).toLowerCase() ||
@@ -281,7 +320,13 @@ export class WebotApplication {
       binding.product !== product || !["personal", "wecom"].includes(product)) {
       throw chatError(409, "Webot 账号与实例绑定不一致");
     }
-    return { ...account, product: binding.product };
+    return {
+      ...account,
+      product: binding.product,
+      ...(binding.trialLimit != null ? { trialLimit: binding.trialLimit } : {}),
+      ...(binding.extraQuota != null ? { extraQuota: binding.extraQuota } : {}),
+      ...(binding.rechargeUrl ? { rechargeUrl: binding.rechargeUrl } : {}),
+    };
   }
 
   async generatePadAutoReply(message, operation, actionId) {

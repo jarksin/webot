@@ -133,3 +133,158 @@ printf '%s\\n' '{"status":"SUCCESS","response":"agy reply"}'
   }, { requesterAccess: () => "owner" });
   assert.deepEqual(await cli.reply({ message: { text: "current" } }), { text: "agy reply", model: "fixture-ags" });
 });
+
+test("contacts, new-chat send, Antigravity trial quota, and BYOK API Key work end-to-end", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-chat-pro-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({
+    channels: ["pad"],
+    caseManagement: { autoRun: false },
+    pad: {
+      sources: [{
+        id: "inst1", selfId: "wxid_bot1", apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: "tok",
+      }],
+    },
+  });
+  const agyBin = path.join(directory, "agy");
+  await writeFile(agyBin, `#!/bin/sh
+printf '%s\\n' '{"status":"SUCCESS","response":"trial reply"}'
+`, { mode: 0o700 });
+  const agySettingsDir = path.join(directory, ".gemini", "antigravity-cli");
+  await import("node:fs/promises").then((fs) => fs.mkdir(agySettingsDir, { recursive: true }));
+  await writeFile(path.join(agySettingsDir, "settings.json"), JSON.stringify({
+    toolPermission: "strict", allowNonWorkspaceAccess: false,
+  }));
+
+  const byokCalls = [];
+  const byokServer = await listen(httpServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    byokCalls.push({ auth: req.headers.authorization, model: body.model });
+    res.end(JSON.stringify({ choices: [{ message: { content: "byok ok" } }] }));
+  }), t);
+
+  const token = "portal-secret-token-".repeat(2);
+  const app = new WebotApplication({
+    settingsStore, logger: quiet,
+    env: {
+      WEBOT_DATA_DIR: directory,
+      WEBOT_ASSISTANT: "echo",
+      WEBOT_AGY_BIN: agyBin,
+      WEBOT_AGY_HOME: directory,
+      WEBOT_PORTAL_TRIAL_LIMIT: "1",
+      WEBOT_PORTAL_TRIAL_MODEL: "trial-base-model",
+      WEBOT_PORTAL_RECHARGE_URL: "https://example.invalid/billing",
+      WEBOT_PORTAL_BINDINGS: JSON.stringify([{
+        instanceId: "inst-001", sourceId: "inst1", selfId: "wxid_bot1", product: "personal", token,
+      }]),
+    },
+  });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  app.caseStore.importDirectory([{
+    sourceId: "inst1", entityType: "user", entityId: "wxid_alice",
+    displayName: "Alice", searchNames: ["Alice"], origin: "contacts", lastSeen: Date.now(),
+  }]);
+
+  const base = await listen(createServer({ application: app, logger: quiet }).server, t);
+  const scope = {
+    Authorization: `Bearer ${token}`, "x-webot-instance": "inst-001",
+    "x-webot-product": "personal", "x-webot-account": "wxid_bot1",
+  };
+  const route = (action) => `${base}/api/portal-chat/${action}`;
+
+  // 1. Contacts list exposes directory contact even with zero messages
+  const contactsRes = await (await fetch(route("contacts"), { headers: scope })).json();
+  assert.equal(contactsRes.ok, true);
+  assert.equal(contactsRes.contacts.length, 1);
+  assert.equal(contactsRes.contacts[0].id, "wxid_alice");
+  assert.equal(contactsRes.contacts[0].hasConversation, false);
+
+  // 2. Starting a brand-new conversation by sending first message to contact
+  const sentTargets = [];
+  app.transports.pad.send = async (target, text) => {
+    sentTargets.push({ target, text });
+    return { ok: true, result: { data: { new_msg_id: "9001" } } };
+  };
+  const firstSend = await fetch(route("send"), {
+    method: "POST",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversation: "private:wxid_alice", peer: "wxid_alice", chatType: "private", chatName: "Alice", text: "你好 Alice",
+    }),
+  });
+  assert.equal(firstSend.status, 200);
+  assert.equal(sentTargets[0].target.chatId, "wxid_alice");
+  const convs = await (await fetch(route("conversations"), { headers: scope })).json();
+  assert.equal(convs.conversations.length, 1);
+  assert.equal(convs.conversations[0].name, "Alice");
+
+  // 3. Portal defaults to Antigravity trial with 1-turn quota
+  const initialSettings = await (await fetch(route("settings"), { headers: scope })).json();
+  assert.equal(initialSettings.effective.mode, "antigravity");
+  assert.deepEqual(initialSettings.modes, ["antigravity", "openai-compatible"]);
+  assert.equal(initialSettings.trial.limit, 1);
+  assert.equal(initialSettings.trial.remaining, 1);
+
+  const { provider } = app.providerFor(app.config, { publicOnly: true });
+  const msg = { transport: "pad", sourceId: "inst1", conversationId: "private:wxid_alice", text: "hi" };
+  const firstReply = await provider.reply({ caseId: "c1", message: msg, history: [] });
+  assert.equal(firstReply.text, "trial reply");
+  assert.equal(app.caseStore.chatTrialUsed({ transport: "pad", id: "inst1", selfId: "wxid_bot1" }), 1);
+
+  // Second trial turn is blocked once quota is exhausted
+  await assert.rejects(
+    provider.reply({ caseId: "c1", message: msg, history: [] }),
+    /API Key/,
+  );
+
+  // 4. User switches to BYOK API Key (masked on read, preserved on subsequent saves)
+  const saveByok = await fetch(route("settings"), {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      change: {
+        mode: "openai-compatible",
+        llmBaseUrl: byokServer,
+        llmApiKey: "fixture-user-key-9999",
+        model: "user-model-v1",
+        autoRun: true,
+        autoSend: true,
+      },
+    }),
+  });
+  assert.equal(saveByok.status, 200);
+  const byokSettings = await saveByok.json();
+  assert.equal(byokSettings.overrides.llmApiKey, undefined);
+  assert.equal(byokSettings.overrides.llmApiKeyConfigured, true);
+  assert.match(byokSettings.overrides.llmApiKeyMask, /9999$/);
+
+  // Test backend connectivity with user's BYOK key
+  const testRes = await fetch(route("test-backend"), {
+    method: "POST",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(testRes.status, 200);
+  assert.equal(byokCalls[0].auth, "Bearer fixture-user-key-9999");
+  assert.equal(byokCalls[0].model, "user-model-v1");
+
+  // Updating prompt without resending API key preserves the saved key
+  const updatePrompt = await fetch(route("settings"), {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      change: { mode: "openai-compatible", llmBaseUrl: byokServer, model: "user-model-v1", systemPrompt: "礼貌客服" },
+    }),
+  });
+  assert.equal(updatePrompt.status, 200);
+  const byokReply = await provider.reply({ caseId: "c1", message: msg, history: [] });
+  assert.equal(byokReply.text, "byok ok");
+  assert.equal(byokCalls.length, 2);
+});

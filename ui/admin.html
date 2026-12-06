@@ -2,22 +2,33 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="webot-runtime-revision" content="__WEBOT_RUNTIME_REVISION__">
   <meta name="webot-restart-token" content="__WEBOT_RESTART_TOKEN__">
-  <title>Webot Console</title>
+  <title>Webot · AI 客服与消息工作台</title>
   <link rel="stylesheet" href="/assets/admin.css">
 </head>
-<body>
+<body class="view-chat">
   <div class="app-shell">
     <header class="app-header">
-      <div class="brand">
-        <i data-lucide="message-square"></i>
-        <div>
-          <h1>Webot</h1>
-          <span>Personal Assistant</span>
+      <div class="header-left">
+        <div class="brand">
+          <span class="brand-mark"><i data-lucide="message-square"></i></span>
+          <div>
+            <h1>Webot</h1>
+            <span>AI Workspace</span>
+          </div>
         </div>
+        <nav class="primary-nav" aria-label="管理视图">
+          <button class="nav-item active" data-view="chat"><i data-lucide="message-square"></i><span>聊天</span></button>
+          <button class="nav-item" data-view="chat-settings"><i data-lucide="sparkles"></i><span>聊天设置</span></button>
+          <button class="nav-item" data-view="cases"><i data-lucide="inbox"></i><span>Case</span></button>
+          <button class="nav-item" data-view="captured"><i data-lucide="activity"></i><span>All Captured</span></button>
+          <button class="nav-item" data-view="directory"><i data-lucide="contact-round"></i><span>ID 目录</span></button>
+          <button class="nav-item" data-view="knowledge"><i data-lucide="book-open"></i><span>知识库</span></button>
+          <button class="nav-item" data-view="settings"><i data-lucide="settings"></i><span>设置</span></button>
+        </nav>
       </div>
       <div class="header-actions">
         <label id="worker-control" class="switch-control" title="开启或暂停 Case Worker">
@@ -33,27 +44,20 @@
           <button class="button secondary compact-button" id="auto-update-button" title="任务空闲后自动更新并重启 Webot">
             <i data-lucide="refresh-cw"></i><span>自动更新重启</span>
           </button>
+          <button class="button secondary icon-only compact-button" id="restart-button" title="Restart：停止运行任务并立即重启 Webot" aria-label="Restart Webot">
+            <i data-lucide="power"></i>
+          </button>
         </div>
       </div>
     </header>
     <div class="toolbar app-toolbar">
-      <nav aria-label="管理视图">
-        <button class="nav-item active" data-view="chat"><i data-lucide="message-square"></i><span>聊天</span></button>
-        <button class="nav-item" data-view="chat-settings"><i data-lucide="settings"></i><span>聊天设置</span></button>
-        <button class="nav-item" data-view="cases"><i data-lucide="inbox"></i><span>Case</span></button>
-        <button class="nav-item" data-view="captured"><i data-lucide="activity"></i><span>All Captured</span></button>
-        <button class="nav-item" data-view="directory"><i data-lucide="contact-round"></i><span>ID 目录</span></button>
-        <button class="nav-item" data-view="knowledge"><i data-lucide="book-open"></i><span>知识库</span></button>
-        <button class="nav-item" data-view="settings"><i data-lucide="settings"></i><span>设置</span></button>
-      </nav>
       <div class="view-context">
-        <span id="view-eyebrow">CASES</span>
-        <strong id="view-title">微信 Case</strong>
+        <span id="view-eyebrow">CHAT</span>
+        <strong id="view-title">聊天</strong>
       </div>
       <div class="top-actions">
         <span class="save-state" id="save-state"></span>
         <button class="button secondary" id="refresh-button" title="刷新状态"><i data-lucide="refresh-cw"></i><span>刷新</span></button>
-        <button class="button secondary icon-only" id="restart-button" title="Restart：停止运行任务并立即重启 Webot" aria-label="Restart Webot"><i data-lucide="power"></i></button>
         <button class="button primary" id="save-button"><i data-lucide="save"></i><span>保存配置</span></button>
       </div>
     </div>

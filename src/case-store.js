@@ -1006,8 +1006,32 @@ export class CaseStore {
 
   chatConversations(account, protocol) {
     return this.db.prepare(`
-      SELECT conversation_id AS id, chat_id AS peer, chat_name AS name,
-             chat_type AS type, sender_name AS sender, direction, text, timestamp AS at
+      SELECT s.conversation_id AS id, s.chat_id AS peer,
+             COALESCE(
+               NULLIF(s.chat_name, ''),
+               (SELECT d.display_name FROM identity_directory d
+                WHERE d.source_id=s.source_id AND d.entity_id=s.chat_id COLLATE NOCASE LIMIT 1),
+               ''
+             ) AS name,
+             s.chat_type AS type, s.sender_name AS sender, s.direction, s.text,
+             s.timestamp AS at,
+             COALESCE(json_extract(s.metadata_json, '$.outboundOrigin'), '') AS origin,
+             COALESCE(json_extract(s.attachments_json, '$[0].kind'), '') AS attachmentKind,
+             EXISTS (
+               SELECT 1 FROM drafts d
+               JOIN messages m ON m.id=d.trigger_message_id AND m.case_id=d.case_id
+               JOIN synced_messages sm ON sm.source_id=m.source_id AND sm.message_id=m.message_id
+               WHERE d.status='draft' AND d.text!=''
+                 AND sm.source_id=s.source_id AND sm.conversation_id=s.conversation_id
+                 AND json_extract(sm.metadata_json, '$.transport')=?
+                 AND (?='' OR LOWER(json_extract(sm.metadata_json, '$.selfId'))=LOWER(?))
+                 AND (?='' OR COALESCE(json_extract(sm.metadata_json, '$.protocol'), 'gw')=?)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM synced_messages o
+                   WHERE o.source_id=sm.source_id AND o.conversation_id=sm.conversation_id
+                     AND o.direction='outgoing' AND o.timestamp>=d.created_at
+                 )
+             ) AS hasDraft
       FROM (
         SELECT *, ROW_NUMBER() OVER (
           PARTITION BY conversation_id ORDER BY timestamp DESC, id DESC
@@ -1017,14 +1041,17 @@ export class CaseStore {
           AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
           AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
           AND chat_type IN ('private', 'group') AND chat_id!=''
-      ) WHERE position=1
-      ORDER BY at DESC, id
-    `).all(account.id, account.transport, account.selfId, account.selfId, protocol, protocol);
+      ) s WHERE s.position=1
+      ORDER BY s.timestamp DESC, s.id
+    `).all(
+      account.transport, account.selfId, account.selfId, protocol, protocol,
+      account.id, account.transport, account.selfId, account.selfId, protocol, protocol,
+    ).map((row) => ({ ...row, hasDraft: Boolean(row.hasDraft) }));
   }
 
-  chatDraft(account, conversationId, protocol) {
+  chatDraftDetail(account, conversationId, protocol) {
     return this.db.prepare(`
-      SELECT d.text FROM drafts d
+      SELECT d.id, d.case_id AS caseId, d.text, d.model, d.created_at AS createdAt FROM drafts d
       JOIN messages m ON m.id=d.trigger_message_id AND m.case_id=d.case_id
       JOIN synced_messages s ON s.source_id=m.source_id AND s.message_id=m.message_id
       WHERE d.status='draft' AND d.text!='' AND s.source_id=? AND s.conversation_id=?
@@ -1038,7 +1065,95 @@ export class CaseStore {
         )
       ORDER BY d.created_at DESC, d.id DESC LIMIT 1
     `).get(account.id, conversationId, account.transport, account.selfId, account.selfId,
-      protocol, protocol)?.text || "";
+      protocol, protocol) || null;
+  }
+
+  chatDraft(account, conversationId, protocol) {
+    return this.chatDraftDetail(account, conversationId, protocol)?.text || "";
+  }
+
+  discardChatDraft(caseId, draftId) {
+    this.db.prepare(`
+      UPDATE drafts SET status='discarded' WHERE id=? AND case_id=? AND status='draft'
+    `).run(Number(draftId), String(caseId || ""));
+  }
+
+  chatContacts(account, protocol, options = {}) {
+    const type = String(options.type || "").trim();
+    const query = String(options.query || "").trim().toLowerCase();
+    const limit = Math.min(Math.max(Number(options.limit) || 300, 1), 600);
+    const byKey = new Map();
+    const convRows = this.chatConversations(account, protocol);
+    const convByPeer = new Map();
+    for (const conv of convRows) {
+      convByPeer.set(String(conv.peer || "").toLowerCase(), conv);
+      const entityType = conv.type === "group" ? "group" : "user";
+      const key = `${entityType}:${String(conv.peer).toLowerCase()}`;
+      byKey.set(key, {
+        id: conv.peer,
+        name: conv.name || conv.sender || conv.peer,
+        type: entityType,
+        chatType: conv.type,
+        conversationId: conv.id,
+        origin: "messages",
+        lastSeen: conv.at || 0,
+        hasConversation: true,
+        searchNames: [conv.name, conv.sender, conv.peer].filter(Boolean),
+      });
+    }
+    if (account.transport === "pad") {
+      const dirRows = this.directory({ sourceId: account.id, limit: 600 });
+      for (const entry of dirRows) {
+        const entityType = entry.entity_type === "group" ? "group" : "user";
+        const key = `${entityType}:${String(entry.entity_id).toLowerCase()}`;
+        const existing = byKey.get(key);
+        const conv = convByPeer.get(String(entry.entity_id).toLowerCase());
+        byKey.set(key, {
+          id: entry.entity_id,
+          name: entry.display_name || existing?.name || entry.entity_id,
+          type: entityType,
+          chatType: entityType === "group" ? "group" : "private",
+          conversationId: conv?.id || `${entityType === "group" ? "group" : "private"}:${entry.entity_id}`,
+          origin: entry.origin || existing?.origin || "contacts",
+          lastSeen: Math.max(Number(entry.last_seen || 0), Number(existing?.lastSeen || 0)),
+          messageCount: Number(entry.message_count || 0),
+          hasConversation: Boolean(conv),
+          searchNames: [...new Set([
+            ...(entry.searchNames || []),
+            ...(existing?.searchNames || []),
+            entry.display_name,
+            entry.entity_id,
+          ].filter(Boolean))],
+        });
+      }
+    }
+    return [...byKey.values()]
+      .filter((item) => {
+        if (type && item.type !== type) return false;
+        if (!query) return true;
+        return item.id.toLowerCase().includes(query) ||
+          item.name.toLowerCase().includes(query) ||
+          item.searchNames.some((value) => String(value).toLowerCase().includes(query));
+      })
+      .sort((a, b) => {
+        if (a.hasConversation !== b.hasConversation) return a.hasConversation ? -1 : 1;
+        if (b.lastSeen !== a.lastSeen) return b.lastSeen - a.lastSeen;
+        return a.name.localeCompare(b.name, "zh-CN");
+      })
+      .slice(0, limit)
+      .map(({ searchNames, ...contact }) => contact);
+  }
+
+  chatTrialUsed(account) {
+    const key = `chat_trial_used:${JSON.stringify([account.transport, account.id, account.selfId || ""])}`;
+    return Math.max(0, Number(this.runtimeSetting(key, "0")) || 0);
+  }
+
+  incrementChatTrialUsed(account) {
+    const key = `chat_trial_used:${JSON.stringify([account.transport, account.id, account.selfId || ""])}`;
+    const next = this.chatTrialUsed(account) + 1;
+    this.setRuntimeSetting(key, String(next));
+    return next;
   }
 
   chatMessages(account, conversationId, protocol, before) {

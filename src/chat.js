@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { createProvider } from "./providers.js";
 
-const modes = ["codex", "openai-compatible", "antigravity", "webhook", "echo"];
+const ALL_MODES = ["codex", "antigravity", "openai-compatible", "webhook", "echo"];
+const PORTAL_MODES = ["antigravity", "openai-compatible"];
 
 export function chatError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
@@ -12,6 +14,22 @@ export function chatSettingKey(account, conversation = "") {
 
 export function messageConversation(message) {
   return message.conversationId || `${message.chatType || "private"}:${message.chatId}`;
+}
+
+export function maskSecret(secret) {
+  const value = String(secret || "").trim();
+  if (!value) return "";
+  if (value.length <= 8) return `${value.slice(0, 2)}••••`;
+  return `${value.slice(0, 4)}••••${value.slice(-4)}`;
+}
+
+function validHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 export function recordChatOutbound(store, target, text, delivery, origin, retention) {
@@ -37,12 +55,33 @@ export class ChatWorkspace {
     this.app = app;
   }
 
+  connectedFor(transport, sourceId) {
+    if (transport === "pad") {
+      const client = this.app.padClients?.find((item) => item.source.id === sourceId);
+      return Boolean(client?.status?.()?.connected);
+    }
+    if (transport === "telegram") {
+      const client = this.app.telegramClients?.find((item) => item.source.id === sourceId);
+      return Boolean(client?.status?.()?.connected);
+    }
+    return false;
+  }
+
+  portalBinding(account) {
+    return this.app.portalBindingForAccount?.(account) || null;
+  }
+
   accounts() {
     const { config } = this.app;
     return ["pad", "telegram"].flatMap((transport) =>
       config.channels.has(transport) ? config[transport].sources.map((source) => ({
-        id: source.id, transport, name: source.displayName, selfId: source.selfId || "",
+        id: source.id,
+        transport,
+        name: source.displayName,
+        selfId: source.selfId || "",
         enabled: source.enabled,
+        protocol: source.protocol || (transport === "pad" ? "gw" : ""),
+        connected: this.connectedFor(transport, source.id),
       })) : [],
     );
   }
@@ -55,10 +94,34 @@ export class ChatWorkspace {
     return JSON.parse(this.app.caseStore.runtimeSetting(chatSettingKey(account, conversation), "{}"));
   }
 
-  effective(account, conversation = "", overrides) {
+  trialStatus(account, binding = this.portalBinding(account)) {
+    const portal = this.app.config.portal || {};
+    const baseLimit = binding?.trialLimit != null
+      ? Math.max(0, Number(binding.trialLimit) || 0)
+      : Math.max(0, Number(portal.trialLimit ?? 50));
+    const extraQuota = Math.max(0, Number(binding?.extraQuota || 0));
+    const limit = baseLimit + extraQuota;
+    const used = this.app.caseStore.chatTrialUsed(account);
+    const remaining = Math.max(0, limit - used);
+    const model = portal.trialModel || this.app.config.assistant.agyModel || "基础模型";
+    return {
+      active: Boolean(binding),
+      used,
+      limit,
+      remaining,
+      exhausted: limit === 0 || used >= limit,
+      model,
+      rechargeUrl: binding?.rechargeUrl || portal.rechargeUrl || "",
+      rechargeHint: portal.rechargeHint || "免费试用额度已用尽，请配置自有 API Key 或联系充值扩容",
+    };
+  }
+
+  effective(account, conversation = "", overrides, binding = this.portalBinding(account)) {
     const { assistant, caseManagement } = this.app.config;
+    const defaultMode = binding ? "antigravity" : assistant.mode;
     const values = {
-      mode: assistant.mode, autoRun: caseManagement.autoRun !== false,
+      mode: defaultMode,
+      autoRun: caseManagement.autoRun !== false,
       autoSend: caseManagement.autoSend !== false,
       ...this.overrides(account),
       ...(conversation ? this.overrides(account, conversation) : {}),
@@ -71,42 +134,168 @@ export class ChatWorkspace {
     return account ? this.effective(account, messageConversation(message)) : {};
   }
 
+  sanitizeOverrides(raw = {}) {
+    const { llmApiKey, ...rest } = raw;
+    return {
+      ...rest,
+      ...(llmApiKey ? { llmApiKeyConfigured: true, llmApiKeyMask: maskSecret(llmApiKey) } : {}),
+    };
+  }
+
+  accountSummary(account, scopedAccount) {
+    const binding = scopedAccount || this.portalBinding(account);
+    const eff = this.effective(account, "", undefined, binding);
+    const aiState = !eff.autoRun ? "manual" : eff.autoSend ? "auto" : "draft";
+    return {
+      ...account,
+      aiState,
+      mode: eff.mode,
+      ...(scopedAccount ? { scoped: true, trial: this.trialStatus(account, scopedAccount) } : {}),
+    };
+  }
+
   async request(action, input, scopedAccount) {
     if (action === "accounts") {
-      return { accounts: scopedAccount ? [scopedAccount] : this.accounts() };
+      const list = scopedAccount ? [scopedAccount] : this.accounts();
+      return {
+        scoped: Boolean(scopedAccount),
+        accounts: list.map((item) => this.accountSummary(item, scopedAccount)),
+      };
     }
     const account = scopedAccount || this.account(input.transport, input.sourceId);
     if (!account) throw chatError(404, "聊天账号不存在");
     const conversation = typeof input.conversation === "string" ? input.conversation : "";
     const protocol = scopedAccount?.product === "wecom" ? "qw_pad" :
       scopedAccount?.product === "personal" ? "gw" : "";
+
     if (action === "conversations") {
-      return { conversations: this.app.caseStore.chatConversations(account, protocol) };
+      const conversations = this.app.caseStore.chatConversations(account, protocol).map((chat) => {
+        const eff = this.effective(account, chat.id, undefined, scopedAccount || this.portalBinding(account));
+        const convOverride = this.overrides(account, chat.id);
+        return {
+          ...chat,
+          aiState: !eff.autoRun ? "manual" : eff.autoSend ? "auto" : "draft",
+          hasOverride: Object.keys(convOverride).length > 0,
+        };
+      });
+      return { conversations };
     }
-    const rows = conversation ? this.app.caseStore.chatMessages(account, conversation, protocol, input.before) : [];
-    if (conversation && !rows.length && !input.before) throw chatError(404, "会话不存在");
+
+    if (action === "contacts") {
+      const contacts = this.app.caseStore.chatContacts(account, protocol, {
+        type: input.type,
+        query: input.query,
+        limit: input.limit,
+      });
+      return {
+        contacts,
+        canSync: account.transport === "pad" && Boolean(account.enabled),
+      };
+    }
+
+    if (action === "sync-contacts") {
+      if (account.transport !== "pad") throw chatError(400, "当前渠道暂不支持同步通讯录");
+      if (!account.enabled) throw chatError(409, "账号已停用，无法同步通讯录");
+      try {
+        const synced = await this.app.syncDirectory(account.id);
+        return { synced };
+      } catch (error) {
+        throw chatError(502, `通讯录同步失败：${error.message}`);
+      }
+    }
+
+    const rows = conversation
+      ? this.app.caseStore.chatMessages(account, conversation, protocol, input.before)
+      : [];
+
     if (action === "messages") {
       if (!conversation) throw chatError(400, "请选择会话");
-      return { messages: rows.slice(0, 50).reverse().map((row) => ({
-        id: row.id, text: row.text, at: row.timestamp, direction: row.direction,
-        sender: row.sender_name || row.sender_id,
-        origin: row.metadata.outboundOrigin || "",
-        attachments: row.attachments.map(({ kind, filename, name }) => ({ kind, name: filename || name })),
-      })), more: rows.length > 50,
-        ...(!input.before && { draft: this.app.caseStore.chatDraft(account, conversation, protocol) }),
+      const allowEmpty = input.allowEmpty === "1" || input.allowEmpty === true;
+      if (!rows.length && !input.before && !allowEmpty) throw chatError(404, "会话不存在");
+      const draftDetail = !input.before
+        ? this.app.caseStore.chatDraftDetail(account, conversation, protocol)
+        : null;
+      return {
+        messages: rows.slice(0, 50).reverse().map((row) => ({
+          id: row.id,
+          text: row.text,
+          at: row.timestamp,
+          direction: row.direction,
+          sender: row.sender_name || row.sender_id,
+          origin: row.metadata.outboundOrigin || "",
+          attachments: row.attachments.map(({ kind, filename, name, url }) => ({
+            kind,
+            name: filename || name || "",
+            ...(url ? { url } : {}),
+          })),
+        })),
+        more: rows.length > 50,
+        ...(!input.before && {
+          draft: draftDetail?.text || "",
+          draftDetail,
+        }),
       };
     }
+
+    if (action === "draft-action") {
+      if (!conversation) throw chatError(400, "请选择会话");
+      const draftDetail = this.app.caseStore.chatDraftDetail(account, conversation, protocol);
+      if (!draftDetail) throw chatError(404, "当前会话没有待处理的 AI 草稿");
+      if (input.action === "discard") {
+        this.app.caseStore.discardChatDraft(draftDetail.caseId, draftDetail.id);
+        return { discarded: true };
+      }
+      if (input.action === "send") {
+        if (!account.enabled) throw chatError(409, "聊天账号已停用，无法发送");
+        try {
+          const delivery = await this.app.caseManager.sendDraft(draftDetail.caseId, draftDetail.id);
+          return { sent: true, dryRun: Boolean(delivery?.dryRun) };
+        } catch (error) {
+          throw chatError(502, error.message || "草稿发送失败");
+        }
+      }
+      throw chatError(400, "未知草稿操作");
+    }
+
     if (action === "send") {
-      if (!rows.length || !account.enabled) throw chatError(409, "会话或聊天账号不可发送");
+      if (!account.enabled) throw chatError(409, "聊天账号已停用，无法发送");
       const value = typeof input.text === "string" ? input.text.trim() : "";
       if (!value || value.length > 10000) throw chatError(400, "请输入 1 至 10000 字的消息");
-      const row = rows[0];
-      const target = {
-        transport: account.transport, sourceId: account.id,
-        selfId: account.selfId || row.metadata.selfId,
-        chatId: row.chat_id, chatName: row.chat_name, chatType: row.chat_type,
-        conversationId: row.conversation_id, protocol: row.metadata.protocol, manual: true,
-      };
+      let target;
+      if (rows.length) {
+        const row = rows[0];
+        target = {
+          transport: account.transport,
+          sourceId: account.id,
+          selfId: account.selfId || row.metadata.selfId,
+          chatId: row.chat_id,
+          chatName: row.chat_name,
+          chatType: row.chat_type,
+          conversationId: row.conversation_id,
+          protocol: row.metadata.protocol || account.protocol || "gw",
+          manual: true,
+        };
+      } else {
+        const peer = typeof input.peer === "string" ? input.peer.trim() : "";
+        const chatType = input.chatType === "group" || peer.endsWith("@chatroom") ? "group" : "private";
+        if (!peer) throw chatError(409, "会话或聊天账号不可发送");
+        const known = this.app.caseStore.chatContacts(account, protocol, { query: peer, limit: 50 })
+          .find((item) => item.id.toLowerCase() === peer.toLowerCase());
+        const targetConversation = conversation || `${chatType}:${peer}`;
+        target = {
+          transport: account.transport,
+          sourceId: account.id,
+          selfId: account.selfId,
+          chatId: known?.id || peer,
+          chatName: typeof input.chatName === "string" && input.chatName.trim()
+            ? input.chatName.trim()
+            : known?.name || peer,
+          chatType: known?.chatType || chatType,
+          conversationId: targetConversation,
+          protocol: protocol || account.protocol || "gw",
+          manual: true,
+        };
+      }
       let delivery;
       try {
         delivery = await this.app.transports[account.transport].send(target, value);
@@ -119,51 +308,181 @@ export class ChatWorkspace {
       } catch (error) {
         this.app.logger.error("manual chat delivery could not be added to history", { error: error.message });
       }
-      return { dryRun: Boolean(delivery?.dryRun) };
+      return { dryRun: Boolean(delivery?.dryRun), conversationId: target.conversationId };
     }
+
+    if (action === "test-backend") {
+      const binding = scopedAccount || this.portalBinding(account);
+      const eff = this.effective(account, conversation, undefined, binding);
+      const started = Date.now();
+      if (eff.mode === "echo") {
+        return { mode: "echo", latencyMs: 0, summary: "Echo 回显模式就绪" };
+      }
+      if (eff.mode === "codex") {
+        const codex = this.app.status()?.codex || {};
+        if (!codex.configPresent && !codex.authPresent) {
+          throw chatError(409, "未检测到本机 Codex 配置或认证，请先运行 codex login");
+        }
+        return {
+          mode: "codex",
+          latencyMs: Date.now() - started,
+          model: eff.model || codex.effective?.model || "default",
+          summary: `本机 Codex 已就绪（${codex.authPresent ? "认证正常" : "待认证"}）`,
+        };
+      }
+      if (eff.mode === "antigravity") {
+        const trial = this.trialStatus(account, binding);
+        if (binding && trial.exhausted) {
+          throw chatError(409, trial.rechargeHint);
+        }
+        const assistant = this.app.config.assistant;
+        const provider = createProvider({
+          ...assistant,
+          mode: "antigravity",
+          agyModel: eff.model || (binding ? trial.model : assistant.agyModel),
+          timeoutMs: 30_000,
+        }, { requesterAccess: () => (binding ? "public" : "owner") });
+        try {
+          const result = await provider.reply({
+            message: { text: "请仅回复 OK" },
+            history: [],
+            conversationContext: [],
+          });
+          return {
+            mode: "antigravity",
+            latencyMs: Date.now() - started,
+            model: result?.model || eff.model || trial.model,
+            summary: `Antigravity CLI 连通正常（${Date.now() - started}ms）`,
+          };
+        } catch (error) {
+          throw chatError(502, error.message || "Antigravity CLI 测试失败");
+        }
+      }
+      if (eff.mode === "openai-compatible") {
+        const assistant = this.app.config.assistant;
+        const apiKey = eff.llmApiKey || assistant.llmApiKey;
+        const baseUrl = eff.llmBaseUrl || assistant.llmBaseUrl;
+        const model = eff.model || assistant.llmModel;
+        if (!apiKey || !model) {
+          throw chatError(409, "请先填写 API Key 和模型名称后再测试");
+        }
+        const provider = createProvider({
+          ...assistant,
+          mode: "openai-compatible",
+          llmBaseUrl: baseUrl,
+          llmApiKey: apiKey,
+          llmModel: model,
+          systemPrompt: "Reply with OK.",
+          timeoutMs: 20_000,
+        });
+        try {
+          await provider.reply({
+            message: { text: "ping" },
+            history: [],
+            conversationContext: [],
+          });
+          return {
+            mode: "openai-compatible",
+            latencyMs: Date.now() - started,
+            model,
+            summary: `API Key 连通正常 · ${model}（${Date.now() - started}ms）`,
+          };
+        } catch (error) {
+          throw chatError(502, `API 连接失败：${error.message}`);
+        }
+      }
+      if (eff.mode === "webhook") {
+        if (!this.app.config.assistant.webhookUrl) {
+          throw chatError(409, "尚未配置 Webhook URL");
+        }
+        return { mode: "webhook", latencyMs: 0, summary: "Webhook 地址已配置" };
+      }
+      throw chatError(400, "不支持的 AI 后端");
+    }
+
     if (action === "settings" && input.change !== undefined) {
       const change = input.change;
       if (!change || typeof change !== "object" || Array.isArray(change)) {
         throw chatError(400, "聊天设置无效");
       }
+      const existing = this.overrides(account, conversation);
       const settings = {};
       for (const [key, value] of Object.entries(change)) {
+        if (key === "clearLlmApiKey") continue;
         if (value === null || value === "") continue;
-        if (key === "mode" && modes.includes(value) ||
+        if (key === "mode" && ALL_MODES.includes(value) ||
           ["autoRun", "autoSend"].includes(key) && typeof value === "boolean" ||
           ["model", "systemPrompt"].includes(key) && typeof value === "string" && value.length <= 12000) {
           settings[key] = value;
+        } else if (!conversation && key === "llmBaseUrl" && typeof value === "string" && value.length <= 1000) {
+          const trimmed = value.trim();
+          if (!validHttpUrl(trimmed)) throw chatError(400, "API Base URL 必须为有效的 http(s) 地址");
+          settings.llmBaseUrl = trimmed;
+        } else if (!conversation && key === "llmApiKey" && typeof value === "string" && value.length <= 2000) {
+          settings.llmApiKey = value.trim();
         } else {
           throw chatError(400, "聊天设置无效");
         }
       }
+      // Preserve previously stored account-level API key unless explicitly cleared or replaced.
+      if (!conversation && !settings.llmApiKey && change.clearLlmApiKey !== true && existing.llmApiKey) {
+        settings.llmApiKey = existing.llmApiKey;
+      }
+      const binding = scopedAccount || this.portalBinding(account);
       const effective = {
-        ...(conversation ? this.effective(account) : {
-          mode: this.app.config.assistant.mode,
-        }),
+        ...(conversation
+          ? this.effective(account, "", undefined, binding)
+          : { mode: binding ? "antigravity" : this.app.config.assistant.mode }),
         ...settings,
       };
-      if (scopedAccount && effective.mode !== "openai-compatible") {
-        throw chatError(400, "Portal 客服请选择 API Key 后端");
+      if (scopedAccount && !PORTAL_MODES.includes(effective.mode)) {
+        throw chatError(400, "Portal 客服仅支持 Antigravity 基础模型试用或自带 API Key 后端");
       }
-      if (effective.mode === "openai-compatible" && (!this.app.config.assistant.llmApiKey ||
-        !(effective.model || this.app.config.assistant.llmModel))) {
-        throw chatError(409, "请在 Webot 聊天设置中配置 API Key 和模型");
+      if (effective.mode === "openai-compatible") {
+        const hasKey = Boolean(effective.llmApiKey || this.app.config.assistant.llmApiKey);
+        const hasModel = Boolean(effective.model || this.app.config.assistant.llmModel);
+        if (!hasKey || !hasModel) {
+          throw chatError(409, "请配置 API Key 和模型名称");
+        }
       }
       this.app.caseStore.setRuntimeSetting(chatSettingKey(account, conversation), JSON.stringify(settings));
     }
+
     if (action === "settings") {
-      const { mode, autoRun, autoSend, model = "" } = this.effective(account, conversation);
-      const overrides = this.overrides(account, conversation);
-      for (const key of Object.keys(overrides)) {
-        if (scopedAccount && key === "mode" && overrides[key] !== "openai-compatible") delete overrides[key];
+      const binding = scopedAccount || this.portalBinding(account);
+      const eff = this.effective(account, conversation, undefined, binding);
+      const rawOverrides = this.overrides(account, conversation);
+      const overrides = this.sanitizeOverrides(rawOverrides);
+      if (scopedAccount && overrides.mode && !PORTAL_MODES.includes(overrides.mode)) {
+        delete overrides.mode;
       }
+      const { assistant } = this.app.config;
+      const trial = this.trialStatus(account, binding);
       return {
+        scoped: Boolean(scopedAccount),
         overrides,
-        effective: { mode, autoRun, autoSend, model },
-        modes: scopedAccount ? ["openai-compatible"] : modes,
+        effective: {
+          mode: eff.mode,
+          autoRun: eff.autoRun,
+          autoSend: eff.autoSend,
+          model: eff.model || "",
+          llmBaseUrl: eff.llmBaseUrl || "",
+          llmApiKeyConfigured: Boolean(eff.llmApiKey || assistant.llmApiKey),
+          llmApiKeySource: eff.llmApiKey ? "account" : assistant.llmApiKey ? "global" : "none",
+          llmApiKeyMask: eff.llmApiKey ? maskSecret(eff.llmApiKey) : "",
+        },
+        globalDefaults: {
+          mode: binding ? "antigravity" : assistant.mode,
+          llmBaseUrl: assistant.llmBaseUrl,
+          llmModel: assistant.llmModel,
+          llmApiKeyConfigured: Boolean(assistant.llmApiKey),
+          agyModel: binding ? trial.model : assistant.agyModel,
+        },
+        trial,
+        modes: scopedAccount ? PORTAL_MODES : ALL_MODES,
       };
     }
+
     throw chatError(404, "聊天功能不存在");
   }
 }
