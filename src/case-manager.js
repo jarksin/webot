@@ -215,7 +215,7 @@ export class CaseManager {
   }
 
   sessionOutputText(caseId, text, name = this.outputSessionName(caseId)) {
-    return name ? `[${name}] ${text}` : text;
+    return name && name !== "main" ? `[${name}] ${text}` : text;
   }
 
   groupContextSettings() {
