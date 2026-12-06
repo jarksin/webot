@@ -192,7 +192,7 @@ export class ChatWorkspace {
     const limit = baseLimit + extraQuota;
     const used = this.app.caseStore.chatTrialUsed(account);
     const remaining = Math.max(0, limit - used);
-    const model = portal.trialModel || this.app.config.assistant.agyModel || "基础模型";
+    const model = portal.trialModel || this.app.config.assistant.agyModel || "";
     return {
       active: Boolean(binding),
       used,
