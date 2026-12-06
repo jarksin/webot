@@ -4,7 +4,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const DEFAULT_BROKER_URL = "http://127.0.0.1:19231";
 
 export function activationSuppressed(text) {
   return /(?:不要|不用|暂不|先不|别)(?:自动|受控)?重启|do not restart|no restart/i.test(
@@ -52,11 +51,8 @@ export function createSourceActivator({
   now = Date.now,
   readinessTimeoutMs = 300_000,
 } = {}) {
-  const brokerUrl = String(
-    env.WEBOT_ACTIVATION_BROKER_URL
-      || env.SEATALK_MONITOR_URL
-      || DEFAULT_BROKER_URL,
-  ).replace(/\/+$/, "");
+  const brokerUrl = String(env.WEBOT_ACTIVATION_BROKER_URL || "")
+    .trim().replace(/\/+$/, "");
   const pending = new Map();
   let manualRestart = false;
   async function submit(next, { caseId, sourceId, stopRunning = false }) {
@@ -164,7 +160,11 @@ export function createSourceActivator({
   }
 
   return {
+    configured: Boolean(brokerUrl),
     async restartFromConsole({ sourceId, stopRunning = false }) {
+      if (!brokerUrl) {
+        throw new Error("未配置 Webot 独立重载服务（WEBOT_ACTIVATION_BROKER_URL）。");
+      }
       if (!ready()) {
         throw new Error("配置尚未就绪，暂不能提交受控重载。");
       }
@@ -199,6 +199,7 @@ export function createSourceActivator({
       }
       const next = await candidate({ env });
       if (!next) return { requested: false, reason: "source-current" };
+      if (!brokerUrl) return { requested: false, reason: "broker-not-configured" };
       // afterOwnerRun still owns a worker slot; let it finish without closing
       // scheduling, then atomically reserve an empty queue before submission.
       const result = await submitWhenIdle(next, context);

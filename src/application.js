@@ -163,6 +163,9 @@ export class WebotApplication {
     if (this.env.WEBOT_RUNTIME_MODE !== "source") {
       throw new Error("当前运行模式不支持源码重载");
     }
+    if (!this.sourceActivator.configured) {
+      throw new Error("未配置 Webot 独立重载服务（WEBOT_ACTIVATION_BROKER_URL）。");
+    }
     const source = this.connectedRestartSource()
       || this.config.pad.sources.find((item) => item.enabled);
     if (!source) throw new Error("受控重载需要已配置的 Pad 账号");
@@ -1150,6 +1153,7 @@ export class WebotApplication {
         error: this.restartResult?.failed ? this.restartResult.message : "",
         stopRunning: this.restartResult?.stopRunning !== false,
         supported: this.env.WEBOT_RUNTIME_MODE === "source" &&
+          this.sourceActivator.configured &&
           this.config.pad.sources.some((source) => source.enabled),
       },
       uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1000),

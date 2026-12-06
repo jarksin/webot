@@ -90,7 +90,8 @@ test("quota SSH uses the model-probe host and sends only a read-only program on 
     "-T", "test-quota-host", "sudo", "-n", "node",
   ]);
   assert.equal(f.calls.length, 1);
-  assert.equal(cpaSshHost({ SEATALK_CPA_COMPANY_GATEWAY_SSH_HOST: "legacy-test" }), "legacy-test");
+  assert.equal(cpaSshHost({}), "a30");
+  assert.equal(cpaSshHost(env, { sshHost: "explicit-host" }), "explicit-host");
   await assert.rejects(queryCpaQuota({ WEBOT_CPA_SSH_HOST: "-oCommand" }), /配置无效/);
 });
 

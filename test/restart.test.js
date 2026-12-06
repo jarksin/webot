@@ -19,6 +19,7 @@ test("explicit console restart can resolve the current committed revision", asyn
 test("console restart submits only the pinned revision and source through the parent broker", async () => {
   let payload;
   const activation = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.invalid" },
     now: () => 123,
     candidate: async ({ includeCurrent }) => {
       assert.equal(includeCurrent, true);
@@ -41,6 +42,7 @@ test("console restart submits only the pinned revision and source through the pa
 test("confirmed manual restart submits immediately while workers are busy", async () => {
   let payload;
   const activation = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.invalid" },
     idle: () => false,
     reserveIdle: () => assert.fail("manual restart must not wait for idle"),
     candidate: async () => ({ revision: "a".repeat(40), version: "0.6.42" }),
@@ -61,6 +63,7 @@ test("manual restart cancels deferred automatic submissions", async () => {
   let submissions = 0;
   let idle = false;
   const activation = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.invalid" },
     idle: () => idle,
     candidate: async () => ({ revision: "a".repeat(40), version: "0.6.42" }),
     schedule(callback) { scheduled.push(callback); return {}; },
@@ -79,6 +82,7 @@ test("manual restart cancels deferred automatic submissions", async () => {
 test("both console restart modes reject configuration that is not ready", async () => {
   let requests = 0;
   const activation = createSourceActivator({
+    env: { WEBOT_ACTIVATION_BROKER_URL: "http://broker.invalid" },
     ready: () => false,
     candidate: async () => ({ revision: "a".repeat(40), version: "0.6.43" }),
     fetchImpl: async () => {
@@ -108,7 +112,7 @@ function restartApplication(restartFromConsole) {
     ok: true,
     padSources: [{ id: "fixture", enabled: true, websocket: { connected: true } }],
   });
-  app.sourceActivator = { restartFromConsole };
+  app.sourceActivator = { configured: true, restartFromConsole };
   return app;
 }
 
@@ -141,6 +145,14 @@ test("manual restart still rejects pending settings and missing accounts", async
   app.status = () => ({ ok: false, padSources: [] });
   app.config.pad.sources = [];
   await assert.rejects(app.requestRestart({ stopRunning: true }), /Pad/);
+});
+
+test("console restart rejects a missing independent broker before requesting activation", async () => {
+  const app = restartApplication(() => assert.fail("must not submit"));
+  app.sourceActivator.configured = false;
+  for (const stopRunning of [false, true]) {
+    await assert.rejects(app.requestRestart({ stopRunning }), /WEBOT_ACTIVATION_BROKER_URL/);
+  }
 });
 
 test("wholly offline ingress does not prevent an owner console restart", async () => {

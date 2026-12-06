@@ -364,10 +364,6 @@ test("builds new and resume commands with editable Codex settings", async () => 
       item.includes("do not invoke process controls or the activation broker")),
   );
   assert.ok(
-    fresh.every((item) =>
-      !/seatalk-wechatpad-opt|stable Pad Docker\/Redis/.test(item)),
-  );
-  assert.ok(
     fresh.some((item) =>
       item.includes("Never put a local file path")),
   );

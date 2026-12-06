@@ -932,6 +932,13 @@ export class CaseManager {
               session.run_count,
               `已提交 Webot v${activation.version} 受控激活请求`,
             );
+          } else if (activation?.reason === "broker-not-configured") {
+            this.caseStore.addProgress(
+              caseId,
+              session.run_count,
+              "Webot 代码尚未加载：未配置独立重载服务（WEBOT_ACTIVATION_BROKER_URL）",
+              "warn",
+            );
           } else if (activation?.reason === "waiting-for-idle" ||
                      activation?.reason === "waiting-for-settings") {
             this.caseStore.addProgress(
