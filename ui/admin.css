@@ -86,18 +86,15 @@ p { line-height: 1.5; }
 .brand span { display: block; margin-top: 1px; color: var(--muted-light); font-size: 10px; font-weight: 500; }
 
 .primary-nav {
-  min-width: 0;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 
 .header-account-switcher {
-  min-width: 0;
-  flex: 1 1 auto;
+  min-width: 80px;
+  flex: 1 1 0;
   display: flex;
   align-items: center;
   gap: 5px;

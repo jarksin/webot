@@ -1130,11 +1130,12 @@ function renderHeaderAccountSwitcher() {
     host.innerHTML = "";
     return;
   }
-  const activeKey = activeChatAccountKey ||
-    list.find((a) => a.enabled && a.connected)?.key ||
-    list.find((a) => a.enabled)?.key ||
-    list[0].key;
-  host.innerHTML = list.map((account) => {
+  const sorted = [...list].sort((a, b) => {
+    const score = (x) => (x.enabled && x.connected ? 0 : x.enabled ? 1 : 2);
+    return score(a) - score(b);
+  });
+  const activeKey = activeChatAccountKey || sorted[0].key;
+  host.innerHTML = sorted.map((account) => {
     const tag = account.transport === "telegram" ? "TG" : account.protocol === "qw_pad" || account.product === "wecom" ? "企" : "微";
     const dot = !account.enabled ? "is-disabled" : account.connected ? "is-online" : "is-idle";
     const active = account.key === activeKey;
