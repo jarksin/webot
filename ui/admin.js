@@ -100,6 +100,12 @@ let casePointerSelecting = false;
 let caseWorkspaceResizeObserver = null;
 let agentDocument = null;
 let agentDirty = false;
+let settingsScope = "account";
+let accountSettingsTab = "ingress";
+const accountAgentDocs = new Map();
+let accountAgentDirty = false;
+let accountBackendTesting = false;
+let accountBackendTestResult = null;
 const settingsFoldOpen = new Set(["assistant"]);
 let knowledgeDocuments = [];
 let selectedKnowledge = null;
@@ -690,75 +696,308 @@ function toggle(label, id, checked, detail) {
   return `<div class="toggle-row"><div class="toggle-copy"><strong>${label}</strong><span>${detail}</span></div><label class="switch"><input id="${id}" type="checkbox" ${checked ? "checked" : ""} data-dirty><span></span></label></div>`;
 }
 
-function accountsMarkup() {
-  const sources = settings.pad.sources || [];
-  const source = sources[selectedSource];
+function backendModeLabel(mode) {
+  return {
+    codex: "本机 Codex",
+    antigravity: "Antigravity CLI",
+    "openai-compatible": "API Key",
+    webhook: "Webhook",
+    echo: "Echo",
+  }[mode] || mode || "继承全局";
+}
+
+function accountReplyModeValue(assistant = {}) {
+  if (assistant.autoRun === false) return "manual";
+  if (assistant.autoRun === true && assistant.autoSend === false) return "draft";
+  if (assistant.autoRun === true && assistant.autoSend === true) return "auto";
+  return "";
+}
+
+function settingsRailMarkup(sources) {
+  const indexed = sources.map((item, index) => {
+    const st = sourceStatus(item);
+    const connected = Boolean(st?.websocket?.connected);
+    const score = item.enabled && connected ? 0 : item.enabled ? 1 : 2;
+    return { item, index, connected, score };
+  }).sort((a, b) => a.score - b.score || a.index - b.index);
+  const globalMode = backendModeLabel(settings.assistant?.mode);
   return `
-    <details class="settings-card settings-fold" data-settings-fold="accounts" ${settingsFoldOpen.has("accounts") ? "open" : ""}>
-      <summary><span><strong>账号列表</strong><small>${sources.length} 个接入账号</small></span></summary>
-      <div class="settings-card-body">
-        <div class="section-head"><div><h2>微信账号</h2><p>接入、监听与触发配置</p></div><button class="button secondary" data-action="add-source"><i data-lucide="plus"></i><span>添加账号</span></button></div>
-        <div class="split-layout">
-          <div class="account-list">
-            ${sources.map((item, index) => `<button class="account-item ${index === selectedSource ? "active" : ""}" data-source-index="${index}">
-              <span class="account-avatar"><i data-lucide="user-round"></i></span>
-              <span class="account-copy"><strong>${escapeHtml(item.displayName || item.id)} · ${item.enabled ? "已启用" : "已停用"}</strong><span>${escapeHtml(item.selfId || "未填写 wxid")}</span></span>
-            </button>`).join("")}
+    <aside class="settings-rail">
+      <div class="settings-rail-head">
+        <div>
+          <strong>客服账号</strong>
+          <small>${sources.length} 个接入实例</small>
+        </div>
+        <button class="button secondary compact-button" data-action="add-source"><i data-lucide="plus"></i><span>添加</span></button>
+      </div>
+      <div class="settings-rail-list">
+        ${indexed.map(({ item, index, connected }) => {
+          const active = settingsScope === "account" && index === selectedSource;
+          const dot = !item.enabled ? "is-disabled" : connected ? "is-online" : "is-idle";
+          const modeText = item.assistant?.mode ? backendModeLabel(item.assistant.mode) : `继承·${globalMode}`;
+          const hasCustomAgent = accountAgentDocs.get(item.id)?.custom === true;
+          const hasCustomKb = item.knowledgeBase && Object.keys(item.knowledgeBase).length > 0;
+          return `
+            <button type="button" class="rail-account-item ${active ? "active" : ""}" data-source-index="${index}">
+              <span class="rail-dot ${dot}"></span>
+              <span class="rail-account-body">
+                <span class="rail-account-top">
+                  <strong>${escapeHtml(item.displayName || item.id)}</strong>
+                  <em class="rail-mode-chip ${item.assistant?.mode ? "custom" : ""}">${escapeHtml(modeText)}</em>
+                </span>
+                <span class="rail-account-sub">${escapeHtml(item.selfId || "未填写 wxid")}</span>
+                ${(hasCustomAgent || hasCustomKb || !item.enabled) ? `<span class="rail-tags">
+                  ${!item.enabled ? `<span class="rail-mini-tag muted">已停用</span>` : ""}
+                  ${hasCustomAgent ? `<span class="rail-mini-tag">独立策略</span>` : ""}
+                  ${hasCustomKb ? `<span class="rail-mini-tag">独立 KB</span>` : ""}
+                </span>` : ""}
+              </span>
+            </button>`;
+        }).join("") || `<div class="empty compact"><div>暂无账号，点击右上角添加</div></div>`}
+      </div>
+      <div class="settings-rail-footer">
+        <button type="button" class="rail-global-item ${settingsScope === "global" ? "active" : ""}" data-settings-scope="global">
+          <span class="rail-global-icon"><i data-lucide="settings"></i></span>
+          <span class="rail-account-body">
+            <strong>全局默认与系统引擎</strong>
+            <span class="rail-account-sub">默认 AGENTS.md · 全局模型 · 全局 KB</span>
+          </span>
+        </button>
+      </div>
+    </aside>`;
+}
+
+function accountWorkspaceMarkup(source) {
+  const current = sourceStatus(source);
+  const connected = Boolean(current?.websocket?.connected);
+  const statusBadge = !source.enabled
+    ? badge("已停用")
+    : connected
+      ? badge("WS 已连接", "good")
+      : badge("WS 未连接", "warn");
+  const agentDoc = accountAgentDocs.get(source.id);
+  const agentCustomized = agentDoc?.custom === true;
+  const assistantCustomized = Boolean(source.assistant && Object.keys(source.assistant).length);
+  const kbCustomized = Boolean(source.knowledgeBase && Object.keys(source.knowledgeBase).length);
+  const tabs = [
+    { key: "ingress", label: "监听与接入", icon: "activity", dot: false },
+    { key: "agent", label: "AGENTS.md", icon: "file-text", dot: agentCustomized },
+    { key: "assistant", label: "助手后端", icon: "sparkles", dot: assistantCustomized },
+    { key: "knowledge", label: "知识库", icon: "book-open", dot: kbCustomized },
+  ];
+  let tabContent = "";
+  if (accountSettingsTab === "agent") tabContent = accountAgentTabMarkup(source);
+  else if (accountSettingsTab === "assistant") tabContent = accountAssistantTabMarkup(source);
+  else if (accountSettingsTab === "knowledge") tabContent = accountKnowledgeTabMarkup(source);
+  else tabContent = accountEditor(source);
+  return `
+    <div class="account-hero">
+      <div class="account-hero-main">
+        <span class="account-hero-avatar"><i data-lucide="user-round"></i></span>
+        <div class="account-hero-copy">
+          <div class="account-hero-title">
+            <h2>${escapeHtml(source.displayName || source.id)}</h2>
+            ${statusBadge}
           </div>
-          <div class="editor">${source ? accountEditor(source) : `<div class="empty"><div><i data-lucide="users"></i><div>添加一个微信账号</div></div></div>`}</div>
+          <p class="mono">${escapeHtml(source.id)} · ${escapeHtml(source.selfId || "未填写 wxid")}</p>
         </div>
       </div>
-    </details>`;
+      <div class="inline-actions source-actions">
+        <button class="button secondary" data-action="toggle-source" title="${source.enabled ? "停用通道" : "启用通道"}"><i data-lucide="power"></i><span>${source.enabled ? "停用通道" : "启用通道"}</span></button>
+        <button class="button secondary" data-action="test-source" title="检测连接"><i data-lucide="activity"></i><span>检测连接</span></button>
+        <button class="button danger icon-only" data-action="delete-source" title="删除账号"><i data-lucide="trash-2"></i></button>
+      </div>
+    </div>
+    <nav class="account-subtabs" aria-label="账号配置分组">
+      ${tabs.map((tab) => `
+        <button type="button" class="account-subtab ${accountSettingsTab === tab.key ? "active" : ""}" data-account-tab="${tab.key}">
+          <i data-lucide="${tab.icon}"></i>
+          <span>${tab.label}</span>
+          ${tab.dot ? `<span class="subtab-dot" title="已为该账号独立配置"></span>` : ""}
+        </button>
+      `).join("")}
+    </nav>
+    <div class="account-tab-pane">${tabContent}</div>`;
 }
 
 function accountEditor(source) {
-  const current = sourceStatus(source);
   const wsPort = (() => {
     try { return new URL(source.wsUrl).port; } catch { return ""; }
   })();
   return `
-    <div class="form-section">
-      <div class="section-head"><div><h2>账号信息</h2><p>${current?.websocket?.connected ? "WS 连接正常" : "WS 未连接"}</p></div>
-        <div class="inline-actions source-actions"><button class="button secondary" data-action="toggle-source" title="${source.enabled ? "停用通道" : "启用通道"}"><i data-lucide="power"></i><span>${source.enabled ? "停用通道" : "启用通道"}</span></button><button class="button secondary" data-action="test-source" title="检测连接"><i data-lucide="activity"></i><span>检测连接</span></button><button class="button danger icon-only" data-action="delete-source" title="删除账号"><i data-lucide="trash-2"></i></button></div>
-      </div>
-      <div class="form-grid">
+    <div class="settings-card">
+      <div class="section-head"><div><h2>基础身份与网关</h2><p>每个账号使用独立凭据、监听状态与 WebSocket 连接</p></div></div>
+      <div class="form-grid three">
         ${field("显示名称", "source-name", source.displayName)}
         ${field("配置 ID", "source-id", source.id)}
-        ${field("微信 wxid", "source-wxid", source.selfId, { full: true })}
-      </div>
-    </div>
-    <div class="form-section">
-      <div class="section-head"><div><h2>WeChatPad 网关</h2><p>每个账号使用独立凭据和 WebSocket</p></div></div>
-      <div class="form-grid three">
+        ${field("微信 wxid", "source-wxid", source.selfId)}
         ${field("网关 API", "source-api", source.apiUrl, { full: true, placeholder: "http://127.0.0.1:18102/api" })}
         ${field("网关 WS 端口", "source-ws-port", wsPort, { type: "number", placeholder: "18102" })}
         ${field("WebSocket 地址", "source-ws", source.wsUrl, { full: true, placeholder: "ws://127.0.0.1:18102/ws/wxid" })}
         ${field("Access Code", "source-token", "", { type: "password", note: source.accessTokenConfigured ? "已配置" : "" })}
         ${field("Access Code 文件", "source-token-file", source.accessTokenFile, { full: true })}
       </div>
-      ${toggle("启用账号", "source-enabled", source.enabled, "参与消息监听与回复")}
-    </div>
-    <div class="form-section">
-      <h2>监听与触发规则</h2>
-      ${toggle("自动通过好友申请", "source-auto-accept-friends", source.autoAcceptFriends === true, "处理新好友申请，成功后自然自我介绍；屏蔽用户除外")}
-      ${toggle("自动领取红包", "source-auto-receive-red-packets", source.autoReceiveRedPackets === true, "领取私聊与群聊红包，成功后自然致谢；屏蔽用户和群聊除外")}
-      ${toggle("忽略白名单", "source-ignore-allowlist", source.ignoreAllowlist === true, "允许所有个人私聊；所有群聊均可通过 @ 或触发词触发，系统账号、公众号和黑名单仍过滤")}
-      ${toggle("任意群 @ 触发", "source-group-mention-anywhere", source.groupMentionAnywhere === true, "在任意未屏蔽群里 @ 此账号即可触发，无需加入群白名单")}
-      ${toggle("仅召唤词触发", "source-keyword-only", source.keywordOnly === true, "私聊与群聊均需召唤词，不以 @ 或机器人名称绕过白名单")}
-      ${toggle("严格私聊白名单", "source-allowlist-only", source.allowlistOnly === true, "非白名单私聊不通过召唤词触发")}
-      <div class="form-grid">
-        ${field("允许私聊 wxid", "source-senders", listText(source.allowedSenderIds), { textarea: true })}
-        ${field("允许私聊昵称", "source-nicknames", listText(source.privateNicknameAllowlist), { textarea: true })}
-        ${field("监听群聊 ID", "source-groups", listText(source.allowedChatIds), { textarea: true })}
-        ${field("屏蔽用户 wxid", "source-blocked-senders", listText(source.blockedSenderIds), { textarea: true })}
-        ${field("屏蔽群聊 ID", "source-blocked-groups", listText(source.blockedChatIds), { textarea: true })}
-        ${field("群触发词", "source-triggers", listText(source.triggerKeywords), { textarea: true })}
-        ${field("机器人名称", "source-bot-names", listText(source.botNames), { textarea: true })}
-        ${field("关联自有账号", "source-peers", listText(source.selfChatPeers), { textarea: true })}
+      <div class="toggle-grid">
+        ${toggle("启用账号", "source-enabled", source.enabled, "参与消息监听与回复")}
+        ${toggle("自动通过好友申请", "source-auto-accept-friends", source.autoAcceptFriends === true, "新好友申请通过后自然自我介绍；屏蔽用户除外")}
+        ${toggle("自动领取红包", "source-auto-receive-red-packets", source.autoReceiveRedPackets === true, "领取私聊与群聊红包并自然致谢；屏蔽用户除外")}
+        ${toggle("忽略白名单", "source-ignore-allowlist", source.ignoreAllowlist === true, "允许所有个人私聊；所有群聊均可通过 @ 或触发词触发，系统账号、公众号和黑名单仍过滤")}
+        ${toggle("任意群 @ 触发", "source-group-mention-anywhere", source.groupMentionAnywhere === true, "在任意未屏蔽群里 @ 此账号即可触发，无需加入群白名单")}
+        ${toggle("仅召唤词触发", "source-keyword-only", source.keywordOnly === true, "私聊与群聊均需召唤词，不以 @ 或机器人名称绕过白名单")}
+        ${toggle("严格私聊白名单", "source-allowlist-only", source.allowlistOnly === true, "非白名单私聊不通过召唤词触发")}
+        ${toggle("允许账号自聊", "source-allow-self", source.allowSelf, "处理同账号人工消息；机器人回复使用 [AI] 标记防止回声")}
+        ${toggle("自聊免前缀", "source-self-without-prefix", source.selfChatWithoutPrefix === true, "仅在允许账号自聊时生效，不改变其他私聊与群聊的召唤词规则")}
+        ${toggle("接收关联账号入站", "source-accept-peers", source.acceptSelfChatPeerMessages, "仅处理关联账号发来的入站副本")}
       </div>
-      ${toggle("允许账号自聊", "source-allow-self", source.allowSelf, "处理同账号人工消息；机器人回复使用 [AI] 标记防止回声")}
-      ${toggle("自聊免前缀", "source-self-without-prefix", source.selfChatWithoutPrefix === true, "仅在允许账号自聊时生效，不改变其他私聊与群聊的召唤词规则")}
-      ${toggle("接收关联账号入站", "source-accept-peers", source.acceptSelfChatPeerMessages, "仅处理关联账号发来的入站副本")}
+    </div>
+    <details class="settings-card settings-fold" data-settings-fold="accounts" ${settingsFoldOpen.has("accounts") ? "open" : ""}>
+      <summary><span><strong>白名单、黑名单与触发词明细</strong><small>私聊/群聊白名单、屏蔽列表、召唤词与关联自有账号</small></span></summary>
+      <div class="settings-card-body">
+        <div class="form-grid">
+          ${field("允许私聊 wxid", "source-senders", listText(source.allowedSenderIds), { textarea: true })}
+          ${field("允许私聊昵称", "source-nicknames", listText(source.privateNicknameAllowlist), { textarea: true })}
+          ${field("监听群聊 ID", "source-groups", listText(source.allowedChatIds), { textarea: true })}
+          ${field("屏蔽用户 wxid", "source-blocked-senders", listText(source.blockedSenderIds), { textarea: true })}
+          ${field("屏蔽群聊 ID", "source-blocked-groups", listText(source.blockedChatIds), { textarea: true })}
+          ${field("群触发词", "source-triggers", listText(source.triggerKeywords), { textarea: true })}
+          ${field("机器人名称", "source-bot-names", listText(source.botNames), { textarea: true })}
+          ${field("关联自有账号", "source-peers", listText(source.selfChatPeers), { textarea: true })}
+        </div>
+      </div>
+    </details>`;
+}
+
+function accountAgentTabMarkup(source) {
+  const doc = accountAgentDocs.get(source.id);
+  const loading = !doc;
+  const isCustom = doc?.custom === true;
+  const contentValue = doc?.content || "";
+  return `
+    <div class="settings-card">
+      <div class="section-head">
+        <div>
+          <h2>账号专属 AGENTS.md ${isCustom ? badge("独立策略", "good") : badge("继承全局")}</h2>
+          <p>${isCustom
+            ? `已启用独立策略文件：${escapeHtml(doc.path || "")}（优先生效，覆盖全局 AGENTS.md）`
+            : "当前未设置独立策略，默认继承「全局默认与系统引擎」中的 AGENTS.md。可直接填写保存，打造销售、研发、客服等独立角色。"}</p>
+        </div>
+        <div class="inline-actions">
+          ${!isCustom && !contentValue ? `<button class="button secondary" data-action="copy-global-agent"><i data-lucide="copy"></i><span>复制全局策略作为起点</span></button>` : ""}
+          ${isCustom ? `<button class="button secondary" data-action="reset-account-agent"><i data-lucide="rotate-ccw"></i><span>恢复继承全局</span></button>` : ""}
+          <button class="button primary" data-action="save-account-agent" ${accountAgentDirty ? "" : "disabled"}><i data-lucide="save"></i><span>保存账号策略</span></button>
+        </div>
+      </div>
+      ${loading
+        ? `<div class="empty compact"><div>正在读取账号策略…</div></div>`
+        : `<textarea id="account-agent-editor" class="document-editor" spellcheck="false" placeholder="留空表示继承全局 AGENTS.md；输入该账号专属的身份、语气、职责与披露边界…">${escapeHtml(contentValue)}</textarea>
+           <p class="editor-note">清空并保存，或点击「恢复继承全局」，即可回到全局 AGENTS.md。</p>`}
+    </div>`;
+}
+
+function accountAssistantTabMarkup(source) {
+  const sa = source.assistant || {};
+  const globalAssistant = settings.assistant || {};
+  const globalCase = settings.caseManagement || {};
+  const effectiveMode = sa.mode || globalAssistant.mode || "codex";
+  const replyMode = accountReplyModeValue(sa);
+  const globalReplyLabel = globalCase.autoRun === false
+    ? "仅人工"
+    : globalCase.autoSend === false ? "草稿审核" : "AI 自动回复";
+  const modeHint = `继承全局（当前：${backendModeLabel(globalAssistant.mode)}）`;
+  const testResultHtml = accountBackendTestResult && accountBackendTestResult.sourceId === source.id
+    ? `<div class="inline-test-result ${accountBackendTestResult.ok ? "ok" : "err"}">${escapeHtml(accountBackendTestResult.text)}</div>`
+    : "";
+  return `
+    <div class="settings-card">
+      <div class="section-head">
+        <div>
+          <h2>账号助手后端</h2>
+          <p>为当前账号指定独立回复策略、AI 引擎、工作目录与角色提示词（留空则继承全局默认）</p>
+        </div>
+        <button class="button secondary" data-action="test-account-backend" ${accountBackendTesting ? "disabled" : ""}>
+          <i data-lucide="activity"></i><span>${accountBackendTesting ? "测试中…" : "测试账号 AI 后端"}</span>
+        </button>
+      </div>
+      ${testResultHtml}
+      <div class="form-grid">
+        <div class="field">
+          <label for="source-assistant-reply"><span>自动回复策略</span><small>控制入站消息是否自动触发 AI</small></label>
+          <select id="source-assistant-reply" data-dirty>
+            <option value="" ${replyMode === "" ? "selected" : ""}>继承全局（当前：${escapeHtml(globalReplyLabel)}）</option>
+            <option value="auto" ${replyMode === "auto" ? "selected" : ""}>AI 自动回复（生成后直接发送）</option>
+            <option value="draft" ${replyMode === "draft" ? "selected" : ""}>AI 生成草稿（人工确认后发送）</option>
+            <option value="manual" ${replyMode === "manual" ? "selected" : ""}>仅人工回复（不自动运行 AI）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="source-assistant-mode"><span>AI 引擎</span><small>生效引擎：${escapeHtml(backendModeLabel(effectiveMode))}</small></label>
+          <select id="source-assistant-mode" data-dirty>
+            <option value="" ${!sa.mode ? "selected" : ""}>${escapeHtml(modeHint)}</option>
+            <option value="codex" ${sa.mode === "codex" ? "selected" : ""}>本机 Codex</option>
+            <option value="antigravity" ${sa.mode === "antigravity" ? "selected" : ""}>Antigravity CLI</option>
+            <option value="openai-compatible" ${sa.mode === "openai-compatible" ? "selected" : ""}>API Key（OpenAI 兼容）</option>
+            <option value="webhook" ${sa.mode === "webhook" ? "selected" : ""}>Webhook</option>
+            <option value="echo" ${sa.mode === "echo" ? "selected" : ""}>Echo（测试回显）</option>
+          </select>
+        </div>
+      </div>
+      <div class="subcard-divider"></div>
+      <div class="form-grid">
+        ${effectiveMode === "codex" ? `
+          ${field("账号专属模型", "source-assistant-model", sa.model || "", { placeholder: "留空继承全局 Codex 模型" })}
+          ${field("专属工作目录", "source-assistant-workdir", sa.workingDirectory || "", { placeholder: globalAssistant.workingDirectory || "留空继承全局工作目录" })}
+        ` : ""}
+        ${effectiveMode === "antigravity" ? `
+          ${field("Antigravity 模型", "source-assistant-agy-model", sa.agyModel || sa.model || "", { placeholder: globalAssistant.agyModel || "留空使用默认模型" })}
+          ${field("专属工作目录", "source-assistant-workdir", sa.workingDirectory || "", { placeholder: globalAssistant.workingDirectory || "留空继承全局工作目录" })}
+        ` : ""}
+        ${effectiveMode === "openai-compatible" ? `
+          ${field("API Base URL", "source-assistant-base-url", sa.llmBaseUrl || "", { full: true, placeholder: globalAssistant.llmBaseUrl || "https://api.openai.com/v1" })}
+          ${field("模型名称", "source-assistant-model", sa.model || "", { placeholder: globalAssistant.llmModel || "gpt-4.1-mini / deepseek-chat" })}
+          ${field("账号专属 API Key", "source-assistant-api-key", "", { type: "password", note: sa.llmApiKeyConfigured ? "已配置专属 Key（留空保持不变）" : "留空继承全局 API Key", placeholder: sa.llmApiKeyConfigured ? "••••••••" : "sk-..." })}
+        ` : ""}
+        ${field("账号专属 System Prompt", "source-assistant-prompt", sa.systemPrompt || "", { textarea: true, full: true, note: "可选：补充该账号的角色人设与回复风格（如销售顾问 / 研发支持）" })}
+      </div>
+      <p class="editor-note">提示：修改后请点击右上角「保存配置」生效；切换 AI 引擎不会断开微信 WebSocket 连接。</p>
+    </div>`;
+}
+
+function accountKnowledgeTabMarkup(source) {
+  const skb = source.knowledgeBase || {};
+  const globalKb = settings.knowledgeBase || {};
+  const enabledVal = skb.enabled === true ? "true" : skb.enabled === false ? "false" : "";
+  const approvedVal = skb.requireApproved === true ? "true" : skb.requireApproved === false ? "false" : "";
+  return `
+    <div class="settings-card">
+      <div class="section-head">
+        <div>
+          <h2>账号专属知识库</h2>
+          <p>不同客服账号可挂载各自的 Markdown 资料目录（如产品报价、研发手册），互不串库</p>
+        </div>
+        <button class="button secondary" data-view="knowledge"><i data-lucide="book-open"></i><span>管理全局文档</span></button>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="source-kb-enabled"><span>知识库状态</span><small>全局当前：${globalKb.enabled ? "已开启" : "未开启"}</small></label>
+          <select id="source-kb-enabled" data-dirty>
+            <option value="" ${enabledVal === "" ? "selected" : ""}>继承全局（${globalKb.enabled ? "已开启" : "未开启"}）</option>
+            <option value="true" ${enabledVal === "true" ? "selected" : ""}>为该账号启用</option>
+            <option value="false" ${enabledVal === "false" ? "selected" : ""}>为该账号关闭</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="source-kb-approved"><span>文档审核过滤</span><small>全局当前：${globalKb.requireApproved ? "仅 approved" : "全部文档"}</small></label>
+          <select id="source-kb-approved" data-dirty>
+            <option value="" ${approvedVal === "" ? "selected" : ""}>继承全局</option>
+            <option value="true" ${approvedVal === "true" ? "selected" : ""}>仅使用 approved: true 文档</option>
+            <option value="false" ${approvedVal === "false" ? "selected" : ""}>使用目录内全部 Markdown</option>
+          </select>
+        </div>
+        ${field("账号专属知识库目录", "source-kb-local-dir", skb.localDir || "", { full: true, placeholder: globalKb.localDir || "留空则使用全局知识库目录", note: "填绝对路径可为该账号挂载独立 Markdown 文件夹" })}
+        ${field("最多命中文档数", "source-kb-max-notes", skb.maxNotes ?? "", { type: "number", placeholder: `继承全局（${globalKb.maxNotes ?? 3}）` })}
+        ${field("单篇字符上限", "source-kb-max-chars", skb.maxCharsPerNote ?? "", { type: "number", placeholder: `继承全局（${globalKb.maxCharsPerNote ?? 2400}）` })}
+      </div>
+      <p class="editor-note">检索按消息所属账号实时路由，保存后无需重连通道即可生效。</p>
     </div>`;
 }
 
@@ -1096,11 +1335,26 @@ function renderKnowledge() {
 }
 
 function renderSettings() {
+  const sources = settings.pad.sources || [];
+  if (!sources.length && settingsScope === "account") settingsScope = "global";
+  if (selectedSource >= sources.length) selectedSource = Math.max(0, sources.length - 1);
+  const source = sources[selectedSource];
+  const mainBody = settingsScope === "global" || !source
+    ? `<div class="settings-global-stage">
+        <div class="settings-stage-hero">
+          <div>
+            <h2>全局默认与系统引擎</h2>
+            <p>所有未单独覆盖的账号默认继承这里的 AGENTS.md、助手后端、知识库与 Case 调度策略。</p>
+          </div>
+        </div>
+        ${assistantMarkup()}
+        ${knowledgeSettingsMarkup()}
+      </div>`
+    : accountWorkspaceMarkup(source);
   content.innerHTML = `
-    <div class="settings-panel">
-      ${accountsMarkup()}
-      ${assistantMarkup()}
-      ${knowledgeSettingsMarkup()}
+    <div class="settings-workspace">
+      ${settingsRailMarkup(sources)}
+      <div class="settings-stage">${mainBody}</div>
     </div>`;
 }
 
@@ -1224,37 +1478,75 @@ function render() {
 
 function readAccountForm() {
   const source = settings.pad.sources[selectedSource];
-  if (!source || !document.querySelector("#source-id")) return;
-  const accessToken = document.querySelector("#source-token").value;
-  Object.assign(source, {
-    displayName: document.querySelector("#source-name").value.trim(),
-    id: document.querySelector("#source-id").value.trim(),
-    selfId: document.querySelector("#source-wxid").value.trim(),
-    apiUrl: document.querySelector("#source-api").value.trim(),
-    wsUrl: document.querySelector("#source-ws")?.value.trim() ?? source.wsUrl,
-    accessToken,
-    accessTokenFile: accessToken
-      ? ""
-      : document.querySelector("#source-token-file").value.trim(),
-    enabled: document.querySelector("#source-enabled").checked,
-    autoAcceptFriends: document.querySelector("#source-auto-accept-friends").checked,
-    autoReceiveRedPackets: document.querySelector("#source-auto-receive-red-packets").checked,
-    ignoreAllowlist: document.querySelector("#source-ignore-allowlist").checked,
-    groupMentionAnywhere: document.querySelector("#source-group-mention-anywhere").checked,
-    keywordOnly: document.querySelector("#source-keyword-only").checked,
-    allowlistOnly: document.querySelector("#source-allowlist-only").checked,
-    allowedSenderIds: parseList(document.querySelector("#source-senders").value),
-    blockedSenderIds: parseList(document.querySelector("#source-blocked-senders").value),
-    privateNicknameAllowlist: parseList(document.querySelector("#source-nicknames").value),
-    allowedChatIds: parseList(document.querySelector("#source-groups").value),
-    blockedChatIds: parseList(document.querySelector("#source-blocked-groups").value),
-    triggerKeywords: parseList(document.querySelector("#source-triggers").value),
-    botNames: parseList(document.querySelector("#source-bot-names").value),
-    selfChatPeers: parseList(document.querySelector("#source-peers").value),
-    allowSelf: document.querySelector("#source-allow-self").checked,
-    selfChatWithoutPrefix: document.querySelector("#source-self-without-prefix").checked,
-    acceptSelfChatPeerMessages: document.querySelector("#source-accept-peers").checked,
-  });
+  if (!source) return;
+  if (document.querySelector("#source-id")) {
+    const accessToken = document.querySelector("#source-token").value;
+    Object.assign(source, {
+      displayName: document.querySelector("#source-name").value.trim(),
+      id: document.querySelector("#source-id").value.trim(),
+      selfId: document.querySelector("#source-wxid").value.trim(),
+      apiUrl: document.querySelector("#source-api").value.trim(),
+      wsUrl: document.querySelector("#source-ws")?.value.trim() ?? source.wsUrl,
+      accessToken,
+      accessTokenFile: accessToken
+        ? ""
+        : document.querySelector("#source-token-file").value.trim(),
+      enabled: document.querySelector("#source-enabled").checked,
+      autoAcceptFriends: document.querySelector("#source-auto-accept-friends").checked,
+      autoReceiveRedPackets: document.querySelector("#source-auto-receive-red-packets").checked,
+      ignoreAllowlist: document.querySelector("#source-ignore-allowlist").checked,
+      groupMentionAnywhere: document.querySelector("#source-group-mention-anywhere").checked,
+      keywordOnly: document.querySelector("#source-keyword-only").checked,
+      allowlistOnly: document.querySelector("#source-allowlist-only").checked,
+      allowedSenderIds: parseList(document.querySelector("#source-senders").value),
+      blockedSenderIds: parseList(document.querySelector("#source-blocked-senders").value),
+      privateNicknameAllowlist: parseList(document.querySelector("#source-nicknames").value),
+      allowedChatIds: parseList(document.querySelector("#source-groups").value),
+      blockedChatIds: parseList(document.querySelector("#source-blocked-groups").value),
+      triggerKeywords: parseList(document.querySelector("#source-triggers").value),
+      botNames: parseList(document.querySelector("#source-bot-names").value),
+      selfChatPeers: parseList(document.querySelector("#source-peers").value),
+      allowSelf: document.querySelector("#source-allow-self").checked,
+      selfChatWithoutPrefix: document.querySelector("#source-self-without-prefix").checked,
+      acceptSelfChatPeerMessages: document.querySelector("#source-accept-peers").checked,
+    });
+  }
+  if (document.querySelector("#source-assistant-mode")) {
+    const prev = source.assistant || {};
+    const replyVal = document.querySelector("#source-assistant-reply").value;
+    const mode = document.querySelector("#source-assistant-mode").value;
+    const modelInput = document.querySelector("#source-assistant-model");
+    const workdirInput = document.querySelector("#source-assistant-workdir");
+    const baseUrlInput = document.querySelector("#source-assistant-base-url");
+    const apiKeyInput = document.querySelector("#source-assistant-api-key");
+    const agyModelInput = document.querySelector("#source-assistant-agy-model");
+    const promptInput = document.querySelector("#source-assistant-prompt");
+    source.assistant = {
+      ...prev,
+      mode,
+      autoRun: replyVal === "manual" ? false : replyVal ? true : null,
+      autoSend: replyVal === "auto" ? true : replyVal === "draft" ? false : null,
+      ...(modelInput ? { model: modelInput.value.trim() } : {}),
+      ...(workdirInput ? { workingDirectory: workdirInput.value.trim() } : {}),
+      ...(baseUrlInput ? { llmBaseUrl: baseUrlInput.value.trim() } : {}),
+      ...(apiKeyInput ? { llmApiKey: apiKeyInput.value } : {}),
+      ...(agyModelInput ? { agyModel: agyModelInput.value.trim() } : {}),
+      ...(promptInput ? { systemPrompt: promptInput.value.trim() } : {}),
+    };
+  }
+  if (document.querySelector("#source-kb-enabled")) {
+    const enabledVal = document.querySelector("#source-kb-enabled").value;
+    const approvedVal = document.querySelector("#source-kb-approved").value;
+    const maxNotesVal = document.querySelector("#source-kb-max-notes").value.trim();
+    const maxCharsVal = document.querySelector("#source-kb-max-chars").value.trim();
+    source.knowledgeBase = {
+      enabled: enabledVal === "true" ? true : enabledVal === "false" ? false : null,
+      requireApproved: approvedVal === "true" ? true : approvedVal === "false" ? false : null,
+      localDir: document.querySelector("#source-kb-local-dir").value.trim(),
+      maxNotes: maxNotesVal ? Number(maxNotesVal) : null,
+      maxCharsPerNote: maxCharsVal ? Number(maxCharsVal) : null,
+    };
+  }
 }
 
 function codexConfigFile(home) {
@@ -1341,6 +1633,18 @@ function readCurrentForm() {
   if (activeView === "chat-settings") readAssistantForm();
 }
 
+async function loadAccountAgentDoc(sourceId, force = false) {
+  if (!sourceId) return null;
+  if (!force && accountAgentDocs.has(sourceId)) return accountAgentDocs.get(sourceId);
+  try {
+    const body = await api(`/api/admin/agent?sourceId=${encodeURIComponent(sourceId)}`);
+    accountAgentDocs.set(sourceId, body.document);
+    return body.document;
+  } catch {
+    return null;
+  }
+}
+
 async function load() {
   const [settingsBody, statusBody, casesBody, agentBody, knowledgeBody, directoryBody] = await Promise.all([
     api("/api/admin/settings"),
@@ -1358,6 +1662,11 @@ async function load() {
   workers = casesBody.workers || {};
   agentDocument = agentBody.document;
   agentDirty = false;
+  accountAgentDocs.clear();
+  accountAgentDirty = false;
+  settings.pad ||= { sources: [] };
+  settings.pad.sources ||= [];
+  await Promise.all(settings.pad.sources.map((src) => loadAccountAgentDoc(src.id, true)));
   knowledgeDocuments = knowledgeBody.documents || [];
   directoryEntries = directoryBody.entries || [];
   if (selectedKnowledge?.file) {
@@ -1408,6 +1717,15 @@ document.addEventListener("input", (event) => {
     document.querySelector('[data-action="save-agent"]')?.removeAttribute("disabled");
     return;
   }
+  if (event.target.id === "account-agent-editor") {
+    accountAgentDirty = true;
+    const source = settings?.pad?.sources?.[selectedSource];
+    if (source && accountAgentDocs.has(source.id)) {
+      accountAgentDocs.set(source.id, { ...accountAgentDocs.get(source.id), content: event.target.value });
+    }
+    document.querySelector('[data-action="save-account-agent"]')?.removeAttribute("disabled");
+    return;
+  }
   if (event.target.id === "knowledge-editor") {
     knowledgeDirty = true;
     selectedKnowledge.content = event.target.value;
@@ -1448,6 +1766,10 @@ document.addEventListener("change", async (event) => {
   if (event.target.matches("[data-dirty]")) {
     dirty = true;
     saveState.textContent = "未保存";
+    if (event.target.id === "source-assistant-mode") {
+      readAccountForm();
+      render();
+    }
   }
 });
 
@@ -1505,10 +1827,40 @@ document.addEventListener("click", async (event) => {
     render();
     return;
   }
+  const scopeButton = event.target.closest("[data-settings-scope]");
+  if (scopeButton) {
+    if (accountAgentDirty && !confirm("当前账号的 AGENTS.md 尚未保存，仍要切换吗？")) return;
+    readCurrentForm();
+    accountAgentDirty = false;
+    settingsScope = scopeButton.dataset.settingsScope;
+    render();
+    return;
+  }
+  const accountTabButton = event.target.closest("[data-account-tab]");
+  if (accountTabButton) {
+    if (accountSettingsTab === "agent" && accountAgentDirty && !confirm("当前账号的 AGENTS.md 尚未保存，仍要切换标签页吗？")) return;
+    readAccountForm();
+    accountAgentDirty = false;
+    accountSettingsTab = accountTabButton.dataset.accountTab;
+    const source = settings?.pad?.sources?.[selectedSource];
+    if (accountSettingsTab === "agent" && source?.id && !accountAgentDocs.has(source.id)) {
+      await loadAccountAgentDoc(source.id);
+    }
+    render();
+    return;
+  }
   const sourceButton = event.target.closest("[data-source-index]");
   if (sourceButton) {
-    readAccountForm();
+    if (accountAgentDirty && !confirm("当前账号的 AGENTS.md 尚未保存，仍要切换账号吗？")) return;
+    readCurrentForm();
+    accountAgentDirty = false;
+    accountBackendTestResult = null;
+    settingsScope = "account";
     selectedSource = Number(sourceButton.dataset.sourceIndex);
+    const source = settings?.pad?.sources?.[selectedSource];
+    if (source?.id && !accountAgentDocs.has(source.id)) {
+      await loadAccountAgentDoc(source.id);
+    }
     render();
     return;
   }
@@ -1552,7 +1904,7 @@ document.addEventListener("click", async (event) => {
       const id = Number(event.target.closest("[data-captured-id]").dataset.capturedId);
       await replayCaptured(capturedMessages.find((message) => message.id === id));
     } else if (action === "add-source") {
-      readAccountForm();
+      readCurrentForm();
       settings.pad.sources.push({
         id: `account-${settings.pad.sources.length + 1}`,
         displayName: `微信账号 ${settings.pad.sources.length + 1}`,
@@ -1575,7 +1927,11 @@ document.addEventListener("click", async (event) => {
         privateNicknameAllowlist: [],
         triggerKeywords: ["webot"],
         botNames: ["Webot"],
+        assistant: {},
+        knowledgeBase: {},
       });
+      settingsScope = "account";
+      accountSettingsTab = "ingress";
       selectedSource = settings.pad.sources.length - 1;
       dirty = true;
       saveState.textContent = "未保存";
@@ -1683,8 +2039,85 @@ document.addEventListener("click", async (event) => {
         })
       ).document;
       agentDirty = false;
-      showNotice("AGENTS.md 已保存，下一个 worker 会读取新策略");
+      showNotice("全局 AGENTS.md 已保存，下一个 worker 会读取新策略");
       render();
+    } else if (action === "copy-global-agent") {
+      const source = settings.pad.sources[selectedSource];
+      if (!source) return;
+      const existing = accountAgentDocs.get(source.id) || { sourceId: source.id, custom: false, inherited: true, hash: "" };
+      accountAgentDocs.set(source.id, { ...existing, content: agentDocument?.content || "" });
+      accountAgentDirty = true;
+      render();
+      document.querySelector("#account-agent-editor")?.focus();
+    } else if (action === "save-account-agent") {
+      const source = settings.pad.sources[selectedSource];
+      if (!source) return;
+      const existing = accountAgentDocs.get(source.id);
+      const updated = (
+        await api("/api/admin/agent", {
+          method: "PUT",
+          body: JSON.stringify({
+            sourceId: source.id,
+            content: document.querySelector("#account-agent-editor").value,
+            baseHash: existing?.hash || "",
+          }),
+        })
+      ).document;
+      accountAgentDocs.set(source.id, updated);
+      accountAgentDirty = false;
+      showNotice(updated.custom
+        ? `账号「${source.displayName || source.id}」的独立 AGENTS.md 已保存`
+        : `账号「${source.displayName || source.id}」已恢复继承全局 AGENTS.md`);
+      render();
+    } else if (action === "reset-account-agent") {
+      const source = settings.pad.sources[selectedSource];
+      if (!source || !confirm(`清除「${source.displayName || source.id}」的独立 AGENTS.md，恢复继承全局策略？`)) return;
+      const existing = accountAgentDocs.get(source.id);
+      const updated = (
+        await api("/api/admin/agent", {
+          method: "PUT",
+          body: JSON.stringify({
+            sourceId: source.id,
+            content: "",
+            baseHash: existing?.hash || "",
+          }),
+        })
+      ).document;
+      accountAgentDocs.set(source.id, updated);
+      accountAgentDirty = false;
+      showNotice("已恢复继承全局 AGENTS.md");
+      render();
+    } else if (action === "test-account-backend") {
+      readAccountForm();
+      if (dirty) throw new Error("请先点击右上角「保存配置」，再测试账号 AI 后端");
+      const source = settings.pad.sources[selectedSource];
+      if (!source) return;
+      accountBackendTesting = true;
+      accountBackendTestResult = null;
+      render();
+      try {
+        const result = await api("/chat/test-backend", {
+          method: "POST",
+          headers: { "X-Webot-Chat": "1" },
+          body: JSON.stringify({ transport: "pad", sourceId: source.id }),
+        });
+        accountBackendTestResult = {
+          sourceId: source.id,
+          ok: true,
+          text: result.summary || `连接正常（${result.latencyMs || 0}ms）`,
+        };
+        showNotice(accountBackendTestResult.text);
+      } catch (error) {
+        accountBackendTestResult = {
+          sourceId: source.id,
+          ok: false,
+          text: error.message || "测试失败",
+        };
+        throw error;
+      } finally {
+        accountBackendTesting = false;
+        render();
+      }
     } else if (action === "new-kb") {
       if (knowledgeDirty && !confirm("当前知识文档尚未保存，仍要新建吗？")) return;
       const date = new Date().toISOString().slice(0, 10);

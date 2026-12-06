@@ -81,7 +81,10 @@ function connectorSignature(config) {
     dataDir: config.dataDir,
     stateDir: config.stateDir,
     assistantWorkingDirectory: config.assistant.workingDirectory,
-    pad: config.pad,
+    pad: {
+      ...config.pad,
+      sources: (config.pad?.sources || []).map(({ assistant, knowledgeBase, ...rest }) => rest),
+    },
     telegram: config.telegram,
     xianyu: config.xianyu,
   }));
@@ -216,6 +219,56 @@ export class WebotApplication {
     await this.applySettings(settings);
   }
 
+  padSourceFor(config, sourceId) {
+    if (!sourceId) return null;
+    return config?.pad?.sources?.find((source) => source.id === sourceId) || null;
+  }
+
+  knowledgeConfigFor(config, message) {
+    const base = config.knowledgeBase;
+    const source = !message?.transport || message.transport === "pad"
+      ? this.padSourceFor(config, message?.sourceId)
+      : null;
+    const override = source?.knowledgeBase;
+    if (!override || !Object.keys(override).length) return base;
+    const enabled = override.enabled === undefined || override.enabled === null
+      ? base.enabled
+      : Boolean(override.enabled);
+    const localDir = override.localDir ? path.resolve(override.localDir) : base.localDir;
+    return {
+      ...base,
+      enabled,
+      localDir,
+      maxNotes: override.maxNotes ?? base.maxNotes,
+      maxCharsPerNote: override.maxCharsPerNote ?? base.maxCharsPerNote,
+      requireApproved: override.requireApproved === undefined || override.requireApproved === null
+        ? base.requireApproved
+        : Boolean(override.requireApproved),
+    };
+  }
+
+  async searchKnowledgeForMessage(config, query, context = {}) {
+    const effective = this.knowledgeConfigFor(config, context.message);
+    if (!effective.enabled) return [];
+    const sameDir = path.resolve(effective.localDir) === path.resolve(this.knowledgeBase.config.localDir);
+    if (
+      sameDir &&
+      this.knowledgeBase.config.enabled &&
+      this.knowledgeBase.state.ready &&
+      effective.maxNotes === this.knowledgeBase.config.maxNotes &&
+      effective.maxCharsPerNote === this.knowledgeBase.config.maxCharsPerNote &&
+      effective.requireApproved === this.knowledgeBase.config.requireApproved
+    ) {
+      return this.knowledgeBase.search(query, context);
+    }
+    const scoped = new KnowledgeBaseCloud(effective, this.logger, this.fetch);
+    await scoped.refreshLocalState().catch(() => {});
+    if (sameDir && this.knowledgeBase.state.productVersion) {
+      scoped.state.productVersion = this.knowledgeBase.state.productVersion;
+    }
+    return scoped.search(query, context);
+  }
+
   providerFor(config, { publicOnly = false } = {}) {
     const accessForMessage = (message) =>
       publicOnly ? "public" : requesterAccess(
@@ -229,10 +282,10 @@ export class WebotApplication {
         requesterAccess: accessForMessage,
         supportInstructionsForMessage: (message) =>
           groupPolicyForMessage(config, message)?.supportInstructions || "",
-        knowledgeEnabled: config.knowledgeBase.enabled,
+        knowledgeEnabled: (message) => this.knowledgeConfigFor(config, message).enabled,
         searchKnowledge: (query, context) =>
-          this.knowledgeBase.search(query, context),
-        readAgentPolicy: () => this.workspacePolicy.read(),
+          this.searchKnowledgeForMessage(config, query, context),
+        readAgentPolicy: (message) => this.workspacePolicy.readEffective(message?.sourceId),
       }),
     };
   }
@@ -274,7 +327,15 @@ export class WebotApplication {
           }
         }
         const lastMode = this.caseStore.runtimeSetting(`chat_provider:${request.caseId}`, "codex");
-        const variant = { ...settings, mode, systemPrompt: chat.systemPrompt ?? settings.systemPrompt };
+        const workingDirectory = chat.workingDirectory
+          ? path.resolve(chat.workingDirectory)
+          : settings.workingDirectory;
+        const variant = {
+          ...settings,
+          mode,
+          workingDirectory,
+          systemPrompt: chat.systemPrompt ?? settings.systemPrompt,
+        };
         if (mode === "openai-compatible") {
           if (chat.model) variant.llmModel = chat.model;
           if (chat.llmBaseUrl) variant.llmBaseUrl = chat.llmBaseUrl;
@@ -284,7 +345,8 @@ export class WebotApplication {
           variant.agyModel = chat.model || (isPortalTrial ? config.portal?.trialModel || settings.agyModel : settings.agyModel);
         }
         const hasOverrides = Boolean(
-          chat.model || chat.llmBaseUrl || chat.llmApiKey || chat.systemPrompt !== undefined || isPortalTrial,
+          chat.model || chat.llmBaseUrl || chat.llmApiKey || chat.systemPrompt !== undefined ||
+          workingDirectory !== settings.workingDirectory || isPortalTrial,
         );
         const provider = mode === "codex" ? codex :
           mode === settings.mode && !hasOverrides
@@ -293,9 +355,13 @@ export class WebotApplication {
           ...request,
           codexSessionId: lastMode === "codex" ? request.codexSessionId : "",
           chatSystemPrompt: chat.systemPrompt,
-          runtimeOverrides: { model: chat.model, ...Object.fromEntries(
-            Object.entries(request.runtimeOverrides || {}).filter(([, value]) => value),
-          ) },
+          runtimeOverrides: {
+            model: chat.model,
+            ...(workingDirectory !== settings.workingDirectory ? { workingDirectory } : {}),
+            ...Object.fromEntries(
+              Object.entries(request.runtimeOverrides || {}).filter(([, value]) => value),
+            ),
+          },
         } : request);
         if (!request.signal?.aborted) {
           if (request.caseId) {
@@ -974,7 +1040,18 @@ export class WebotApplication {
     }
     const candidateConfig = loadConfig(this.env, candidate);
     createProvider(candidateConfig.assistant);
+    const previousSources = new Map(
+      (this.config?.pad?.sources || []).map((source) => [source.id, source]),
+    );
     const saved = await this.settingsStore.save(candidate);
+    if (this.caseStore && next?.pad?.sources) {
+      for (const source of candidateConfig.pad?.sources || []) {
+        const prior = previousSources.get(source.id);
+        if (prior && JSON.stringify(prior.assistant || {}) !== JSON.stringify(source.assistant || {})) {
+          this.chats.clearAccountOverridesForSource(source);
+        }
+      }
+    }
     const canApplyDynamically =
       this.caseManager &&
       !this.pendingSettings &&
@@ -1102,12 +1179,16 @@ export class WebotApplication {
     return this.knowledgeBase.sync();
   }
 
-  agentDocument() {
-    return this.workspacePolicy.read();
+  agentDocument(sourceId = "") {
+    const id = String(sourceId || "").trim();
+    return id ? this.workspacePolicy.readAccount(id) : this.workspacePolicy.read();
   }
 
-  saveAgentDocument(content, baseHash) {
-    return this.workspacePolicy.write(content, baseHash);
+  saveAgentDocument(content, baseHash, sourceId = "") {
+    const id = String(sourceId || "").trim();
+    return id
+      ? this.workspacePolicy.writeAccount(id, content, baseHash)
+      : this.workspacePolicy.write(content, baseHash);
   }
 
   knowledgeDocuments() {

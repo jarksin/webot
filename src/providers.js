@@ -122,7 +122,7 @@ export function createProvider(config, options = {}) {
             message,
           }),
         );
-        const policyDocument = await readAgentPolicy();
+        const policyDocument = await readAgentPolicy(message);
         const instancePolicy = typeof policyDocument === "string"
           ? policyDocument : String(policyDocument?.content || "");
         const url = `${config.llmBaseUrl.replace(/\/$/, "")}/chat/completions`;

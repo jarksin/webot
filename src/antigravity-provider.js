@@ -24,7 +24,7 @@ export function createAntigravityProvider(config, options = {}) {
           throw new Error("Antigravity 客服需要启用 strict 工具权限并关闭工作区外访问");
         }
       }
-      const policy = await options.readAgentPolicy?.();
+      const policy = await options.readAgentPolicy?.(message);
       const knowledge = await options.searchKnowledge?.(message.text, { access, message }) || [];
       const prompt = [
         config.systemPrompt,
@@ -40,7 +40,7 @@ export function createAntigravityProvider(config, options = {}) {
         }),
       ].filter(Boolean).join("\n\n");
       const args = [
-        "--mode", "default", "--sandbox", "--disable-slash-commands",
+        "--mode", "plan", "--sandbox", "--disable-slash-commands",
         "--output-format", "json",
         ...(config.agyModel ? ["--model", config.agyModel] : []),
         "-p", prompt,
@@ -59,7 +59,12 @@ export function createAntigravityProvider(config, options = {}) {
             ? "Antigravity CLI 不可用，请检查 agy 路径"
             : "Antigravity CLI 调用失败，请检查认证、模型和工具权限");
         });
-        const result = JSON.parse(stdout);
+        const jsonLine = String(stdout || "")
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith("{"))
+          .at(-1) || stdout;
+        const result = JSON.parse(jsonLine);
         if (result.status !== "SUCCESS" || !String(result.response || "").trim()) {
           throw new Error("Antigravity CLI 未返回回复");
         }

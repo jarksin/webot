@@ -245,7 +245,9 @@ export function createServer({
         ) {
           respond(response, 200, {
             ok: true,
-            document: await application.agentDocument(),
+            document: await application.agentDocument(
+              String(url.searchParams.get("sourceId") || ""),
+            ),
           });
           return;
         }
@@ -259,6 +261,7 @@ export function createServer({
             document: await application.saveAgentDocument(
               body.content,
               String(body.baseHash || ""),
+              String(body.sourceId || ""),
             ),
           });
           return;

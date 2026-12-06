@@ -540,10 +540,12 @@ function promptFor({
 }
 
 export function createCodexProvider(config, options = {}) {
-  const knowledgeEnabled = options.knowledgeEnabled !== false;
+  const knowledgeEnabledFor = typeof options.knowledgeEnabled === "function"
+    ? (message) => options.knowledgeEnabled(message) !== false
+    : () => options.knowledgeEnabled !== false;
   const searchKnowledge =
-    knowledgeEnabled && typeof options.searchKnowledge === "function"
-      ? options.searchKnowledge
+    typeof options.searchKnowledge === "function"
+      ? (query, context) => (knowledgeEnabledFor(context?.message) ? options.searchKnowledge(query, context) : Promise.resolve([]))
       : async () => [];
   const runner =
     typeof options.runCodex === "function"
@@ -585,6 +587,8 @@ export function createCodexProvider(config, options = {}) {
       const routedConfig = assistantConfigForMessage(config, message);
       const effectiveConfig = {
         ...routedConfig,
+        workingDirectory:
+          nonEmpty(runtimeOverrides.workingDirectory) || routedConfig.workingDirectory,
         systemPrompt: chatSystemPrompt ?? routedConfig.systemPrompt,
         codexModel:
           nonEmpty(runtimeOverrides.model) || routedConfig.codexModel,
@@ -609,12 +613,13 @@ export function createCodexProvider(config, options = {}) {
             .join("\n").slice(0, 500)
         : message.text;
       const knowledge = knowledgeText(await searchKnowledge(query, { access, message }));
-      const policyDocument = await readAgentPolicy();
+      const policyDocument = await readAgentPolicy(message);
+      const knowledgeOn = knowledgeEnabledFor(message);
       const policyFor = (scope) => turnContext(
         effectiveConfig,
         typeof policyDocument === "string" ? policyDocument : policyDocument?.content,
         scope,
-        knowledgeEnabled,
+        knowledgeOn,
       );
       let resolveReady;
       const token = {};

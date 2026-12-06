@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as httpServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -366,4 +366,127 @@ test("official accounts aggregate cleanly, status-notify noise is hidden, nickna
   assert.equal(groupMsgs.messages[0].sender, "张三丰");
   assert.equal(groupMsgs.caseDetail.caseId, ingested.caseId);
   assert.equal(groupMsgs.caseDetail.progress[0].message, "已读取上下文并生成回复");
+});
+
+test("accounts isolate AGENTS.md, assistant backend, and knowledge base dynamically", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-per-account-"));
+  const salesKbDir = path.join(directory, "kb-sales");
+  const globalKbDir = path.join(directory, "kb-global");
+  await mkdir(salesKbDir, { recursive: true });
+  await mkdir(globalKbDir, { recursive: true });
+  await writeFile(path.join(salesKbDir, "pricing.md"), "---\napproved: true\naudience: public\n---\n# 销售报价\n企业版年费 9900 元。\n");
+  await writeFile(path.join(globalKbDir, "global.md"), "---\napproved: true\naudience: public\n---\n# 全局说明\n全局通用文档。\n");
+
+  const capturedBodies = [];
+  const llmUrl = await listen(httpServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    capturedBodies.push({ auth: req.headers.authorization, body });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { content: `ok:${body.model}` } }] }));
+  }), t);
+
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({
+    channels: ["pad"],
+    caseManagement: { autoRun: false },
+    knowledgeBase: { enabled: true, localDir: globalKbDir, requireApproved: true },
+    pad: {
+      sources: [
+        {
+          id: "sales", displayName: "销售客服", selfId: "wxid_sales",
+          apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: "tok-sales",
+          assistant: {
+            mode: "openai-compatible",
+            llmBaseUrl: llmUrl,
+            llmApiKey: "sales-secret-key-12345",
+            model: "sales-model",
+            systemPrompt: "你是销售顾问",
+            autoRun: true,
+            autoSend: false,
+          },
+          knowledgeBase: {
+            enabled: true,
+            localDir: salesKbDir,
+            maxNotes: 2,
+          },
+        },
+        {
+          id: "dev", displayName: "研发支持", selfId: "wxid_dev",
+          apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: "tok-dev",
+          assistant: {
+            mode: "openai-compatible",
+            llmBaseUrl: llmUrl,
+            llmApiKey: "dev-secret-key-67890",
+            model: "dev-model",
+          },
+          knowledgeBase: { enabled: false },
+        },
+      ],
+    },
+  });
+  const app = new WebotApplication({ settingsStore, logger: quiet, env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo" } });
+  await app.initialize();
+  await app.knowledgeBase.refreshLocalState();
+  const web = createServer({ application: app, logger: quiet });
+  const base = await listen(web.server, t);
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  // Sales account writes a custom AGENTS.md via /api/admin/agent?sourceId=sales
+  const initialSalesDoc = await (await fetch(`${base}/api/admin/agent?sourceId=sales`)).json();
+  assert.equal(initialSalesDoc.document.inherited, true);
+  assert.equal(initialSalesDoc.document.custom, false);
+
+  const savedSalesDoc = await (await fetch(`${base}/api/admin/agent`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sourceId: "sales", content: "# 销售专属策略\n仅回复报价相关问题。" }),
+  })).json();
+  assert.equal(savedSalesDoc.document.custom, true);
+
+  // Verify provider invokes sales with sales AGENTS.md + sales KB + sales API key,
+  // while dev inherits global AGENTS.md + has KB disabled + uses dev API key.
+  const { provider } = app.providerFor(app.config);
+  const salesReply = await provider.reply({
+    caseId: "case-sales",
+    message: { transport: "pad", sourceId: "sales", selfId: "wxid_sales", senderId: "u1", chatId: "u1", chatType: "private", text: "请问销售报价多少钱" },
+    history: [],
+  });
+  assert.equal(salesReply.text, "ok:sales-model");
+  assert.equal(capturedBodies[0].auth, "Bearer sales-secret-key-12345");
+  assert.match(capturedBodies[0].body.messages[0].content, /销售专属策略/);
+  assert.match(capturedBodies[0].body.messages[0].content, /9900/);
+  assert.doesNotMatch(capturedBodies[0].body.messages[0].content, /全局通用文档/);
+
+  const devReply = await provider.reply({
+    caseId: "case-dev",
+    message: { transport: "pad", sourceId: "dev", selfId: "wxid_dev", senderId: "u2", chatId: "u2", chatType: "private", text: "全局说明与销售报价" },
+    history: [],
+  });
+  assert.equal(devReply.text, "ok:dev-model");
+  assert.equal(capturedBodies[1].auth, "Bearer dev-secret-key-67890");
+  assert.doesNotMatch(capturedBodies[1].body.messages[0].content, /销售专属策略/);
+  assert.doesNotMatch(capturedBodies[1].body.messages[0].content, /9900/);
+  assert.doesNotMatch(capturedBodies[1].body.messages[0].content, /全局通用文档/);
+
+  // Updating per-account assistant/knowledgeBase applies dynamically without connector rebuild
+  const currentSettings = app.settings();
+  currentSettings.pad.sources[0].assistant.systemPrompt = "你是资深企业销售";
+  const updateResult = await app.updateSettings(currentSettings);
+  assert.equal(updateResult.apply.mode, "dynamic");
+  // Secret preserved even though redacted in public settings
+  assert.equal(app.config.pad.sources[0].assistant.llmApiKey, "sales-secret-key-12345");
+
+  // Clearing sales AGENTS.md restores global inheritance
+  const resetDoc = await (await fetch(`${base}/api/admin/agent`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sourceId: "sales", content: "", baseHash: savedSalesDoc.document.hash }),
+  })).json();
+  assert.equal(resetDoc.document.inherited, true);
+  assert.equal(resetDoc.document.custom, false);
 });

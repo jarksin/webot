@@ -157,6 +157,32 @@ export class ChatWorkspace {
     return JSON.parse(this.app.caseStore.runtimeSetting(chatSettingKey(account, conversation), "{}"));
   }
 
+  sourceAssistant(account) {
+    if (!account || account.transport !== "pad") return {};
+    const source = this.app.config.pad?.sources?.find((item) => item.id === account.id);
+    const a = source?.assistant;
+    if (!a || typeof a !== "object") return {};
+    return {
+      ...(a.mode ? { mode: a.mode } : {}),
+      ...(a.autoRun !== undefined ? { autoRun: a.autoRun } : {}),
+      ...(a.autoSend !== undefined ? { autoSend: a.autoSend } : {}),
+      ...(a.model ? { model: a.model } : {}),
+      ...(a.agyModel ? { agyModel: a.agyModel } : {}),
+      ...(a.llmBaseUrl ? { llmBaseUrl: a.llmBaseUrl } : {}),
+      ...(a.llmApiKey ? { llmApiKey: a.llmApiKey } : {}),
+      ...(a.systemPrompt ? { systemPrompt: a.systemPrompt } : {}),
+      ...(a.workingDirectory ? { workingDirectory: a.workingDirectory } : {}),
+    };
+  }
+
+  clearAccountOverridesForSource(source) {
+    if (!source?.id) return;
+    const account = { transport: "pad", id: source.id, selfId: source.selfId || "" };
+    const existing = this.overrides(account);
+    if (!Object.keys(existing).length) return;
+    this.app.caseStore.setRuntimeSetting(chatSettingKey(account, ""), "{}");
+  }
+
   trialStatus(account, binding = this.portalBinding(account)) {
     const portal = this.app.config.portal || {};
     const baseLimit = binding?.trialLimit != null
@@ -182,13 +208,18 @@ export class ChatWorkspace {
   effective(account, conversation = "", overrides, binding = this.portalBinding(account)) {
     const { assistant, caseManagement } = this.app.config;
     const defaultMode = binding ? "antigravity" : assistant.mode;
+    const sourceDefaults = this.sourceAssistant(account);
     const values = {
       mode: defaultMode,
       autoRun: caseManagement.autoRun !== false,
       autoSend: caseManagement.autoSend !== false,
+      ...sourceDefaults,
       ...this.overrides(account),
       ...(conversation ? this.overrides(account, conversation) : {}),
     };
+    if (values.mode === "antigravity" && !values.model && values.agyModel) {
+      values.model = values.agyModel;
+    }
     return { ...values, ...overrides };
   }
 
@@ -448,6 +479,7 @@ export class ChatWorkspace {
         const provider = createProvider({
           ...assistant,
           mode: "antigravity",
+          workingDirectory: eff.workingDirectory || assistant.workingDirectory,
           agyModel: eff.model || (binding ? trial.model : assistant.agyModel),
           timeoutMs: 30_000,
         }, { requesterAccess: () => (binding ? "public" : "owner") });

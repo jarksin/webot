@@ -28,6 +28,36 @@ function boolean(value, fallback = false) {
   return /^(1|true|yes|on)$/i.test(String(value));
 }
 
+function normalizeSourceAssistant(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out = {};
+  const mode = String(value.mode || "").trim();
+  if (["codex", "antigravity", "openai-compatible", "webhook", "echo"].includes(mode)) out.mode = mode;
+  for (const key of ["model", "workingDirectory", "llmBaseUrl", "llmApiKey", "agyModel", "systemPrompt"]) {
+    const v = typeof value[key] === "string" ? value[key].trim() : "";
+    if (v) out[key] = v;
+  }
+  if (typeof value.autoRun === "boolean") out.autoRun = value.autoRun;
+  if (typeof value.autoSend === "boolean") out.autoSend = value.autoSend;
+  return out;
+}
+
+function normalizeSourceKnowledgeBase(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out = {};
+  if (typeof value.enabled === "boolean") out.enabled = value.enabled;
+  const localDir = String(value.localDir || "").trim();
+  if (localDir) out.localDir = localDir;
+  if (value.maxNotes !== "" && value.maxNotes != null && Number.isFinite(Number(value.maxNotes))) {
+    out.maxNotes = Math.max(1, Math.min(20, Math.trunc(Number(value.maxNotes))));
+  }
+  if (value.maxCharsPerNote !== "" && value.maxCharsPerNote != null && Number.isFinite(Number(value.maxCharsPerNote))) {
+    out.maxCharsPerNote = Math.max(200, Math.min(20000, Math.trunc(Number(value.maxCharsPerNote))));
+  }
+  if (typeof value.requireApproved === "boolean") out.requireApproved = value.requireApproved;
+  return out;
+}
+
 export function normalizeSource(value, env, defaults) {
   const id = String(value.id || value.source_id || "").trim();
   const selfId = String(value.self_wxid || value.selfId || "").trim();
@@ -134,6 +164,8 @@ export function normalizeSource(value, env, defaults) {
     enabled: boolean(value.enabled, true),
     strictPolicy: true,
     groupPolicies: normalizeGroupPolicies(value.groupPolicies),
+    assistant: normalizeSourceAssistant(value.assistant),
+    knowledgeBase: normalizeSourceKnowledgeBase(value.knowledgeBase),
   };
 }
 
