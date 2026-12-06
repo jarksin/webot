@@ -503,7 +503,7 @@ for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected
     }
     if (scenario === "owner-rejected") {
       assert.equal(calls[1].sessionId, "");
-      assert.match(calls[1].prompt, /Access level: owner/);
+      assert.match(calls[1].instancePolicy, /Access level: owner/);
     }
     if (scenario.startsWith("owner-")) {
       assert.equal(ownerRuns.length, 1);
@@ -588,7 +588,7 @@ test(`queued scope changes retain the completed answer in the fresh Codex sessio
   assert.equal(calls.length, 2);
   assert.equal(steers, elevated ? 1 : 0); // Public/support input cannot enter a privileged turn.
   assert.equal(calls[1].sessionId, "");
-  assert.match(calls[1].prompt, /Access level: support/);
+  assert.match(calls[1].instancePolicy, /Access level: support/);
   assert.ok(calls[1].prompt.includes(`Assistant: ${answer}`));
   const history = calls[1].prompt.split("Bounded conversation history:\n")[1]
     .split("\n\n")[0].trim();
@@ -772,10 +772,10 @@ test("support scope is trusted configuration and does not expose owner knowledge
     runCodex: async (_, input) => { request = input; return { text: '{"reply_text":"example request","attachments":[]}' }; },
   });
   await provider.reply({ caseId: "case", message: message("1", "怎么传参数"), history: [] });
-  assert.match(request.instancePolicy, /Current trusted requester scope/);
+  assert.match(request.instancePolicy, /Trusted requester metadata supplied by Webot/);
   assert.match(request.instancePolicy, /Read only account A logs/);
   assert.match(request.instancePolicy, /Additional working directories.*support-source/);
-  assert.match(request.prompt, /Access level: support/);
+  assert.match(request.instancePolicy, /Access level: support/);
   assert.doesNotMatch(request.prompt, /This requester is the configured owner/);
 });
 
@@ -843,7 +843,7 @@ test("owner keeps full tool access in a support group", async () => {
     runCodex: async (_, input) => { request = input; return { text: '{"reply_text":"done","attachments":[]}' }; },
   });
   await provider.reply({ caseId: "case", message: message("owner", "@bot convert the file", { senderId: "owner" }), history: [] });
-  assert.match(request.prompt, /Access level: owner/);
+  assert.match(request.instancePolicy, /Access level: owner/);
   assert.doesNotMatch(request.instancePolicy, /Trusted installation support delegation/);
 });
 

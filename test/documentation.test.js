@@ -46,10 +46,10 @@ test("README relative links and documentation illustrations exist", () => {
 });
 
 test("README distinguishes guarded automatic activation from manual restart", () => {
-  assert.match(readme, /worker must \*\*never stop, signal, reinstall, or restart its own service/);
-  assert.match(readme, /parent submits the exact committed candidate/);
+  assert.match(readme, /Webot parent hands\s+off the committed revision/);
+  assert.match(readme, /macOS source installation uses launchd/);
   assert.match(readme, /There is no `\/restart` slash command/);
   assert.match(readme, /Confirmed console Restart.*Stops running tasks/);
-  assert.match(readme, /accepted activation request.*passing\n+test run is not proof/);
+  assert.match(readme, /new runtime start time and the requested source revision/);
   assert.match(readme, /do not restart/);
 });

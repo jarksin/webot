@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import os from "node:os";
 import path from "node:path";
+import { rename, writeFile } from "node:fs/promises";
 import { WebotApplication } from "../src/application.js";
 import { createLogger } from "../src/logger.js";
 import { createServer } from "../src/server.js";
@@ -21,9 +22,19 @@ async function main() {
     process.env.WEBOT_SETTINGS_FILE || path.join(dataDir, "settings.json"),
   );
   const logger = createLogger(process.env.WEBOT_LOG_LEVEL || "info");
+  const revisionFile = process.env.WEBOT_SOURCE_REVISION_FILE;
   const application = new WebotApplication({
     settingsStore,
     logger,
+    launchdReload: process.env.WEBOT_LAUNCHD_KEEPALIVE === "1" && revisionFile
+      ? async ({ revision }, { stopRunning }) => {
+          const candidate = `${revisionFile}.${process.pid}.tmp`;
+          await writeFile(candidate, `${revision}\n`, { mode: 0o600 });
+          await rename(candidate, revisionFile);
+          if (stopRunning) application.beginWorkerDrain({ stopRunning: true });
+          setImmediate(() => shutdown("launchd reload"));
+        }
+      : undefined,
   });
   await application.initialize();
   const app = createServer({ application, logger });

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { modelImages, markHydratedImage, codexImageInput } from "../src/inbound-images.js";
-import { buildCodexArgs, createCodexProvider } from "../src/codex-provider.js";
+import { createCodexProvider } from "../src/codex-provider.js";
 import { CaseStore } from "../src/case-store.js";
 import { WebotApplication } from "../src/application.js";
 import { PadTransport } from "../src/transports/pad.js";
@@ -82,14 +82,9 @@ test("public direct and quoted images reach the provider without private metadat
   });
   assert.equal(received.images.length, 1);
   assert.match(received.prompt, /native visual inputs/);
-  assert.match(received.prompt, /Apply the requester permissions and response disclosure rules configured in Webot Settings/);
+  assert.match(received.instancePolicy, /Apply the instance policy to the trusted requester metadata/);
   assert.doesNotMatch(received.prompt, /\/private\/|hidden-|sensitive download error/);
-  for (const sessionId of ["", "session"]) {
-    const args = buildCodexArgs(config, {
-      outputPath: "/tmp/output", sessionId, images: received.images,
-    });
-    assert.equal(args[args.indexOf("--image") + 1], "/private/inbound/current.png");
-  }
+
 });
 
 test("unquoted Pad image context is bounded to recent incoming images of this sender and chat", async (t) => {

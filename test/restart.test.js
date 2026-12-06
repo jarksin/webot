@@ -142,14 +142,22 @@ test("idle restart selects a connected Pad instead of an offline first account",
   assert.deepEqual(submitted, { sourceId: "fixture", stopRunning: false });
 });
 
-test("manual restart still rejects pending settings and missing accounts", async () => {
-  const app = restartApplication(() => assert.fail("must not submit"));
-  app.pendingSettings = {};
-  await assert.rejects(app.requestRestart({ stopRunning: true }), /尚未就绪/);
-  app.pendingSettings = null;
+test("launchd can restart a source installation with no Pad accounts", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", () => assert.fail("must not contact an HTTP broker"));
+  const app = new WebotApplication({
+    env: { WEBOT_RUNTIME_MODE: "source" },
+    settingsStore: {},
+    async launchdReload(candidate, options) { calls.push({ candidate, options }); },
+  });
   app.status = () => ({ ok: false, padSources: [] });
-  app.config.pad.sources = [];
-  await assert.rejects(app.requestRestart({ stopRunning: true }), /Pad/);
+  app.config = { pad: { sources: [] } };
+  const result = await app.requestRestart({ stopRunning: true });
+  assert.equal(result.requested, true);
+  assert.deepEqual(calls, [{
+    candidate: { version: result.version, revision: result.revision },
+    options: { stopRunning: true },
+  }]);
 });
 
 test("duplicate clicks share one request and acceptance is not completion", async () => {
@@ -213,9 +221,6 @@ test("uncertain submissions never retry; known rejections can be corrected", asy
     }
     assert.equal(calls, uncertain ? 1 : 2);
   }
-  const app = restartApplication(() => assert.fail("must not submit"));
-  app.settingsApplying = true;
-  await assert.rejects(app.requestRestart(), /尚未就绪/);
 });
 
 test("restart endpoint requires a local same-origin console nonce and explicit confirmation", async (t) => {

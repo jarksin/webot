@@ -256,8 +256,8 @@ Codex continuations are reset; chat histories and credential files are retained.
 Keep configuration and credentials outside the repository.
 
 Webot runs the native Codex app-server with its model instructions and tools.
-Its additional instructions cover requester permissions, messaging delivery,
-and service lifecycle; System Prompt is empty by default. Ordinary replies use
+It passes the instance policy and trusted requester metadata into each turn.
+System Prompt is empty by default. Ordinary replies use
 natural text or Markdown. JSON envelopes are reserved for attachment delivery,
 scoped attachment/knowledge requests, and intentional silence. Attachment
 instructions are included only when the conversation contains files.
@@ -266,83 +266,32 @@ including named-session suffixes, on both new and resumed turns.
 Desktop-specific integrations still require their own tools and connections;
 prompt changes do not provide the Codex desktop app's integrations.
 
-## Self-Iteration and Guarded Reload
+## Source Updates and Reload
 
-In **source mode**, Codex runs from the Webot repository by default. The
-configured owner can request a scoped change in chat; private instance
-instructions still govern what the worker may read, change, and operate.
-Ordinary users cannot authorize changes to Webot.
+After an owner-authorized source change, verify and commit the change. Once
+Webot has delivered the reply and the workers are idle, the Webot parent hands
+off the committed revision. Use `do not restart` to skip automatic reload.
 
-The intended update lifecycle is:
+The macOS source installation uses launchd to start the replacement process.
+Deployments with `WEBOT_ACTIVATION_BROKER_URL` configured use that external
+controller instead. The Webot parent manages the handoff.
 
-```text
-Owner requests a change
-  -> worker reads the relevant code and preserves unrelated changes
-  -> implement, run npm run verify, and commit the scoped change
-  -> complete reply handling; parent waits for running and queued work to drain
-  -> parent submits the exact committed candidate to the external broker
-  -> external supervisor reloads and verifies health and runtime revision
-```
-
-The worker must **never stop, signal, reinstall, or restart its own service**,
-and must not invoke the activation broker itself. Automatic submission is
-handled by the Webot parent after an authorized owner run. Reload requires
-source mode, settled settings, and the configured external activation broker.
-Set `WEBOT_ACTIVATION_BROKER_URL` for your installation's broker. There is no
-default broker address: without this setting, automatic activation is skipped
-and console restart reports that no controller is configured. Installing Webot
-alone does not create that external controller.
-
-While an automatic reload waits, new tasks continue to run. Only the final
-idle handoff briefly reserves scheduling. Existing channel failures do not block
-reload submission. Once work is idle, settings still being applied may defer
-submission for up to five minutes; busy workers are not treated as a readiness
-timeout. Ambiguous submissions are not automatically retried.
-
-**There is no `/restart` slash command.** Use an explicit owner task for a
-source change, or the local console's power-icon Restart control:
+There is no `/restart` slash command. In the local console:
 
 | Action | Behavior |
 | --- | --- |
-| Owner-authorized source update | Verify and commit first; automatic activation waits for running and queued work to finish. |
-| Update with `do not restart` | Verify and commit, but suppress automatic activation for that request. |
-| Confirmed console Restart | Stops running tasks before external reload. Stopped inputs are not automatically rerun; queued work, account configuration, and stored history are retained. |
-| `/stop` | Stops only the selected session's task; no service reload. |
+| Idle reload | Waits for running and queued work to finish. |
+| Confirmed console Restart | Stops running tasks and reloads the service. Queued work is retained. |
+| `/stop` | Stops the selected session's task. |
 
-The console Restart control requires source mode, a configured enabled Pad
-account, ready settings, and the external broker. Automatic and console reloads
-can retain already offline accounts, but must preserve all account identities,
-enabled states, and previously connected Pad and Telegram sources. Offline
-accounts remain reported as degraded and do not block reload submission.
-The control uses an
-origin-bound, per-process console token and explicit confirmation. It can
-reload the current commit, not only a newer commit.
+You can reload the current commit even if a channel is offline. The console
+checks for a new runtime start time and the requested source revision.
 
-**Verify activation, not just submission.** Check the console's displayed
-version/source revision, a new runtime start time, connector readiness, and
-the broker's verification result. An accepted activation request or a passing
-test run is not proof that the new runtime is active. The console refreshes
-after observing the expected revision and a new runtime.
-
-An example owner request:
-
-```text
-Update Webot's README and add a sanitized console screenshot.
-Keep unrelated changes, run npm run verify, and commit only this task's files.
-```
-
-Append `do not restart` when you want a source-only update.
-
-For a macOS source service, an operator can install the source launcher:
+Install or upgrade the macOS source launcher from the operator shell:
 
 ```bash
 ./scripts/install-launchd.sh
 ```
-
-This is an **operator installation step**, never a command for the worker
-running inside Webot. The launcher loads `bin/webot.js` using Node.js without
-rebuilding a standalone executable. Packaged releases have a separate
-installation/update lifecycle.
 
 ## Release and Privacy
 

@@ -84,6 +84,8 @@ cat >"$CANDIDATE_PLIST" <<EOF
     <string>$SETTINGS_FILE</string>
     <key>WEBOT_SOURCE_REVISION_FILE</key>
     <string>$REVISION_FILE</string>
+    <key>WEBOT_LAUNCHD_KEEPALIVE</key>
+    <string>1</string>
   </dict>
   <key>WorkingDirectory</key>
   <string>$REPO_DIR</string>
@@ -205,8 +207,7 @@ while [ "$ATTEMPT" -lt 60 ]; do
   if WEBOT_EXPECTED_REVISION="$REVISION" "$NODE_BIN" --input-type=module -e '
     const response = await fetch("http://127.0.0.1:18120/health");
     const health = await response.json();
-    const ready = response.ok &&
-      health.ok === true &&
+    const ready = health.service === "webot" &&
       health.runtime?.mode === "source" &&
       health.runtime?.sourceRevision === process.env.WEBOT_EXPECTED_REVISION;
     process.exit(ready ? 0 : 1);

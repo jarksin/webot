@@ -41,6 +41,7 @@ export async function sourceCandidate({
 
 export function createSourceActivator({
   env = process.env,
+  launchdReload,
   fetchImpl = fetch,
   candidate = sourceCandidate,
   ready = () => true,
@@ -54,9 +55,14 @@ export function createSourceActivator({
   const brokerUrl = String(
     env.WEBOT_ACTIVATION_BROKER_URL || "",
   ).replace(/\/+$/, "");
+  const available = Boolean(brokerUrl || launchdReload);
   const pending = new Map();
   let manualRestart = false;
   async function submit(next, { caseId, sourceId, stopRunning = false }) {
+    if (!brokerUrl) {
+      await launchdReload(next, { stopRunning });
+      return { requested: true, ...next };
+    }
     let response;
     let body;
     try {
@@ -163,8 +169,9 @@ export function createSourceActivator({
   }
 
   return {
+    available,
     async restartFromConsole({ sourceId, stopRunning = false }) {
-      if (!brokerUrl) throw new Error("未配置 Webot 外部更新控制器（WEBOT_ACTIVATION_BROKER_URL）");
+      if (!available) throw new Error("请使用 launchd 安装 Webot，或配置 WEBOT_ACTIVATION_BROKER_URL。");
       if (!ready()) {
         throw new Error("配置尚未就绪，暂不能提交受控重载；请等待配置应用完成。");
       }
@@ -193,7 +200,7 @@ export function createSourceActivator({
     async activate(context) {
       const { caseId, message } = context;
       if (manualRestart) return { requested: false, reason: "manual-restart-pending" };
-      if (!brokerUrl) return { requested: false, reason: "broker-not-configured" };
+      if (!available) return { requested: false, reason: "broker-not-configured" };
       if (activationSuppressed(message?.text)) {
         pending.delete(caseId);
         return { requested: false, reason: "explicitly-suppressed" };

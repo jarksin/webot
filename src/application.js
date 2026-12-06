@@ -84,6 +84,7 @@ export class WebotApplication {
     settingsStore,
     logger = console,
     fetchImpl = globalThis.fetch,
+    launchdReload,
   }) {
     this.env = env;
     this.settingsStore = settingsStore;
@@ -114,6 +115,7 @@ export class WebotApplication {
     this.restartOperation = null;
     this.sourceActivator = createSourceActivator({
       env,
+      launchdReload,
       ready: () => !this.pendingSettings && !this.settingsApplying,
       idle: () => !this.padAutomaticReplies && this.caseManager?.idle() === true,
       reserveIdle: () => !this.padAutomaticReplies && this.caseManager?.reserveIdle(),
@@ -165,14 +167,10 @@ export class WebotApplication {
     }
     const source = this.connectedRestartSource() ||
       this.config.pad.sources.find((item) => item.enabled);
-    if (!source) throw new Error("受控重载需要已配置的 Pad 账号");
-    if (this.pendingSettings || this.settingsApplying) {
-      throw new Error("配置尚未就绪，暂不能提交受控重载；请等待配置应用完成。");
-    }
     this.restartOperation = (async () => {
       try {
         const result = await this.sourceActivator.restartFromConsole({
-          sourceId: source.id, stopRunning,
+          sourceId: source?.id, stopRunning,
         });
         this.restartResult = {
           ...result,
@@ -1160,7 +1158,7 @@ export class WebotApplication {
           ? this.restartResult.message : "",
         stopRunning: this.restartResult?.stopRunning !== false,
         supported: this.env.WEBOT_RUNTIME_MODE === "source" &&
-          this.config.pad.sources.some((source) => source.enabled),
+          this.sourceActivator.available,
       },
       uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1000),
       channels: [...this.config.channels],

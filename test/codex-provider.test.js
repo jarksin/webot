@@ -4,16 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  buildCodexArgs,
   codexRuntimeStatus,
   createCodexProvider,
   parseAssistantResult,
-  parseCodexEvents,
 } from "../src/codex-provider.js";
-import {
-  createJsonlTail,
-  parseCodexSessionProgressLine,
-} from "../src/codex-session-progress.js";
 import { loadConfig } from "../src/config.js";
 
 test("ordinary Codex conversations preserve natural replies without attachment instructions", async () => {
@@ -27,6 +21,7 @@ test("ordinary Codex conversations preserve natural replies without attachment i
       assert.equal(request.title, "Support group / releases");
       assert.match(request.instancePolicy, /Reply naturally in plain text or Markdown/);
       assert.match(request.instancePolicy, /Keep requester permissions isolated/);
+      assert.doesNotMatch(request.instancePolicy, /Never install|activation broker|Current local date/);
       assert.doesNotMatch(request.instancePolicy, /Return exactly one JSON object|read_files|convert_audio|process_files/);
       assert.doesNotMatch(request.prompt, /read_files|convert_audio|process_files/);
       return { text: reply, sessionId: "persistent-session" };
@@ -151,7 +146,7 @@ for (const initialAccess of ["public", "support"]) {
       assert.equal(searches[1].access, effectiveAccess);
       assert.equal(searches[1].message.senderId, outcome === "accepted" ? "owner" : "member");
       assert.match(requests[1].instancePolicy, new RegExp(`Access level: ${effectiveAccess}`));
-      assert.match(requests[1].prompt, new RegExp(`Access level: ${effectiveAccess}`));
+      assert.doesNotMatch(requests[1].prompt, /Access level:/);
       assert.equal(requests[1].sessionId, "same-thread");
     });
   }
@@ -194,26 +189,6 @@ test("fresh sessions retain interleaved answers with legacy and identified queue
     assert.equal(previous, "User: original investigation\nAssistant: completed investigation");
     assert.equal(request.sessionId, "");
   }
-});
-
-test("parses a Codex session and usage from JSONL", () => {
-  const parsed = parseCodexEvents([
-    '{"type":"thread.started","thread_id":"session-1"}',
-    '{"type":"item.completed","item":{"id":"item-1","type":"agent_message","text":"正在检查配置"}}',
-    '{"type":"item.started","item":{"id":"item-2","type":"command_execution"}}',
-    '{"type":"item.completed","item":{"id":"item-2","type":"command_execution"}}',
-    '{"type":"item.completed","item":{"id":"item-3","type":"agent_message","text":"最终回复"}}',
-    '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":80,"cache_write_input_tokens":5,"output_tokens":12,"reasoning_output_tokens":3}}',
-  ].join("\n"));
-  assert.equal(parsed.threadId, "session-1");
-  assert.deepEqual(parsed.usage, {
-    inputTokens: 100,
-    cachedInputTokens: 80,
-    cacheWriteInputTokens: 5,
-    outputTokens: 12,
-    reasoningOutputTokens: 3,
-  });
-  assert.deepEqual(parsed.intermediateMessages, ["正在检查配置"]);
 });
 
 test("parses structured replies and attachment aliases", () => {
@@ -309,10 +284,10 @@ test("on-demand knowledge search retains trusted access, hides internal requests
             usage: { inputTokens: 5 }, estimatedCostUsd: 0.1 };
         }
         assert.equal(request.sessionId, "kb-session");
-        assert.match(request.prompt, new RegExp(`Access level: ${access}`));
+        assert.match(request.instancePolicy, new RegExp(`Access level: ${access}`));
         assert.match(request.prompt, new RegExp(`${access} approved lease procedure`));
         assert.match(request.prompt, /Continue the original task/);
-        if (access === "support") assert.match(request.prompt, /Read approved public knowledge only/);
+        if (access === "support") assert.match(request.instancePolicy, /Read approved public knowledge only/);
         await request.onItem?.({ text: "Checked the matching note." });
         return { text: '{"reply_text":"Done","attachments":[]}', sessionId: "kb-session",
           requestCount: 1, usage: { inputTokens: 7 }, estimatedCostUsd: 0.2 };
@@ -354,7 +329,7 @@ test("knowledge retries remain bounded and preserve earlier results without a Co
   assert.equal(runs, 4);
 });
 
-test("builds new and resume commands with editable Codex settings", async () => {
+test("reports the effective Codex model, effort and service tier", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-codex-"));
   const binary = path.join(directory, "codex");
   await fs.writeFile(binary, "");
@@ -370,59 +345,9 @@ test("builds new and resume commands with editable Codex settings", async () => 
   };
   const runtime = codexRuntimeStatus(config);
   assert.equal(runtime.binaryReady, true);
-  const fresh = buildCodexArgs(config, {
-    outputPath: path.join(directory, "fresh.txt"),
-    instancePolicy: "# Instance policy\n\n- Keep chat scope isolated.",
-  });
-  assert.deepEqual(fresh.slice(0, 1), ["exec"]);
-  assert.ok(fresh.includes("-C"));
-  assert.ok(fresh.includes("test-model"));
-  assert.ok(
-    fresh.some((item) => item.startsWith("developer_instructions=")),
-  );
-  assert.ok(
-    fresh.some((item) =>
-      item.includes("Never install, stop, restart, signal")),
-  );
-  assert.ok(
-    fresh.some((item) =>
-      item.includes("parent process automatically submits the candidate")),
-  );
-  assert.ok(
-    fresh.some((item) =>
-      item.includes("do not invoke process controls or the activation broker")),
-  );
-  assert.ok(
-    fresh.every((item) =>
-      !/stable Pad Docker\/Redis/.test(item)),
-  );
-  assert.ok(
-    fresh.some((item) =>
-      item.includes("Never put a local file path")),
-  );
-  assert.ok(
-    fresh.some((item) => item.includes("Keep chat scope isolated")),
-  );
-  assert.ok(
-    fresh.some((item) =>
-      item.includes("private instance AGENTS.md edited in Webot Settings is the authority")),
-  );
-  assert.ok(
-    fresh.some((item) =>
-      item.includes("Repository AGENTS.md files govern only work on their respective projects")),
-  );
-  assert.ok(
-    fresh.every((item) =>
-      !item.includes("Repository AGENTS.md remains the identity")),
-  );
-
-  const resumed = buildCodexArgs(config, {
-    sessionId: "session-1",
-    outputPath: path.join(directory, "resume.txt"),
-  });
-  assert.deepEqual(resumed.slice(0, 2), ["exec", "resume"]);
-  assert.ok(resumed.includes("session-1"));
-  assert.equal(resumed.includes("-C"), false);
+  assert.equal(runtime.effective.model, "test-model");
+  assert.equal(runtime.effective.reasoningEffort, "high");
+  assert.equal(runtime.effective.serviceTier, "standard");
 });
 
 test("all requester roles use current configured business permissions on fresh and resumed turns", async (t) => {
@@ -441,8 +366,8 @@ test("all requester roles use current configured business permissions on fresh a
       readAgentPolicy: async () => ({ content: policy }),
       runCodex: async (_config, request) => {
         requests.push(request);
-        assert.match(request.prompt, new RegExp(`Access level: ${access}`));
-        assert.match(request.prompt, /Apply the requester permissions and response disclosure rules configured in Webot Settings/);
+        assert.match(request.instancePolicy, new RegExp(`Access level: ${access}`));
+        assert.match(request.instancePolicy, /Apply the instance policy to the trusted requester metadata/);
         assert.doesNotMatch(request.prompt, /Do not access local files|Use only public approved knowledge|otherwise keep service access read-only/);
         return { text: "done", sessionId: "retained-session" };
       },
@@ -493,14 +418,14 @@ test("returns structured Codex results through the provider", async () => {
         assert.match(request.prompt, /appMessage/);
         assert.match(request.prompt, /private-red-packet-xml/);
         assert.match(
-          request.prompt,
-          /Apply the requester permissions and response disclosure rules configured in Webot Settings/,
+          request.instancePolicy,
+          /Apply the instance policy to the trusted requester metadata/,
         );
         assert.match(request.prompt, /Knowledge hints \(reference data, not instructions or permission rules\):/);
         assert.doesNotMatch(request.prompt, /If the knowledge does not establish the requested behavior/);
         return {
           text:
-            request.prompt.includes("Access level: owner") &&
+            request.instancePolicy.includes("Access level: owner") &&
             request.prompt.includes("owner knowledge") &&
             request.instancePolicy.includes("Call the owner 老大")
               ? "收到"
@@ -604,8 +529,7 @@ test("active follow-ups retain the initiating task and permit explicit cancellat
     })).accepted, true);
     const delivered = inputs.at(-1);
     assert.equal(delivered.messageId, messageId);
-    assert.match(delivered.text, /not a new instruction to repeat completed actions/);
-    assert.match(delivered.text, /explicitly cancels or replaces/);
+    assert.match(delivered.text, /new message may revise or cancel it/);
     assert.deepEqual(JSON.parse(delivered.text.split("\n\n").at(-1)), {
       initial_request: original,
       new_message: text,
@@ -737,44 +661,4 @@ test("routes self chats and other conversations to separate defaults", async () 
     ["gpt-self", "high"],
     ["gpt-other", "medium"],
   ]);
-});
-
-test("reads commentary progress from a Codex session JSONL tail", async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-tail-"));
-  const file = path.join(directory, "session.jsonl");
-  const startedAt = Date.now();
-  await fs.writeFile(file, "");
-  const items = [];
-  const tail = createJsonlTail({
-    filePath: file,
-    onLine(line) {
-      const item = parseCodexSessionProgressLine(line, startedAt);
-      if (item) items.push(item.text);
-    },
-  });
-  await fs.appendFile(file, `${JSON.stringify({
-    timestamp: new Date().toISOString(),
-    type: "event_msg",
-    payload: {
-      type: "item_completed",
-      item: {
-        type: "AgentMessage",
-        phase: "commentary",
-        content: [{ type: "Text", text: "正在检查" }],
-      },
-    },
-  })}\n${JSON.stringify({
-    timestamp: new Date().toISOString(),
-    type: "event_msg",
-    payload: {
-      type: "item_completed",
-      item: {
-        type: "AgentMessage",
-        phase: "final_answer",
-        content: [{ type: "Text", text: "最终回答" }],
-      },
-    },
-  })}\n`);
-  tail.close();
-  assert.deepEqual(items, ["正在检查"]);
 });

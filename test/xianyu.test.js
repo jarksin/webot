@@ -385,7 +385,7 @@ test("Xianyu worker prompt identifies the channel and public text-only customer 
     requesterAccess: (value) => requesterAccess(value, new Set([value.senderId]), config),
     runCodex: async (_config, request) => {
       assert.match(request.prompt, /this Xianyu case/);
-      assert.match(request.prompt, /Access level: public/);
+      assert.match(request.instancePolicy, /Access level: public/);
       assert.match(request.prompt, /Only text replies are supported/);
       assert.equal(request.prompt.includes("this WeChat case"), false);
       return { text: "reply", sessionId: "fictional-session" };
