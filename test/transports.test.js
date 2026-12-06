@@ -471,6 +471,8 @@ test("Pad transport replies through the originating source account", async (cont
   assert.equal(call.headers["X-Access-Token"], "small-token");
   assert.equal(call.body.to, "owner_wxid");
   assert.equal(call.body.content, "收到");
+  assert.match(call.body.request_id, /^[0-9a-f-]{36}$/);
+  assert.equal(Object.hasOwn(call.body, "confirm"), false);
 });
 
 test("Pad transport keeps the AI marker only for same-account self replies", () => {
