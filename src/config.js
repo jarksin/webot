@@ -50,6 +50,7 @@ export function loadConfig(env = process.env, settings = {}) {
   const telegramSettings = settings.telegram || {};
   const kbSettings = settings.knowledgeBase || {};
   const caseSettings = settings.caseManagement || {};
+  const sessionDirectory = String(caseSettings.sessionDirectory || env.WEBOT_STATE_DIR || "").trim();
   const defaultDataDir =
     env.WEBOT_DATA_DIR ||
     path.join(os.homedir(), "Library", "Application Support", "Webot");
@@ -116,7 +117,7 @@ export function loadConfig(env = process.env, settings = {}) {
       defaultDataDir,
     ),
     stateDir: path.resolve(
-      env.WEBOT_STATE_DIR ||
+      (sessionDirectory === "~" ? os.homedir() : sessionDirectory.replace(/^~\//, `${os.homedir()}/`)) ||
         path.join(defaultDataDir, "sessions"),
     ),
     channels,
@@ -248,6 +249,7 @@ export function loadConfig(env = process.env, settings = {}) {
       requireApproved: value(kbSettings.requireApproved, true),
     },
     caseManagement: {
+      sessionDirectory,
       autoRun: value(caseSettings.autoRun, true),
       autoSend: value(caseSettings.autoSend, true),
       groupContextLimit: Math.min(

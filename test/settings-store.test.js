@@ -291,6 +291,19 @@ test("source mode does not select the Webot repository as the Codex workdir", ()
   );
 });
 
+test("Case history storage is independent of the Codex workdir and home", () => {
+  const env = { WEBOT_DATA_DIR: "/tmp/webot-user-data", WEBOT_STATE_DIR: "/tmp/env-sessions" };
+  const settings = { assistant: { workingDirectory: "/tmp/business", codexHome: "/tmp/codex" },
+    caseManagement: { sessionDirectory: "~/Documents/webot_sessions" } };
+  const config = loadConfig(env, settings);
+  assert.equal(config.stateDir, path.join(os.homedir(), "Documents", "webot_sessions"));
+  assert.equal(config.assistant.workingDirectory, "/tmp/business");
+  assert.equal(config.assistant.codexHome, "/tmp/codex");
+  assert.equal(serializeConfig(config).caseManagement.sessionDirectory, settings.caseManagement.sessionDirectory);
+  assert.equal(loadConfig(env).stateDir, "/tmp/env-sessions");
+  assert.equal(loadConfig({ WEBOT_DATA_DIR: "/tmp/data" }).stateDir, "/tmp/data/sessions");
+});
+
 test("worker timeout and owner intermediate items are configurable", () => {
   const config = loadConfig({}, {
     assistant: { timeoutMs: -1 },

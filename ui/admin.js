@@ -1240,6 +1240,7 @@ function assistantMarkup() {
           ${field("Codex 可执行文件", "assistant-codex-bin", assistant.codexBin || codex.binary, { full: true })}
           ${field("Codex 配置文件路径", "assistant-codex-config-file", codexConfigFile(assistant.codexHome || codex.home), { full: true })}
           ${field("工作目录", "assistant-working-directory", assistant.workingDirectory || effective.workingDirectory, { full: true })}
+          ${field("Case 会话存储路径", "case-session-directory", caseManagement.sessionDirectory || status.stateDir || "", { full: true, note: "保存 Case 历史；支持 ~/。更改后等待 Worker 空闲再迁移，旧目录保留备份。" })}
           ${field("自聊默认模型", "assistant-self-codex-model", assistant.selfCodexModel || assistant.codexModel || effective.model, { note: "账号自聊及关联本人账号私聊" })}
           ${field("自聊默认 Effort", "assistant-self-reasoning-effort", assistant.selfReasoningEffort || assistant.reasoningEffort || effective.reasoningEffort, { note: "low / medium / high / xhigh" })}
           ${field("其他人默认模型", "assistant-other-codex-model", assistant.otherCodexModel || assistant.codexModel || effective.model, { note: "其他私聊和全部群聊" })}
@@ -1591,6 +1592,7 @@ function readAssistantForm() {
   });
   settings.caseManagement = {
     ...settings.caseManagement,
+    sessionDirectory: document.querySelector("#case-session-directory").value.trim(),
     autoRun: document.querySelector("#case-auto-run").checked,
     autoSend: document.querySelector("#case-auto-send").checked,
     ownerIntermediateItems: document.querySelector(

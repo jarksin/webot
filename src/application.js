@@ -601,11 +601,15 @@ export class WebotApplication {
   }
 
   async applySettings(settings) {
+    const nextConfig = loadConfig(this.env, settings);
+    if (this.caseManager && this.config.stateDir !== nextConfig.stateDir) {
+      await this.caseManager.sessionStore.relocate(nextConfig.stateDir);
+    }
     const queued = this.caseManager?.paused()
       ? this.caseManager.queue.map((caseId) => ({ caseId, force: this.caseManager.forced.has(caseId) }))
       : [];
     await this.stopConnectors();
-    this.config = loadConfig(this.env, settings);
+    this.config = nextConfig;
     if (!this.caseStore) {
       this.caseStore = new CaseStore(
         path.join(this.config.dataDir, "webot.sqlite"),
@@ -1532,6 +1536,7 @@ export class WebotApplication {
       codex: codexRuntimeStatus(this.config.assistant, this.env),
       modelCatalog: { mode: "on_demand" },
       dataDir: this.config.dataDir,
+      stateDir: this.config.stateDir,
       settingsFile: path.resolve(this.settingsStore.file),
       agentFile: this.workspacePolicy.file,
       knowledgeBase: this.knowledgeBase.status(),

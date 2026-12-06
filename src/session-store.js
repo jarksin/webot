@@ -46,4 +46,22 @@ export class SessionStore {
     this.cache.delete(chatKey);
     await fs.rm(this.fileFor(chatKey), { force: true });
   }
+
+  async relocate(directory) {
+    if (path.resolve(directory) === path.resolve(this.directory)) return;
+    let files;
+    try {
+      files = await fs.readdir(this.directory);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      files = [];
+    }
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    for (const file of files.filter((name) => /^[a-f0-9]{64}\.json$/.test(name))) {
+      // The active store is authoritative. Retain the source as a rollback copy.
+      await fs.copyFile(path.join(this.directory, file), path.join(directory, file));
+    }
+    this.directory = directory;
+    this.cache.clear();
+  }
 }

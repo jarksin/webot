@@ -64,6 +64,12 @@ Source mode does not select the Webot source repository as the assistant's
 working directory. Configure the instance's usual business project in Settings;
 enter another repository only for work on that project.
 
+Webot's bounded Case history uses `caseManagement.sessionDirectory`, then
+`WEBOT_STATE_DIR`, then `sessions` under the Webot data directory. This is
+independent of the assistant working directory and the native Codex home.
+Path changes wait for workers to be idle before copying current Case histories
+and replacing the SessionStore; source files remain available for rollback.
+
 The private instance `workspace/AGENTS.md`, edited in Webot Settings, defines
 instance identity, requester permissions, credential delivery, and default
 business directories. It is read at the start of each worker run and injected

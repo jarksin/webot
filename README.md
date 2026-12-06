@@ -207,6 +207,13 @@ inspector drawer for per-conversation overrides. Blank fields inherit from the
 account and then the global setting.
 
 - **Codex** uses the configured local CLI and existing named sessions.
+  **Case 会话存储路径** in **聊天设置** controls Webot's bounded Case history
+  files (`caseManagement.sessionDirectory`, with `WEBOT_STATE_DIR` as fallback).
+  It accepts `~/` and is independent of the assistant working directory and
+  Codex configuration/history home. Changing it waits for idle workers, copies
+  the current histories into the selected directory, and retains the old files
+  for rollback. Matching Case history files at the destination are replaced
+  by the active store; other files remain in place.
 - **API Key** uses an OpenAI-compatible `/chat/completions` endpoint. Configure
   per-account credentials directly in **AI 客服**, or set global defaults via
   `WEBOT_LLM_BASE_URL`, `WEBOT_LLM_MODEL` and `WEBOT_LLM_API_KEY`.
