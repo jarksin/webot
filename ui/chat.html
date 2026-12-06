@@ -16,7 +16,6 @@
 
     <div class="chat-shell">
       <nav id="nav-rail" class="nav-rail" aria-label="工作台导航">
-        <button type="button" id="active-account-btn" class="nav-account-avatar" title="当前账号"></button>
         <div class="nav-tabs">
           <button type="button" class="nav-tab is-active" data-tab="messages" title="消息">
             <i class="ico" data-lucide="message-circle"></i>
@@ -30,12 +29,6 @@
           <button type="button" class="nav-tab" data-tab="ai-settings" title="AI 客服">
             <i class="ico" data-lucide="sparkles"></i>
             <span>AI 客服</span>
-          </button>
-        </div>
-        <div class="nav-rail-foot">
-          <button type="button" id="ai-mode-pill" class="rail-status-pill" title="点击配置 AI 客服">
-            <span class="status-dot"></span>
-            <span id="ai-mode-pill-label">AI</span>
           </button>
         </div>
       </nav>
@@ -83,12 +76,8 @@
               </div>
             </div>
             <div class="chat-header-right">
-              <button type="button" id="chat-ai-pill" class="ai-status-chip" title="配置当前会话 AI 策略">
-                <i class="ico" data-lucide="sparkles"></i>
-                <span id="chat-ai-pill-text">AI 自动回复</span>
-              </button>
-              <button type="button" id="drawer-toggle" class="icon-btn" title="会话详情与 AI 策略" aria-label="会话详情">
-                <i class="ico" data-lucide="panel-right"></i>
+              <button type="button" id="drawer-toggle" class="icon-btn" title="会话设置" aria-label="会话设置">
+                <i class="ico" data-lucide="more-horizontal"></i>
               </button>
             </div>
           </header>

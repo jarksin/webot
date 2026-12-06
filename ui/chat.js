@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertCircle,
+  ArrowLeft,
   Bot,
   Check,
   CheckCircle2,
@@ -20,10 +21,12 @@ import {
   KeyRound,
   MessageCircle,
   Mic,
+  MoreHorizontal,
   Newspaper,
   PanelRight,
   Paperclip,
   Play,
+  Plus,
   RefreshCw,
   Save,
   Search,
@@ -56,6 +59,7 @@ import {
 const ICONS = {
   Activity,
   AlertCircle,
+  ArrowLeft,
   Bot,
   Check,
   CheckCircle2,
@@ -75,10 +79,12 @@ const ICONS = {
   KeyRound,
   MessageCircle,
   Mic,
+  MoreHorizontal,
   Newspaper,
   PanelRight,
   Paperclip,
   Play,
+  Plus,
   RefreshCw,
   Save,
   Search,
@@ -102,7 +108,6 @@ const hostedInAdmin = new URLSearchParams(location.search).get("host") === "admi
 const workspace = $("chat-workspace");
 const accountBar = $("account-bar");
 const accountListEl = $("account-list");
-const activeAccountBtn = $("active-account-btn");
 const listPane = $("list-pane");
 const listHeading = $("list-heading");
 const listAccountSub = $("list-account-sub");
@@ -117,8 +122,6 @@ const chatHeaderAvatar = $("chat-header-avatar");
 const chatTitle = $("chat-title");
 const chatTypeTag = $("chat-type-tag");
 const chatPeer = $("chat-peer");
-const chatAiPill = $("chat-ai-pill");
-const chatAiPillText = $("chat-ai-pill-text");
 const drawerToggle = $("drawer-toggle");
 const convDrawer = $("conv-drawer");
 const chatEmpty = $("chat-empty");
@@ -135,8 +138,6 @@ const draftTextEl = $("draft-text");
 const draftBadge = $("draft-badge");
 const contactsStage = $("contacts-stage");
 const settingsStage = $("settings-stage");
-const aiModePill = $("ai-mode-pill");
-const aiModePillLabel = $("ai-mode-pill-label");
 const toastEl = $("toast");
 
 const accountKey = (account) => (account ? `${account.transport}:${account.id}` : "");
@@ -268,22 +269,9 @@ function renderAccountBar() {
   const current = activeAccount();
   if (current) {
     const badge = channelBadge(current);
-    const dotClass = !current.enabled ? "is-disabled" : current.connected ? "is-online" : "is-idle";
-    activeAccountBtn.replaceChildren(
-      makeAvatar(current.name, { size: "md", seed: accountKey(current) }),
-      el("span", { className: `account-dot ${dotClass}` }),
-    );
-    activeAccountBtn.title = `${current.name} · ${badge.label}${current.selfId ? ` (${current.selfId})` : ""}`;
     listAccountSub.textContent = `${current.name} · ${badge.label}${current.enabled ? "" : "（已停用）"}`;
-    const aiMeta = aiStateMeta(current.aiState);
-    aiModePill.className = `rail-status-pill tone-${aiMeta.tone}`;
-    aiModePillLabel.textContent = aiMeta.short;
-    aiModePill.title = `当前账号：${aiMeta.label}（点击进入 AI 客服配置）`;
   } else {
-    activeAccountBtn.replaceChildren(makeAvatar("W", { size: "md" }));
     listAccountSub.textContent = "暂无已配置账号";
-    aiModePill.className = "rail-status-pill tone-muted";
-    aiModePillLabel.textContent = "未接入";
   }
   notifyParentAccounts();
 }
@@ -626,7 +614,6 @@ function renderTimeline(scrollToEnd = false) {
   timeline.hidden = !hasConv;
   composer.hidden = !hasConv || isOfficial;
   chatEmpty.hidden = hasConv;
-  chatAiPill.hidden = isOfficial;
   drawerToggle.hidden = isOfficial;
 
   if (!conv) {
@@ -652,8 +639,7 @@ function renderTimeline(scrollToEnd = false) {
     chatTypeTag.className = `pill ${isGroup ? "indigo" : "blue"}`;
     chatPeer.textContent = conv.displayTitle !== conv.peer ? conv.peer : "";
     const aiMeta = aiStateMeta(conv.aiState);
-    chatAiPill.className = `ai-status-chip tone-${aiMeta.tone}`;
-    chatAiPillText.textContent = aiMeta.label;
+    drawerToggle.title = `会话设置 · 当前：${aiMeta.label}`;
     drawerToggle.classList.toggle("is-active", state.drawerOpen);
   }
 
@@ -1277,8 +1263,6 @@ document.querySelectorAll(".nav-tab").forEach((btn) => {
   btn.addEventListener("click", () => { void switchTab(btn.dataset.tab); });
 });
 
-aiModePill.addEventListener("click", () => { void switchTab("ai-settings"); });
-activeAccountBtn.addEventListener("click", () => { void switchTab("ai-settings"); });
 newChatBtn.addEventListener("click", () => { void switchTab("contacts"); });
 $("empty-go-contacts").addEventListener("click", () => { void switchTab("contacts"); });
 $("empty-go-ai").addEventListener("click", () => { void switchTab("ai-settings"); });
@@ -1308,9 +1292,6 @@ const toggleDrawer = async () => {
   }
 };
 drawerToggle.addEventListener("click", () => { void toggleDrawer(); });
-chatAiPill.addEventListener("click", () => {
-  if (!state.drawerOpen) void toggleDrawer();
-});
 
 messageInput.addEventListener("input", () => {
   state.drafts.set(composeDraftKey(), messageInput.value);

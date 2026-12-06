@@ -87,15 +87,28 @@ export function renderConversationDrawer(container, {
     }
   });
 
+  const submitBtn = el("button", {
+    type: "button",
+    className: "btn btn-primary",
+    disabled: saving,
+    text: saving ? "保存中…" : "保存会话设置",
+    onClick: () => form.requestSubmit(),
+  });
+
   form.append(
     el("div", { className: "drawer-field" }, el("label", { text: "此会话 AI 接管方式" }), replyModeSelect),
     el("div", { className: "drawer-field" }, el("label", { text: "AI 后端覆盖" }), modeSelect),
     el("div", { className: "drawer-field" }, el("label", { text: "模型覆盖" }), modelInput),
     el("div", { className: "drawer-field" }, el("label", { text: "专属客服提示词" }), promptInput),
+  );
+
+  const footer = el(
+    "div",
+    { className: "drawer-footer" },
     el(
       "div",
       { className: "drawer-actions" },
-      el("button", { type: "submit", className: "btn btn-primary", disabled: saving, text: saving ? "保存中…" : "保存会话设置" }),
+      submitBtn,
       Object.keys(ov).length
         ? el("button", {
           type: "button",
@@ -162,6 +175,7 @@ export function renderConversationDrawer(container, {
         form,
       ),
     ),
+    footer,
   );
 
   container.replaceChildren(content);
