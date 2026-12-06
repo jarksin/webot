@@ -695,8 +695,9 @@ export class CaseManager {
         caseId,
         session.run_count,
         text,
-        "live",
+        access === "public" ? "live_public" : "live",
       );
+      if (item.displayOnly) return;
       const recipient = groupPolicyForMessage(this.config, trigger.message)?.intermediateRecipientId;
       let target = trigger.message;
       const output = this.sessionOutputText(caseId, text);

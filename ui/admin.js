@@ -1391,12 +1391,16 @@ function renderHeaderAccountSwitcher() {
     return score(a) - score(b);
   });
   const activeKey = activeChatAccountKey || sorted[0].key;
-  host.innerHTML = sorted.map((account) => {
-    const tag = account.transport === "telegram" ? "TG" : account.protocol === "qw_pad" || account.product === "wecom" ? "企" : "微";
-    const dot = !account.enabled ? "is-disabled" : account.connected ? "is-online" : "is-idle";
-    const active = account.key === activeKey;
-    return `<button type="button" class="header-account-pill${active ? " active" : ""}" data-header-account="${escapeHtml(account.key)}" title="${escapeHtml(account.name)} · ${!account.enabled ? "已停用" : account.connected ? "在线" : "未连接"}"><span class="acct-dot ${dot}"></span><span class="acct-name">${escapeHtml(account.name)}</span><span class="acct-tag">${tag}</span></button>`;
-  }).join("");
+  const markup = `<select class="header-account-select" aria-label="切换 AI 客服账号">${sorted.map((account) => {
+    const kind = account.transport === "telegram" ? "TG" : account.protocol === "qw_pad" || account.product === "wecom" ? "企微" : "微信";
+    const state = !account.enabled ? "已停用" : account.connected ? "在线" : "离线";
+    return `<option value="${escapeHtml(account.key)}"${account.key === activeKey ? " selected" : ""}>${escapeHtml(account.name)} · ${kind} · ${state}</option>`;
+  }).join("")}</select>`;
+  if (host.dataset.options !== markup || !host.firstChild) {
+    host.dataset.options = markup;
+    host.innerHTML = markup;
+  }
+
 }
 
 function renderRuntimeIdentity() {
@@ -1820,6 +1824,7 @@ document.addEventListener("toggle", (event) => {
 document.addEventListener("click", async (event) => {
   const nav = event.target.closest("[data-view]");
   if (nav) {
+    nav.closest("#header-settings")?.removeAttribute("open");
     if (
       activeView === "knowledge" &&
       nav.dataset.view !== "knowledge" &&
@@ -2517,25 +2522,33 @@ document.querySelector("#auto-update-button").addEventListener("click", () =>
   requestConsoleRestart("idle"),
 );
 
-document.querySelector("#header-account-switcher")?.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-header-account]");
-  if (!button) return;
-  const key = button.dataset.headerAccount;
-  if (!key) return;
-  activeChatAccountKey = key;
-  renderHeaderAccountSwitcher();
+function selectChatWorkspaceAccount(key, view) {
+  const previousFrame = content.querySelector(".chat-frame");
+  const select = () => {
+    const frame = content.querySelector(".chat-frame");
+    frame?.contentWindow?.postMessage({ type: "webot:select-account", key, view }, location.origin);
+  };
   if (activeView !== "chat") {
     activeView = "chat";
-    location.hash = "chat";
+    history.replaceState(null, "", "#chat");
     render();
   }
-  const sendSelection = () => {
-    const frame = content.querySelector(".chat-frame");
-    frame?.contentWindow?.postMessage({ type: "webot:select-account", key }, location.origin);
-  };
-  const frame = content.querySelector(".chat-frame");
-  if (frame?.contentWindow) sendSelection();
-  else setTimeout(sendSelection, 200);
+  if (previousFrame) select();
+  else content.querySelector(".chat-frame")?.addEventListener("load", select, { once: true });
+}
+
+document.querySelector("#header-account-switcher")?.addEventListener("change", (event) => {
+  const key = event.target.value;
+  if (!key) return;
+  activeChatAccountKey = key;
+  selectChatWorkspaceAccount(key);
+});
+
+document.querySelector("#header-settings")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-chat-open]");
+  if (!button) return;
+  event.currentTarget.open = false;
+  selectChatWorkspaceAccount(activeChatAccountKey, button.dataset.chatOpen);
 });
 
 window.addEventListener("message", (event) => {

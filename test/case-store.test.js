@@ -1761,7 +1761,7 @@ test("sends intermediate items only to owner self conversations", async () => {
     const liveProgress = caseStore
       .detail(received.caseId)
       .progress
-      .filter((item) => item.level === "live")
+      .filter((item) => item.level === (access === "public" ? "live_public" : "live"))
       .map((item) => item.message);
     caseStore.close();
     return { sent, liveProgress };

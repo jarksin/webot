@@ -92,65 +92,36 @@ p { line-height: 1.5; }
   gap: 4px;
 }
 
-.header-account-switcher {
-  min-width: 80px;
-  flex: 1 1 0;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 10px;
-  border-left: 1px solid var(--line);
-  border-right: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
+.header-account-switcher { min-width: 88px; max-width: 232px; flex: 1 1 148px; }
 .header-account-switcher:empty { display: none; }
-.header-account-switcher::-webkit-scrollbar { display: none; }
-.header-account-pill {
-  height: 30px;
-  max-width: 152px;
-  padding: 0 9px;
+.header-account-select {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-quiet);
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  color: var(--ink);
   font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  flex: 0 0 auto;
-  transition: all 0.13s ease;
 }
-.header-account-pill:hover { background: #fff; border-color: var(--primary-border); color: var(--ink); }
-.header-account-pill.active {
-  background: var(--primary-soft);
-  border-color: var(--primary);
-  color: var(--primary);
+.header-settings { position: relative; }
+.header-settings summary { list-style: none; cursor: pointer; }
+.header-settings summary::-webkit-details-marker { display: none; }
+.header-settings-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 35;
+  display: grid;
+  min-width: max-content;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  box-shadow: 0 4px 16px #192b491c;
 }
-.header-account-pill .acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.header-account-pill .acct-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  background: #c9cdd4;
-}
-.header-account-pill .acct-dot.is-online { background: var(--green); }
-.header-account-pill .acct-dot.is-disabled { background: var(--red); }
-.header-account-pill .acct-tag {
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: rgba(31, 35, 41, 0.06);
-  color: var(--muted-light);
-  font-size: 10px;
-  font-weight: 700;
-}
-.header-account-pill.active .acct-tag {
-  background: rgba(51, 112, 255, 0.14);
-  color: var(--primary);
-}
+.header-settings-menu .nav-item { justify-content: flex-start; }
+
 .primary-nav::-webkit-scrollbar { display: none; }
 
 .nav-item {

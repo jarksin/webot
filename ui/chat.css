@@ -214,9 +214,9 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 }
 .nav-tab .ico { width: 19px; height: 19px; }
 .nav-tab:hover { background: rgba(51, 112, 255, 0.08); color: var(--brand); }
-#chat-workers-toggle { margin: auto auto 0; }
-#chat-workers-toggle[aria-pressed="true"] { color: var(--brand); }
-#chat-workers-toggle[hidden] { display: none; }
+.nav-ai-settings { margin-top: auto; }
+.account-select { max-width: 100%; min-height: 34px; padding: 4px 10px; border: 1px solid #dbe2ee; border-radius: 8px; background: white; color: var(--ink); }
+.case-turn span { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .nav-tab.is-active {
   background: #dde8ff;

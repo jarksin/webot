@@ -10,7 +10,7 @@
 <body>
   <div id="chat-workspace" class="chat-app">
     <header id="account-bar" class="account-bar" aria-label="账号实例切换" hidden>
-      <span class="account-bar-label">账号</span>
+      <span class="account-bar-label">AI 客服</span>
       <div id="account-list" class="account-bar-list"></div>
     </header>
 
@@ -22,22 +22,18 @@
             <span>消息</span>
             <em id="draft-badge" class="nav-badge" hidden></em>
           </button>
-          <button type="button" class="nav-tab" data-tab="contacts" title="通讯录">
-            <i class="ico" data-lucide="users"></i>
-            <span>通讯录</span>
-          </button>
           <button type="button" class="nav-tab" data-tab="ai-sessions" title="AI 会话">
             <i class="ico" data-lucide="cpu"></i>
             <span>AI 会话</span>
           </button>
-          <button type="button" class="nav-tab" data-tab="ai-settings" title="AI 客服">
-            <i class="ico" data-lucide="sparkles"></i>
-            <span>AI 客服</span>
+          <button type="button" class="nav-tab" data-tab="contacts" title="通讯录">
+            <i class="ico" data-lucide="users"></i>
+            <span>通讯录</span>
           </button>
         </div>
-        <button id="chat-workers-toggle" type="button" class="nav-tab" aria-pressed="false" hidden>
-          <i class="ico" data-lucide="cpu"></i>
-          <span>Worker</span>
+        <button type="button" class="nav-tab nav-ai-settings" data-tab="ai-settings" title="账号 AI 设置">
+          <i class="ico" data-lucide="settings"></i>
+          <span>AI 设置</span>
         </button>
       </nav>
 

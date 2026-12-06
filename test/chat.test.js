@@ -57,6 +57,8 @@ test("chat scopes its history, policies, and manual sends to the selected instan
     const { caseId } = app.caseStore.ingest(message);
     app.caseStore.startRun(caseId);
     app.caseStore.addProgress(caseId, 1, "internal progress fixture");
+    app.caseStore.addProgress(caseId, 1, "private intermediate fixture", "live");
+    app.caseStore.addProgress(caseId, 1, `visible intermediate ${sourceId}`, "live_public");
   }
   app.caseStore.ingestSyncedMessage({
     sourceId: "one", selfId: "retired", chatId: "old", chatType: "private",
@@ -76,6 +78,7 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   assert.deepEqual(read.messages.map((m) => m.text), ["message-one"]);
   assert.equal(read.caseDetail.worker.status, "running");
   assert.equal(read.caseDetail.progress, undefined);
+  assert.deepEqual(read.caseDetail.turns.map((entry) => entry.message), ["visible intermediate one"]);
   assert.equal(read.caseDetail.caseId, undefined);
   assert.equal(read.caseDetail.worker.codexSessionId, undefined);
   const retired = await (await fetch(route("messages?conversation=private%3Aold&allowEmpty=1"), { headers: scope })).json();
@@ -156,12 +159,21 @@ test("API Key and Antigravity adapters send the current turn and return the chos
   const binary = path.join(directory, "agy");
   await writeFile(binary, `#!/bin/sh
 [ "$1" = "--mode" ] && [ "$5" = "--output-format" ] && [ "$8" = "fixture-ags" ] || exit 2
-printf '%s\\n' '{"status":"SUCCESS","response":"agy reply"}'
+[ "$6" = "stream-json" ] || exit 2
+printf '%s\\n' '{"event":"init","init":{"model":"reported-model"}}' \
+  '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":1,"text_delta":"intermediate "}}' \
+  '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":1,"text_delta":"turn"}}' \
+  '{"event":"step_update","step_update":{"step_type":"reasoning","step_index":2,"text_delta":"not user-visible"}}' \
+  '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":3,"text_delta":"agy reply"}}' \
+  '{"event":"result","result":{"status":"SUCCESS","response":"agy reply"}}'
 `, { mode: 0o700 });
   const cli = createProvider({
     mode: "antigravity", agyBin: binary, agyHome: directory, workingDirectory: directory, agyModel: "fixture-ags",
   }, { requesterAccess: () => "owner" });
-  assert.deepEqual(await cli.reply({ message: { text: "current" } }), { text: "agy reply", model: "fixture-ags" });
+  const intermediate = [];
+  assert.deepEqual(await cli.reply({ message: { text: "current" }, onItem: (item) => intermediate.push(item) }),
+    { text: "agy reply", model: "reported-model" });
+  assert.deepEqual(intermediate, [{ type: "agent_message", text: "intermediate turn", displayOnly: true }]);
 });
 
 test("contacts, new-chat send, Antigravity trial quota, and BYOK API Key work end-to-end", async (t) => {

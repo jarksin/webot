@@ -104,11 +104,11 @@ function hydrateIcons() {
 }
 
 const $ = (id) => document.getElementById(id);
-const hostedInAdmin = new URLSearchParams(location.search).get("host") === "admin";
+const workspaceParams = new URLSearchParams(location.search);
+const hostedInAdmin = workspaceParams.get("host") === "admin";
 const workspace = $("chat-workspace");
 const accountBar = $("account-bar");
 const accountListEl = $("account-list");
-const workersToggle = $("chat-workers-toggle");
 const listPane = $("list-pane");
 const listHeading = $("list-heading");
 const listAccountSub = $("list-account-sub");
@@ -143,7 +143,6 @@ const aiSessionsStage = $("ai-sessions-stage");
 const toastEl = $("toast");
 
 const accountKey = (account) => (account ? `${account.transport}:${account.id}` : "");
-const numFmt = new Intl.NumberFormat("zh-CN");
 
 const state = {
   scoped: false,
@@ -164,7 +163,6 @@ const state = {
   selectedCaseConversation: "",
   selectedCaseDetail: null,
   caseBusy: false,
-  workerToggleBusy: false,
   contacts: [],
   canSyncContacts: false,
   contactFilter: "",
@@ -245,39 +243,21 @@ function notifyParentAccounts() {
 }
 
 function renderAccountBar() {
-  const showBar = !hostedInAdmin && !state.scoped && state.accounts.length > 1;
+  const showBar = !hostedInAdmin && !state.scoped && state.accounts.length > 0;
   accountBar.hidden = !showBar;
-
   if (showBar) {
-    accountListEl.replaceChildren(
-      ...state.accounts.map((account) => {
-        const active = accountKey(account) === state.activeAccountKey;
-        const badge = channelBadge(account);
-        const dotClass = !account.enabled ? "is-disabled" : account.connected ? "is-online" : "is-idle";
-        return el(
-          "button",
-          {
-            type: "button",
-            className: `account-pill${active ? " is-active" : ""}`,
-            title: `${account.name} (${badge.label}) · ${!account.enabled ? "已停用" : account.connected ? "在线" : "未连接"}`,
-            "aria-current": String(active),
-            onClick: () => { void switchAccount(accountKey(account)); },
-          },
-          el("span", { className: `account-dot-inline ${dotClass}` }),
-          el("span", { className: "ellipsis", text: account.name }),
-          el("span", { className: "account-pill-tag", text: badge.short }),
-        );
-      }),
-    );
+    const select = el("select", {
+      className: "account-select",
+      "aria-label": "切换 AI 客服账号",
+      onChange: (event) => { void switchAccount(event.target.value); },
+    }, ...state.accounts.map((account) => el("option", {
+      value: accountKey(account),
+      text: account.name,
+    })));
+    select.value = state.activeAccountKey;
+    accountListEl.replaceChildren(select);
   }
-
   const current = activeAccount();
-  workersToggle.hidden = !current || typeof current.workersPaused !== "boolean";
-  workersToggle.disabled = state.workerToggleBusy || !current?.enabled;
-  workersToggle.setAttribute("aria-pressed", String(Boolean(current && !current.workersPaused)));
-  const workerLabel = current?.workersPaused ? "Workers OFF" : "Workers ON";
-  workersToggle.querySelector("span").textContent = workerLabel;
-  workersToggle.title = current?.workersPaused ? "开启当前账号的 Workers" : "暂停当前账号的 Workers";
   if (current) {
     const badge = channelBadge(current);
     listAccountSub.textContent = `${current.name} · ${badge.label}${current.enabled ? "" : "（已停用）"}`;
@@ -441,113 +421,46 @@ function caseStatusText(status) {
   }[status] || status || "空闲";
 }
 
+function recordedModel(value) {
+  const model = String(value || "").trim();
+  return model && !["antigravity", "codex", "openai-compatible", "echo"].includes(model.toLowerCase())
+    ? model : "";
+}
+
 function renderCaseDetailsBlock(detail) {
-  if (!detail) return null;
   const worker = detail.worker || {};
-  const running = worker.status === "running";
-  const tokens = Number(worker.totalTokens || 0);
-  const cost = worker.estimatedCostUsd != null && Number.isFinite(Number(worker.estimatedCostUsd))
-    ? `$${Number(worker.estimatedCostUsd).toFixed(4)}`
-    : "";
-  const summaryParts = [
-    worker.model || "默认模型",
-    tokens > 0 ? `${numFmt.format(tokens)} tok` : "",
-    cost,
-    caseStatusText(running ? "running" : detail.status),
-  ].filter(Boolean);
+  const turns = detail.turns || [];
+  const summary = [recordedModel(worker.model) || "模型未记录", caseStatusText(detail.status)].join(" · ");
+  return el("details", { className: "reply-case-details", open: true },
+    el("summary", { className: "reply-case-summary" },
+      icon("cpu"), el("span", { text: summary }), icon("chevron-down", "chev")),
+    el("div", { className: "reply-case-body" },
+      turns.length ? el("div", { className: "case-progress-list" },
+        ...turns.map((entry) => el("div", { className: "case-progress-row case-turn" },
+          el("time", { text: formatShortTime(entry.at) }),
+          el("span", { text: entry.message }))))
+        : el("span", { className: "muted", text: "暂无中间输出" })));
+}
 
-  const details = el("details", { className: "reply-case-details", open: true });
-
-  const progressItems = (detail.progress || []).slice(0, 12);
-  details.append(
-    el(
-      "summary",
-      { className: "reply-case-summary" },
-      icon("cpu"),
-      el("span", { text: `回复详情 · ${summaryParts.join(" · ")}` }),
-      icon("chevron-down", "chev"),
-    ),
-    el(
-      "div",
-      { className: "reply-case-body" },
-      el(
-        "div",
-        { className: "case-stat-grid" },
-        el("div", { className: "case-stat" }, el("span", { text: "Case 状态" }), el("strong", { text: caseStatusText(running ? "running" : detail.status) })),
-        el("div", { className: "case-stat" }, el("span", { text: "使用模型" }), el("strong", { text: worker.model || "默认" })),
-        el("div", { className: "case-stat" }, el("span", { text: "Token / 费用" }), el("strong", { text: tokens > 0 ? `${numFmt.format(tokens)}${cost ? ` · ${cost}` : ""}` : "未记录" })),
-        worker.codexSessionId
-          ? el("div", { className: "case-stat" }, el("span", { text: "Codex Session" }), el("code", { className: "ellipsis", text: worker.codexSessionId }))
-          : null,
-      ),
-      detail.lastError
-        ? el("div", { className: "case-inline-error", text: `错误：${detail.lastError}` })
-        : null,
-      progressItems.length
-        ? el(
-          "div",
-          { className: "case-progress-list" },
-          el("div", { className: "case-progress-head", text: `执行进展（最近 ${progressItems.length} 条）` }),
-          ...progressItems.map((entry) =>
-            el(
-              "div",
-              { className: `case-progress-row level-${entry.level}` },
-              el("time", { text: formatShortTime(entry.at) }),
-              el("span", { text: entry.message }),
-            ),
-          ),
-        )
-        : null,
-      state.scoped ? null : el(
-        "div",
-        { className: "case-inline-actions" },
-        running
-          ? el(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-secondary btn-xs danger-text",
-              disabled: state.caseBusy,
-              onClick: () => { void handleCaseAction("stop"); },
-            },
-            icon("square"),
-            el("span", { text: "停止 Worker" }),
-          )
-          : el(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-secondary btn-xs",
-              disabled: state.caseBusy,
-              onClick: () => { void handleCaseAction("run"); },
-            },
-            icon("play"),
-            el("span", { text: "重新生成" }),
-          ),
-        !running
-          ? el(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-ghost btn-xs",
-              disabled: state.caseBusy,
-              onClick: () => { void handleCaseAction("clear"); },
-            },
-            icon("eraser"),
-            el("span", { text: "清空上下文" }),
-          )
-          : null,
-      ),
-    ),
-  );
-  return details;
+function renderCaseActions(detail) {
+  if (state.scoped || !detail) return null;
+  const running = detail.worker?.status === "running";
+  return el("div", { className: "case-inline-actions" },
+    el("button", { type: "button", className: "btn btn-secondary btn-xs",
+      disabled: state.caseBusy, text: running ? "停止 Worker" : "重新生成",
+      onClick: () => { void handleCaseAction(running ? "stop" : "run"); },
+    }),
+    !running ? el("button", { type: "button", className: "btn btn-ghost btn-xs",
+      disabled: state.caseBusy, text: "清空上下文",
+      onClick: () => { void handleCaseAction("clear"); },
+    }) : null);
 }
 
 function renderAiSessions() {
   if (state.activeTab !== "ai-sessions") return;
   const query = state.searchQuery.trim().toLowerCase();
   const visible = state.aiCases.filter((item) =>
-    !query || [item.title, item.model, caseStatusText(item.status)]
+    !query || [item.title, recordedModel(item.model), caseStatusText(item.status)]
       .some((text) => String(text || "").toLowerCase().includes(query)));
   listScroll.replaceChildren(...(visible.length ? visible.map((item) =>
     el("button", {
@@ -562,7 +475,7 @@ function renderAiSessions() {
         el("strong", { className: "ellipsis", text: item.title }),
         el("time", { text: formatShortTime(item.at) })),
       el("span", { className: "row-sub" },
-        el("span", { className: "ellipsis", text: [caseStatusText(item.status), item.model].filter(Boolean).join(" · ") })))),
+        el("span", { className: "ellipsis", text: [caseStatusText(item.status), recordedModel(item.model)].filter(Boolean).join(" · ") })))),
   ) : [el("div", { className: "list-empty" }, el("strong", { text: query ? "未找到相关 AI 会话" : "暂无 AI 会话" }))]));
 
   const selected = state.aiCases.find((item) => item.conversation === state.selectedCaseConversation);
@@ -583,7 +496,8 @@ function renderAiSessions() {
         }) : null),
       state.selectedCaseDetail
         ? renderCaseDetailsBlock(state.selectedCaseDetail)
-        : el("p", { className: "muted", text: selected ? "正在读取会话详情…" : "请选择一个 AI 会话" })),
+        : el("p", { className: "muted", text: selected ? "正在读取会话详情…" : "请选择一个 AI 会话" }),
+      renderCaseActions(state.selectedCaseDetail)),
   );
   hydrateIcons();
 }
@@ -640,7 +554,7 @@ function renderCaseLiveBar() {
     return;
   }
   caseLiveBar.hidden = false;
-  const latest = detail.progress?.[0]?.message || (running ? "Worker 正在分析消息并生成回复…" : detail.lastError);
+  const latest = running ? "正在生成回复…" : "可在 AI 会话中查看状态";
   caseLiveBar.className = `case-live-bar ${running ? "is-running" : "is-error"}`;
   caseLiveBar.replaceChildren(
     el(
@@ -1346,10 +1260,30 @@ async function handleSyncContacts() {
 }
 
 // Listen for top-bar account selection from parent Webot desktop shell
+async function openWorkspaceSettings(view) {
+  if (view === "ai-settings") {
+    await switchTab("ai-settings");
+  } else if (view === "conversation-settings") {
+    await switchTab("messages");
+    const conversation = [activeConversation(), ...state.conversations].find((item) =>
+      item && item.type !== "official");
+    if (!conversation) {
+      showToast("请先选择一个会话");
+      return;
+    }
+    if (state.selectedConvId !== conversation.id) await selectConversation(conversation.id);
+    workspace.classList.add("show-detail");
+    state.drawerOpen = true;
+    await loadConversationSettings();
+  }
+}
+
 window.addEventListener("message", (event) => {
-  if (event.origin !== location.origin) return;
+  if (event.origin !== location.origin || event.source !== window.parent) return;
   if (event.data?.type === "webot:select-account" && typeof event.data.key === "string") {
-    void switchAccount(event.data.key);
+    void switchAccount(event.data.key)
+      .then(() => openWorkspaceSettings(event.data.view))
+      .catch((error) => showToast(error.message, true));
   }
 });
 
@@ -1360,23 +1294,6 @@ document.querySelectorAll(".nav-tab").forEach((btn) => {
 
 newChatBtn.addEventListener("click", () => { void switchTab("contacts"); });
 $("empty-go-contacts").addEventListener("click", () => { void switchTab("contacts"); });
-workersToggle.addEventListener("click", async () => {
-  const account = activeAccount();
-  if (!account || state.workerToggleBusy) return;
-  state.workerToggleBusy = true;
-  renderAccountBar();
-  try {
-    const { paused } = await chatApi(account, "workers", { paused: !account.workersPaused }, "PUT");
-    await refreshAccountsMetadata();
-    showToast(paused ? "当前账号 Workers 已暂停" : "当前账号 Workers 已开启");
-  } catch (error) {
-    showToast(error.message, true);
-  } finally {
-    state.workerToggleBusy = false;
-    renderAccountBar();
-  }
-});
-
 $("empty-go-ai").addEventListener("click", () => { void switchTab("ai-settings"); });
 syncContactsBtn.addEventListener("click", () => { void handleSyncContacts(); });
 
@@ -1434,6 +1351,7 @@ async function bootstrap() {
     if (state.conversations.length && window.innerWidth > 720) {
       await selectConversation(state.conversations[0].id);
     }
+    await openWorkspaceSettings(workspaceParams.get("view"));
     setInterval(() => {
       if (document.hidden || state.sending) return;
       if (state.activeTab === "messages") {

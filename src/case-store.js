@@ -1215,10 +1215,16 @@ export class CaseStore {
     const item = this.caseRow(caseId);
     if (!item) return null;
     const session = this.workerSession(caseId);
+    const turns = session ? this.db.prepare(`
+      SELECT message, created_at AS at FROM progress
+      WHERE case_id=? AND run_count=? AND (level='live_public' OR (?=0 AND level='live'))
+      ORDER BY id DESC LIMIT 30
+    `).all(caseId, session.run_count, Number(scoped)).reverse() : [];
     if (scoped) {
       return {
         status: item.status,
         updatedAt: item.updated_at,
+        turns,
         lastError: item.last_error || session?.last_error ? "本次回复处理失败" : "",
         worker: session ? {
           status: session.status,
@@ -1236,6 +1242,7 @@ export class CaseStore {
       title: item.title,
       lastError: item.last_error || session?.last_error || "",
       updatedAt: item.updated_at,
+      turns,
       worker: session
         ? {
             status: session.status,

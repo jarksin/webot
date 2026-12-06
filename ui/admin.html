@@ -17,7 +17,7 @@
           <span class="brand-mark"><i data-lucide="message-square"></i></span>
           <div>
             <h1>Webot</h1>
-            <span>AI Workspace</span>
+            <span>AI 客服</span>
           </div>
         </div>
         <div id="header-account-switcher" class="header-account-switcher" aria-label="切换账号"></div>
@@ -25,15 +25,21 @@
           <button class="nav-item active" data-view="chat"><i data-lucide="message-square"></i><span>聊天</span></button>
           <button class="nav-item" data-view="captured"><i data-lucide="activity"></i><span>All Captured</span></button>
           <button class="nav-item" data-view="knowledge"><i data-lucide="book-open"></i><span>知识库</span></button>
-          <button class="nav-item" data-view="settings"><i data-lucide="settings"></i><span>账号设置</span></button>
         </nav>
       </div>
       <div class="header-actions">
-        <label id="worker-control" class="switch-control" title="开启或暂停 Case Worker">
+        <label id="worker-control" class="switch-control" title="开启或暂停本机所有账号的 Worker">
           <input id="worker-toggle" type="checkbox" data-action="workers-toggle">
           <span class="switch-track"><span class="switch-knob"></span></span>
           <span id="worker-label" class="switch-text">Workers</span>
         </label>
+        <details id="header-settings" class="header-settings">
+          <summary class="button secondary compact-button"><i data-lucide="settings"></i><span>设置</span></summary>
+          <div class="header-settings-menu">
+            <button type="button" class="nav-item" data-view="settings">管理账号</button>
+            <button type="button" class="nav-item" data-chat-open="conversation-settings">当前账号会话设置</button>
+          </div>
+        </details>
         <button class="button danger compact-button" id="discard-worker-queue" data-action="discard-queue" disabled title="关闭 Workers 后可丢弃全部排队任务">Discard (0)</button>
         <div class="service-state">
           <span id="service-dot" class="status-dot"></span>
