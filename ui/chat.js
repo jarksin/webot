@@ -171,6 +171,8 @@ const state = {
   savingAccountSettings: false,
   testingBackend: false,
   testResult: null,
+  kbBusy: false,
+  syncedContactAccounts: new Set(),
   sending: false,
   searchQuery: "",
   drafts: new Map(),
@@ -777,6 +779,9 @@ function renderContactsPane() {
       selectedId: state.selectedContactId,
       filter: state.contactFilter,
       query: state.searchQuery,
+      syncing: state.syncingContacts,
+      canSync: state.canSyncContacts,
+      onSync: () => { void handleSyncContacts(); },
       onSelect: (contact) => {
         state.selectedContactId = contact.id;
         workspace.classList.add("show-detail");
@@ -788,6 +793,9 @@ function renderContactsPane() {
       contact: currentContact,
       account,
       onStartChat: (contact) => { void startChatWithContact(contact); },
+      onBack: () => {
+        workspace.classList.remove("show-detail");
+      },
       onNotify: showToast,
     });
     hydrateIcons();
@@ -853,6 +861,7 @@ function renderSettingsPane() {
     saving: state.savingAccountSettings,
     testing: state.testingBackend,
     testResult: state.testResult,
+    kbBusy: state.kbBusy,
     onSave: async (change) => {
       state.savingAccountSettings = true;
       renderSettingsPane();
@@ -883,6 +892,43 @@ function renderSettingsPane() {
         renderSettingsPane();
         hydrateIcons();
       }
+    },
+    onSaveKbNote: async ({ file, title, content }) => {
+      state.kbBusy = true;
+      renderSettingsPane();
+      try {
+        await chatApi(activeAccount(), "kb", { op: "save", file, title, content }, "POST");
+        showToast("知识库文档已保存并生效");
+        await loadAccountSettings();
+      } catch (error) {
+        showToast(error.message, true);
+      } finally {
+        state.kbBusy = false;
+        renderSettingsPane();
+        hydrateIcons();
+      }
+    },
+    onDeleteKbNote: async (file) => {
+      state.kbBusy = true;
+      renderSettingsPane();
+      try {
+        await chatApi(activeAccount(), "kb", { op: "delete", file }, "POST");
+        showToast("知识文档已删除");
+        await loadAccountSettings();
+      } catch (error) {
+        showToast(error.message, true);
+      } finally {
+        state.kbBusy = false;
+        renderSettingsPane();
+        hydrateIcons();
+      }
+    },
+    onLoadKbNote: async (file) => {
+      const res = await chatApi(activeAccount(), "kb", { file });
+      return res.document || null;
+    },
+    onBack: () => {
+      void switchTab("messages");
     },
     onRefreshIcons: hydrateIcons,
   });
@@ -923,14 +969,33 @@ function applyTabLayout() {
 }
 
 async function switchTab(tab) {
-  if (state.activeTab === tab) return;
+  if (state.activeTab === tab) {
+    if (tab !== "ai-settings") workspace.classList.remove("show-detail");
+    return;
+  }
   state.activeTab = tab;
   state.searchQuery = "";
   searchInput.value = "";
   if (tab === "ai-settings") workspace.classList.add("show-detail");
+  else workspace.classList.remove("show-detail");
   applyTabLayout();
-  if (tab === "contacts") await loadContacts();
-  else if (tab === "ai-settings") await loadAccountSettings();
+  if (tab === "contacts") {
+    await loadContacts();
+    const account = activeAccount();
+    const key = accountKey(account);
+    if (
+      account &&
+      state.canSyncContacts &&
+      !state.syncingContacts &&
+      state.contacts.length <= 5 &&
+      !state.syncedContactAccounts.has(key)
+    ) {
+      state.syncedContactAccounts.add(key);
+      void handleSyncContacts();
+    }
+  } else if (tab === "ai-settings") {
+    await loadAccountSettings();
+  }
 }
 
 async function refreshAccountsMetadata() {
@@ -1187,7 +1252,7 @@ async function handleSyncContacts() {
   showToast("正在从网关同步通讯录，请稍候…");
   try {
     const res = await chatApi(activeAccount(), "sync-contacts", {}, "POST");
-    const first = res.synced?.results?.[0];
+    const first = res.synced?.sources?.[0] || res.synced?.results?.[0];
     showToast(first ? `通讯录同步完成：已同步 ${first.resolved || first.discovered || 0} 位联系人` : "通讯录同步完成");
     await loadContacts();
     await loadConversations();

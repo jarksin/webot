@@ -490,3 +490,90 @@ test("accounts isolate AGENTS.md, assistant backend, and knowledge base dynamica
   assert.equal(resetDoc.document.inherited, true);
   assert.equal(resetDoc.document.custom, false);
 });
+
+test("portal admin dynamically binds instances and scoped chat configures rules, AGENTS.md, and isolated KB", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-portal-dyn-"));
+  const adminToken = "admin-secret-token-".repeat(3);
+  const bindingToken = "binding-secret-token-".repeat(2);
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({ channels: ["pad"], caseManagement: { autoRun: false }, pad: { sources: [] } });
+  const app = new WebotApplication({
+    settingsStore, logger: quiet,
+    env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo", WEBOT_PORTAL_ADMIN_TOKEN: adminToken },
+  });
+  await app.initialize();
+  const web = createServer({ application: app, logger: quiet });
+  const base = await listen(web.server, t);
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const upsert = await fetch(`${base}/api/portal-admin/bindings/upsert`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      instanceId: "inst-alpha-0001",
+      selfId: "wxid_alpha",
+      product: "personal",
+      displayName: "销售客服号",
+      apiUrl: "http://127.0.0.1:1/api",
+      wsUrl: "ws://127.0.0.1:1/ws/wxid_alpha",
+      accessToken: "gw-token-1",
+      token: bindingToken,
+    }),
+  });
+  assert.equal(upsert.status, 200);
+  const scope = {
+    Authorization: `Bearer ${bindingToken}`,
+    "x-webot-instance": "inst-alpha-0001",
+    "x-webot-account": "wxid_alpha",
+    "x-webot-product": "personal",
+  };
+
+  // Update trigger rules & AGENTS.md through portal-chat settings
+  const putSettings = await fetch(`${base}/api/portal-chat/settings`, {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      change: {
+        mode: "antigravity",
+        autoRun: true,
+        autoSend: false,
+        rules: {
+          ignoreAllowlist: false,
+          groupMentionAnywhere: true,
+          triggerKeywords: "报价, 咨询",
+          allowedSenderIds: "wxid_vip1",
+        },
+        agentPolicy: "# 销售规则\n热情回复客户报价咨询。",
+      },
+    }),
+  });
+  assert.equal(putSettings.status, 200);
+  const s = await putSettings.json();
+  assert.equal(s.rules.ignoreAllowlist, false);
+  assert.deepEqual(s.rules.triggerKeywords, ["报价", "咨询"]);
+  assert.deepEqual(s.rules.allowedSenderIds, ["wxid_vip1"]);
+  assert.match(s.agentPolicy, /销售规则/);
+
+  // Save & list isolated account KB note
+  const saveKb = await fetch(`${base}/api/portal-chat/kb`, {
+    method: "POST",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({ op: "save", title: "价格表", content: "专业版 199 元/月" }),
+  });
+  assert.equal(saveKb.status, 200);
+  const kbBody = await saveKb.json();
+  assert.equal(kbBody.notes.length, 1);
+
+  // Remove binding disables the source
+  const rem = await fetch(`${base}/api/portal-admin/bindings/remove`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ instanceId: "inst-alpha-0001" }),
+  });
+  assert.equal(rem.status, 200);
+  const afterRemove = await fetch(`${base}/api/portal-chat/accounts`, { headers: scope });
+  assert.equal(afterRemove.status, 403);
+});

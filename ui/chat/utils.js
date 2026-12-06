@@ -1,15 +1,15 @@
 export const MODE_META = {
   antigravity: {
     label: "Antigravity CLI",
-    portalLabel: "基础模型试用（Antigravity）",
-    desc: "免配置开箱即用，使用服务端 Antigravity 基础模型生成回复",
-    badge: "默认试用",
+    portalLabel: "内置 AI 引擎（免费试用）",
+    desc: "开箱即用，无需自备密钥即可体验智能客服、自动触发与个性化知识库",
+    badge: "免费试用",
   },
   "openai-compatible": {
     label: "API Key（OpenAI 兼容）",
-    portalLabel: "自带 API Key（OpenAI 兼容）",
-    desc: "接入 OpenAI、DeepSeek、通义千问、Gemini 等兼容接口，无平台试用限制",
-    badge: "BYOK",
+    portalLabel: "自有 API Key（支持全系高级模型）",
+    desc: "自由接入 GPT-5 / Claude / DeepSeek / Gemini / 通义千问等各类高级模型",
+    badge: "高级模型",
   },
   codex: {
     label: "本机 Codex",

@@ -45,6 +45,7 @@ const DIRECTORY_DETAIL_BATCH_SIZE = 20;
 // A cold gateway contact page also resolves names and can take tens of seconds.
 const DIRECTORY_REQUEST_TIMEOUT_MS = 180_000;
 const PAD_BUSINESS_REQUEST_GAP_MS = 10_000;
+const PAD_DIRECTORY_REQUEST_GAP_MS = 1_500;
 const DIRECTORY_MAX_LIST_PAGES = 20;
 
 function validChatToken(expected, provided) {
@@ -82,8 +83,17 @@ function connectorSignature(config) {
     stateDir: config.stateDir,
     assistantWorkingDirectory: config.assistant.workingDirectory,
     pad: {
-      ...config.pad,
-      sources: (config.pad?.sources || []).map(({ assistant, knowledgeBase, ...rest }) => rest),
+      requireWriteConfirmation: config.pad?.requireWriteConfirmation,
+      sources: (config.pad?.sources || []).map((source) => ({
+        id: source.id,
+        selfId: source.selfId,
+        enabled: source.enabled,
+        wsUrl: source.wsUrl,
+        apiUrl: source.apiUrl,
+        accessToken: source.accessToken,
+        accessTokenEnv: source.accessTokenEnv,
+        accessTokenFile: source.accessTokenFile,
+      })),
     },
     telegram: config.telegram,
     xianyu: config.xianyu,
@@ -290,13 +300,182 @@ export class WebotApplication {
     };
   }
 
-  portalBindings() {
+  dynamicPortalBindings() {
+    if (!this.caseStore) return [];
     try {
-      const parsed = JSON.parse(this.env.WEBOT_PORTAL_BINDINGS || "[]");
+      const parsed = JSON.parse(this.caseStore.runtimeSetting("portal_dynamic_bindings", "[]"));
       return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
+  }
+
+  portalBindings() {
+    let staticList = [];
+    try {
+      const parsed = JSON.parse(this.env.WEBOT_PORTAL_BINDINGS || "[]");
+      staticList = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      staticList = [];
+    }
+    const merged = new Map();
+    for (const item of staticList) {
+      if (item?.instanceId) merged.set(item.instanceId, item);
+    }
+    for (const item of this.dynamicPortalBindings()) {
+      if (item?.instanceId) merged.set(item.instanceId, item);
+    }
+    return [...merged.values()];
+  }
+
+  accountKnowledgeDir(sourceId) {
+    const id = String(sourceId || "").trim();
+    if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+      throw new Error(`invalid source id for knowledge base: ${id || "<empty>"}`);
+    }
+    return path.join(this.config.dataDir, "kb", "accounts", id);
+  }
+
+  accountKnowledgeBase(sourceId) {
+    const source = this.padSourceFor(this.config, sourceId);
+    const localDir = source?.knowledgeBase?.localDir
+      ? path.resolve(source.knowledgeBase.localDir)
+      : this.accountKnowledgeDir(sourceId);
+    return new KnowledgeBaseCloud(
+      {
+        ...this.config.knowledgeBase,
+        enabled: true,
+        localDir,
+        requireApproved: false,
+      },
+      this.logger,
+      this.fetch,
+    );
+  }
+
+  async upsertPortalBinding(input = {}) {
+    const instanceId = String(input.instanceId || "").trim();
+    const selfId = String(input.selfId || "").trim();
+    const product = String(input.product || "").trim();
+    const displayName = String(input.displayName || "").trim() || selfId;
+    const apiUrl = String(input.apiUrl || "").trim().replace(/\/+$/, "");
+    const wsUrl = String(input.wsUrl || "").trim();
+    const accessToken = String(input.accessToken || "").trim();
+    const token = String(input.token || "").trim();
+    if (
+      !instanceId ||
+      !selfId ||
+      !["personal", "wecom"].includes(product) ||
+      !apiUrl ||
+      !wsUrl ||
+      !accessToken ||
+      token.length < 32
+    ) {
+      throw new Error("Portal 绑定参数无效");
+    }
+    const existingBinding = this.portalBindings().find((item) => item.instanceId === instanceId);
+    const current = this.settingsStore.current();
+    const existingSources = Array.isArray(current.pad?.sources) ? [...current.pad.sources] : [];
+    const matchedBySelf = existingSources.find(
+      (item) =>
+        (existingBinding && item.id === existingBinding.sourceId) ||
+        String(item.selfId || "").toLowerCase() === selfId.toLowerCase(),
+    );
+    const sourceId = existingBinding?.sourceId ||
+      matchedBySelf?.id ||
+      `portal-${instanceId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12)}`;
+    const defaultKbDir = this.accountKnowledgeDir(sourceId);
+    const baseSource = matchedBySelf || {
+      id: sourceId,
+      displayName,
+      selfId,
+      enabled: true,
+      apiUrl,
+      wsUrl,
+      accessToken,
+      ignoreAllowlist: true,
+      groupMentionAnywhere: true,
+      keywordOnly: false,
+      allowlistOnly: false,
+      allowSelf: false,
+      allowedSenderIds: [],
+      allowedChatIds: [],
+      blockedSenderIds: [],
+      blockedChatIds: [],
+      triggerKeywords: ["webot"],
+      botNames: [displayName, "Webot"],
+      assistant: {
+        autoRun: false,
+        autoSend: false,
+      },
+      knowledgeBase: {
+        enabled: true,
+        localDir: defaultKbDir,
+        requireApproved: false,
+      },
+    };
+    const nextSource = {
+      ...baseSource,
+      id: sourceId,
+      displayName,
+      selfId,
+      enabled: true,
+      apiUrl,
+      wsUrl,
+      accessToken,
+      accessTokenFile: "",
+      knowledgeBase: {
+        enabled: true,
+        localDir: defaultKbDir,
+        requireApproved: false,
+        ...(baseSource.knowledgeBase || {}),
+      },
+    };
+    const nextSources = matchedBySelf
+      ? existingSources.map((item) => (item.id === matchedBySelf.id ? nextSource : item))
+      : [...existingSources, nextSource];
+    const channels = [...new Set([...(current.channels || [...this.config.channels]), "pad"])];
+    const nextDynamic = this.dynamicPortalBindings().filter((item) => item.instanceId !== instanceId);
+    nextDynamic.push({
+      instanceId,
+      sourceId,
+      selfId,
+      product,
+      token,
+      ...(input.trialLimit != null ? { trialLimit: Number(input.trialLimit) } : {}),
+    });
+    this.caseStore.setRuntimeSetting("portal_dynamic_bindings", JSON.stringify(nextDynamic));
+    await this.updateSettings({
+      channels,
+      pad: {
+        ...(current.pad || {}),
+        sources: nextSources,
+      },
+    });
+    return { instanceId, sourceId, selfId, product, enabled: true };
+  }
+
+  async removePortalBinding(instanceId) {
+    const id = String(instanceId || "").trim();
+    if (!id) throw new Error("missing instanceId");
+    const existing = this.portalBindings().find((item) => item.instanceId === id);
+    const nextDynamic = this.dynamicPortalBindings().filter((item) => item.instanceId !== id);
+    this.caseStore.setRuntimeSetting("portal_dynamic_bindings", JSON.stringify(nextDynamic));
+    if (existing?.sourceId) {
+      const current = this.settingsStore.current();
+      const sources = Array.isArray(current.pad?.sources) ? current.pad.sources : [];
+      if (sources.some((source) => source.id === existing.sourceId)) {
+        await this.updateSettings({
+          pad: {
+            ...(current.pad || {}),
+            sources: sources.map((source) =>
+              source.id === existing.sourceId ? { ...source, enabled: false } : source,
+            ),
+          },
+        });
+      }
+    }
+    return { instanceId: id, removed: true };
   }
 
   portalBindingForAccount(account) {
@@ -867,7 +1046,7 @@ export class WebotApplication {
       }
       let lastRequestAt = 0;
       const request = async (pathname, body, label) => {
-        const wait = PAD_BUSINESS_REQUEST_GAP_MS -
+        const wait = PAD_DIRECTORY_REQUEST_GAP_MS -
           (Date.now() - lastRequestAt);
         if (lastRequestAt && wait > 0) await sleep(wait);
         lastRequestAt = Date.now();
@@ -931,6 +1110,7 @@ export class WebotApplication {
           .filter(isDirectoryContactId),
       ])];
       const entries = [];
+      let imported = 0;
       for (
         let index = 0;
         index < requestedIds.length;
@@ -943,12 +1123,13 @@ export class WebotApplication {
         const body = await request("/v1/contacts/detail", {
           userName: batch.join(","),
         }, "contact detail");
-        entries.push(...directoryEntriesFromContacts(body, source.id));
+        const resolvedBatch = directoryEntriesFromContacts(body, source.id);
+        entries.push(...resolvedBatch);
+        const syncedAt = Date.now();
+        imported += this.caseStore.importDirectory(
+          resolvedBatch.map((entry) => ({ ...entry, lastSeen: syncedAt })),
+        );
       }
-      const syncedAt = Date.now();
-      const syncedEntries = entries.map(
-        (entry) => ({ ...entry, lastSeen: syncedAt }),
-      );
       const stale = existingIdentities
         .filter((entry) => !isDirectoryContactId(entry.entity_id))
         .map((entry) => entry.entity_id);
@@ -960,7 +1141,7 @@ export class WebotApplication {
         resolved: entries.length,
         named: entries.filter((entry) => entry.displayName).length,
         removed,
-        imported: this.caseStore.importDirectory(syncedEntries),
+        imported,
       });
     }
     return {

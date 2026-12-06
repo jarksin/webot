@@ -201,7 +201,7 @@ export class ChatWorkspace {
       exhausted: limit === 0 || used >= limit,
       model,
       rechargeUrl: binding?.rechargeUrl || portal.rechargeUrl || "",
-      rechargeHint: portal.rechargeHint || "免费试用额度已用尽，请配置自有 API Key 或联系充值扩容",
+      rechargeHint: portal.rechargeHint || "试用已达上限，请配置自有 API Key 或联系升级方案继续使用",
     };
   }
 
@@ -541,6 +541,62 @@ export class ChatWorkspace {
       throw chatError(400, "不支持的 AI 后端");
     }
 
+    if (action === "kb") {
+      if (account.transport !== "pad") throw chatError(400, "当前渠道暂不支持专属知识库");
+      const kb = this.app.accountKnowledgeBase(account.id);
+      if (input.op === "save") {
+        const rawTitle = String(input.title || "").trim();
+        const rawBody = String(input.content || "").trim();
+        if (!rawBody) throw chatError(400, "请填写知识库文档内容");
+        const safeSlug = String(input.file || "")
+          .trim()
+          .replace(/^\/+/, "") ||
+          `${(rawTitle || "note").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "note"}-${Date.now().toString(36)}.md`;
+        const file = safeSlug.endsWith(".md") ? safeSlug : `${safeSlug}.md`;
+        const hasFrontmatter = /^---\s*\n[\s\S]*?\n---/.test(rawBody);
+        const fullContent = hasFrontmatter
+          ? rawBody
+          : `---\napproved: true\naudience: public\n---\n${rawTitle && !rawBody.startsWith("#") ? `# ${rawTitle}\n\n` : ""}${rawBody}\n`;
+        const doc = await kb.writeDocument(file, fullContent);
+        // Ensure this account's knowledgeBase points to its isolated directory and is enabled
+        const current = this.app.settingsStore.current();
+        const sources = Array.isArray(current.pad?.sources) ? current.pad.sources : [];
+        const target = sources.find((s) => s.id === account.id);
+        if (target && (!target.knowledgeBase?.localDir || target.knowledgeBase?.enabled === false)) {
+          await this.app.updateSettings({
+            pad: {
+              ...(current.pad || {}),
+              sources: sources.map((s) =>
+                s.id === account.id
+                  ? {
+                      ...s,
+                      knowledgeBase: {
+                        ...(s.knowledgeBase || {}),
+                        enabled: true,
+                        localDir: kb.config.localDir,
+                        requireApproved: false,
+                      },
+                    }
+                  : s,
+              ),
+            },
+          });
+        }
+        return { document: doc, notes: await kb.listDocuments() };
+      }
+      if (input.op === "delete") {
+        const file = String(input.file || "").trim();
+        if (!file) throw chatError(400, "请指定要删除的文档");
+        await kb.deleteDocument(file);
+        return { deleted: file, notes: await kb.listDocuments() };
+      }
+      if (input.file) {
+        return { document: await kb.readDocument(String(input.file)) };
+      }
+      const notes = await kb.listDocuments().catch(() => []);
+      return { notes };
+    }
+
     if (action === "settings" && input.change !== undefined) {
       const change = input.change;
       if (!change || typeof change !== "object" || Array.isArray(change)) {
@@ -548,8 +604,32 @@ export class ChatWorkspace {
       }
       const existing = this.overrides(account, conversation);
       const settings = {};
+      const parseStringList = (val) => Array.isArray(val)
+        ? [...new Set(val.map((item) => String(item || "").trim()).filter(Boolean))]
+        : [...new Set(String(val || "").split(/[,;\n]+/).map((item) => item.trim()).filter(Boolean))];
+      let sourcePatch = null;
+      let agentPolicyUpdate;
       for (const [key, value] of Object.entries(change)) {
         if (key === "clearLlmApiKey") continue;
+        if (!conversation && key === "rules" && value && typeof value === "object" && !Array.isArray(value)) {
+          sourcePatch ||= {};
+          for (const boolKey of ["ignoreAllowlist", "groupMentionAnywhere", "keywordOnly", "allowlistOnly", "autoAcceptFriends", "autoReceiveRedPackets"]) {
+            if (typeof value[boolKey] === "boolean") sourcePatch[boolKey] = value[boolKey];
+          }
+          for (const listKey of ["allowedSenderIds", "allowedChatIds", "blockedSenderIds", "blockedChatIds", "triggerKeywords", "botNames"]) {
+            if (value[listKey] !== undefined) sourcePatch[listKey] = parseStringList(value[listKey]);
+          }
+          continue;
+        }
+        if (!conversation && key === "kbEnabled" && typeof value === "boolean") {
+          sourcePatch ||= {};
+          sourcePatch.kbEnabled = value;
+          continue;
+        }
+        if (!conversation && key === "agentPolicy" && typeof value === "string" && value.length <= 64000) {
+          agentPolicyUpdate = value;
+          continue;
+        }
         if (value === null || value === "") continue;
         if (key === "mode" && ALL_MODES.includes(value) ||
           ["autoRun", "autoSend"].includes(key) && typeof value === "boolean" ||
@@ -577,7 +657,7 @@ export class ChatWorkspace {
         ...settings,
       };
       if (scopedAccount && !PORTAL_MODES.includes(effective.mode)) {
-        throw chatError(400, "Portal 客服仅支持 Antigravity 基础模型试用或自带 API Key 后端");
+        throw chatError(400, "Portal 客服支持平台免费试用模型或自带 API Key 高级模型");
       }
       if (effective.mode === "openai-compatible") {
         const hasKey = Boolean(effective.llmApiKey || this.app.config.assistant.llmApiKey);
@@ -585,6 +665,39 @@ export class ChatWorkspace {
         if (!hasKey || !hasModel) {
           throw chatError(409, "请配置 API Key 和模型名称");
         }
+      }
+      if (sourcePatch && account.transport === "pad") {
+        const current = this.app.settingsStore.current();
+        const sources = Array.isArray(current.pad?.sources) ? current.pad.sources : [];
+        const { kbEnabled, ...ruleFields } = sourcePatch;
+        if (sources.some((s) => s.id === account.id)) {
+          await this.app.updateSettings({
+            pad: {
+              ...(current.pad || {}),
+              sources: sources.map((s) =>
+                s.id === account.id
+                  ? {
+                      ...s,
+                      ...ruleFields,
+                      ...(kbEnabled !== undefined
+                        ? {
+                            knowledgeBase: {
+                              ...(s.knowledgeBase || {}),
+                              enabled: kbEnabled,
+                              localDir: s.knowledgeBase?.localDir || this.app.accountKnowledgeDir(account.id),
+                              requireApproved: false,
+                            },
+                          }
+                        : {}),
+                    }
+                  : s,
+              ),
+            },
+          });
+        }
+      }
+      if (agentPolicyUpdate !== undefined && account.transport === "pad") {
+        await this.app.saveAgentDocument(agentPolicyUpdate, "", account.id);
       }
       this.app.caseStore.setRuntimeSetting(chatSettingKey(account, conversation), JSON.stringify(settings));
     }
@@ -599,6 +712,37 @@ export class ChatWorkspace {
       }
       const { assistant } = this.app.config;
       const trial = this.trialStatus(account, binding);
+      let rules = null;
+      let agentPolicy = "";
+      let knowledge = null;
+      if (!conversation && account.transport === "pad") {
+        const source = this.app.padSourceFor(this.app.config, account.id);
+        if (source) {
+          rules = {
+            ignoreAllowlist: Boolean(source.ignoreAllowlist),
+            groupMentionAnywhere: Boolean(source.groupMentionAnywhere),
+            keywordOnly: Boolean(source.keywordOnly),
+            allowlistOnly: Boolean(source.allowlistOnly),
+            autoAcceptFriends: Boolean(source.autoAcceptFriends),
+            autoReceiveRedPackets: Boolean(source.autoReceiveRedPackets),
+            allowedSenderIds: [...(source.allowedSenderIds || [])],
+            allowedChatIds: [...(source.allowedChatIds || [])],
+            blockedSenderIds: [...(source.blockedSenderIds || [])],
+            blockedChatIds: [...(source.blockedChatIds || [])],
+            triggerKeywords: [...(source.triggerKeywords || [])],
+            botNames: [...(source.botNames || [])],
+          };
+          const kbEffective = this.app.knowledgeConfigFor(this.app.config, { transport: "pad", sourceId: account.id });
+          const notes = await this.app.accountKnowledgeBase(account.id).listDocuments().catch(() => []);
+          knowledge = {
+            enabled: Boolean(kbEffective.enabled),
+            noteCount: notes.length,
+            notes,
+          };
+        }
+        const doc = await this.app.agentDocument(account.id).catch(() => null);
+        agentPolicy = doc?.content || "";
+      }
       return {
         scoped: Boolean(scopedAccount),
         overrides,
@@ -620,6 +764,9 @@ export class ChatWorkspace {
           agyModel: binding ? trial.model : assistant.agyModel,
         },
         trial,
+        ...(rules ? { rules } : {}),
+        ...(knowledge ? { knowledge } : {}),
+        ...(!conversation ? { agentPolicy } : {}),
         modes: scopedAccount ? PORTAL_MODES : ALL_MODES,
       };
     }

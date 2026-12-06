@@ -14,8 +14,13 @@ export function renderAccountSettingsView(container, {
   saving,
   testing,
   testResult,
+  kbBusy,
   onSave,
   onTest,
+  onSaveKbNote,
+  onDeleteKbNote,
+  onLoadKbNote,
+  onBack,
   onRefreshIcons,
 }) {
   if (!account) {
@@ -42,7 +47,17 @@ export function renderAccountSettingsView(container, {
     return;
   }
 
-  const { scoped, overrides = {}, effective = {}, globalDefaults = {}, trial = {}, modes = [] } = state;
+  const {
+    scoped,
+    overrides = {},
+    effective = {},
+    globalDefaults = {},
+    trial = {},
+    rules = null,
+    knowledge = null,
+    agentPolicy = "",
+    modes = [],
+  } = state;
   const effState = !effective.autoRun ? "manual" : effective.autoSend ? "auto" : "draft";
   const badge = channelBadge(account);
 
@@ -146,13 +161,8 @@ export function renderAccountSettingsView(container, {
   }
 
   function buildTrialBanner() {
-    const used = Number(trial.used || 0);
-    const limit = Number(trial.limit || 0);
-    const remaining = Number(trial.remaining || 0);
-    const percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100;
     const exhausted = Boolean(trial.exhausted);
-    const low = !exhausted && limit > 0 && remaining <= Math.max(5, Math.ceil(limit * 0.2));
-    const tone = exhausted ? "danger" : low ? "warn" : "ok";
+    const tone = exhausted ? "danger" : "ok";
 
     return el(
       "div",
@@ -164,28 +174,17 @@ export function renderAccountSettingsView(container, {
           "div",
           { className: "trial-title" },
           icon("sparkles"),
-          el("strong", { text: "Antigravity 基础模型免费试用" }),
-          el("span", { className: `pill ${exhausted ? "red" : low ? "amber" : "blue"}`, text: trial.model || "基础模型" }),
+          el("strong", { text: "内置 AI 客服引擎 · 免费试用" }),
+          el("span", { className: `pill ${exhausted ? "red" : "blue"}`, text: exhausted ? "需升级/配置 Key" : "开箱可用" }),
         ),
-        el(
-          "div",
-          { className: "trial-numbers" },
-          el("strong", { text: exhausted ? "试用额度已用尽" : `剩余 ${remaining} 次` }),
-          el("span", { text: `已用 ${used} / ${limit}` }),
-        ),
-      ),
-      el(
-        "div",
-        { className: "trial-bar" },
-        el("div", { className: "trial-bar-fill", style: { width: `${percent}%` } }),
       ),
       el(
         "div",
         { className: "trial-foot" },
         el("p", {
           text: exhausted
-            ? (trial.rechargeHint || "免费试用额度已用尽，请配置您自己的 API Key 或充值扩容后继续使用。")
-            : "默认使用平台 Antigravity 基础模型免费体验 AI 客服；达到额度上限后可无缝切换自有 API Key 或充值扩容。",
+            ? (trial.rechargeHint || "试用已达上限，请配置自有 API Key 接入高级模型或联系升级方案。")
+            : "免费试用即可体验智能回复、多模式触发与个性化知识库；随时可切换自有 API Key 接入 GPT / Claude / DeepSeek / Gemini 等各类高级模型。",
         }),
         el(
           "div",
@@ -203,7 +202,7 @@ export function renderAccountSettingsView(container, {
               },
             },
             icon("key-round"),
-            el("span", { text: "配置自有 API Key" }),
+            el("span", { text: "接入自有高级模型 Key" }),
           ),
           trial.rechargeUrl
             ? el(
@@ -215,7 +214,7 @@ export function renderAccountSettingsView(container, {
                 rel: "noopener noreferrer",
               },
               icon("credit-card"),
-              el("span", { text: "充值扩容" }),
+              el("span", { text: "升级方案" }),
             )
             : null,
         ),
@@ -400,6 +399,193 @@ export function renderAccountSettingsView(container, {
   buildBackendCards();
   buildBackendDetail();
 
+  // Trigger & filtering rules inputs (account-scoped)
+  const makeSwitch = (label, desc, checked) => {
+    const input = el("input", { type: "checkbox", checked });
+    const row = el(
+      "label",
+      { className: "rule-switch-row" },
+      el("span", { className: "rule-switch-copy" }, el("strong", { text: label }), el("small", { text: desc })),
+      el("span", { className: "rule-switch" }, input, el("i")),
+    );
+    return { input, row };
+  };
+  const ruleIgnoreAllowlist = makeSwitch(
+    "全量私聊自动响应",
+    "允许回复所有个人私聊消息（公众号、系统消息与黑名单仍自动过滤）",
+    rules ? Boolean(rules.ignoreAllowlist) : true,
+  );
+  const ruleGroupMention = makeSwitch(
+    "任意群聊 @ 自动触发",
+    "在未屏蔽的任意群聊中被 @ 或命中触发词时自动回复",
+    rules ? Boolean(rules.groupMentionAnywhere) : true,
+  );
+  const ruleKeywordOnly = makeSwitch(
+    "仅触发词唤醒",
+    "私聊与群聊均需包含下方触发词才触发 AI，不响应普通闲聊",
+    rules ? Boolean(rules.keywordOnly) : false,
+  );
+  const ruleAllowlistOnly = makeSwitch(
+    "严格白名单模式",
+    "仅回复下方白名单中的私聊用户与群聊，未列入的会话保持静默",
+    rules ? Boolean(rules.allowlistOnly) : false,
+  );
+  const ruleAutoFriends = makeSwitch(
+    "自动通过好友申请",
+    "收到新好友验证时自动通过并发送自然欢迎语",
+    rules ? Boolean(rules.autoAcceptFriends) : false,
+  );
+  const triggersInput = el("input", {
+    className: "input",
+    value: (rules?.triggerKeywords || []).join(", "),
+    placeholder: "例如：客服, 咨询, 报价, webot（逗号分隔）",
+  });
+  const botNamesInput = el("input", {
+    className: "input",
+    value: (rules?.botNames || []).join(", "),
+    placeholder: "例如：小助手, 售后客服（群内称呼触发）",
+  });
+  const allowedSendersInput = el("textarea", {
+    className: "input textarea",
+    rows: 2,
+    value: (rules?.allowedSenderIds || []).join("\n"),
+    placeholder: "每行一个 wxid（留空表示不限制）",
+  });
+  const allowedGroupsInput = el("textarea", {
+    className: "input textarea",
+    rows: 2,
+    value: (rules?.allowedChatIds || []).join("\n"),
+    placeholder: "每行一个群聊 ID（@chatroom）",
+  });
+  const blockedSendersInput = el("textarea", {
+    className: "input textarea",
+    rows: 2,
+    value: (rules?.blockedSenderIds || []).join("\n"),
+    placeholder: "屏蔽用户 wxid，每行一个",
+  });
+  const blockedGroupsInput = el("textarea", {
+    className: "input textarea",
+    rows: 2,
+    value: (rules?.blockedChatIds || []).join("\n"),
+    placeholder: "屏蔽群聊 ID，每行一个",
+  });
+  const agentPolicyInput = el("textarea", {
+    className: "input textarea",
+    rows: 4,
+    value: agentPolicy || "",
+    maxLength: 64000,
+    placeholder: "可选：为当前实例编写专属 AGENTS.md 业务规范（例如：销售报价口径、研发排查流程、转人工规则）。留空则使用默认策略。",
+  });
+  const kbEnabledSwitch = makeSwitch(
+    "启用当前实例个性化知识库",
+    "AI 生成回复前自动检索下方文档，精准回答价格、产品参数与售后政策",
+    knowledge ? Boolean(knowledge.enabled) : true,
+  );
+  const kbTitleInput = el("input", {
+    className: "input",
+    placeholder: "文档标题，例如：产品套餐与报价说明",
+  });
+  const kbContentInput = el("textarea", {
+    className: "input textarea",
+    rows: 4,
+    placeholder: "填写 Markdown 或纯文本业务资料、常见 FAQ、话术规范…",
+  });
+  let editingKbFile = "";
+  const kbEditorWrap = el("div", { className: "kb-inline-editor", hidden: true });
+  const kbSaveBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-primary btn-sm",
+      disabled: Boolean(kbBusy),
+      onClick: async () => {
+        if (!kbContentInput.value.trim()) {
+          feedbackEl.className = "settings-feedback is-error";
+          feedbackEl.textContent = "请填写知识库文档内容";
+          return;
+        }
+        feedbackEl.textContent = "";
+        await onSaveKbNote?.({
+          file: editingKbFile,
+          title: kbTitleInput.value.trim(),
+          content: kbContentInput.value.trim(),
+        });
+      },
+    },
+    icon("save"),
+    el("span", { text: kbBusy ? "保存中…" : "保存知识文档" }),
+  );
+  const kbCancelBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      onClick: () => {
+        editingKbFile = "";
+        kbTitleInput.value = "";
+        kbContentInput.value = "";
+        kbEditorWrap.hidden = true;
+      },
+      text: "取消",
+    },
+  );
+  kbEditorWrap.append(
+    el("div", { className: "form-row" }, el("label", { text: "知识标题" }), kbTitleInput),
+    el("div", { className: "form-row" }, el("label", { text: "知识正文（支持 Markdown）" }), kbContentInput),
+    el("div", { className: "kb-editor-actions" }, kbCancelBtn, kbSaveBtn),
+  );
+
+  const kbNotesList = el(
+    "div",
+    { className: "kb-notes-list" },
+    ...(knowledge?.notes?.length
+      ? knowledge.notes.map((note) =>
+        el(
+          "div",
+          { className: "kb-note-row" },
+          el(
+            "div",
+            { className: "kb-note-copy" },
+            el("strong", { text: note.title || note.file }),
+            el("small", { text: note.excerpt || note.file }),
+          ),
+          el(
+            "div",
+            { className: "kb-note-actions" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-xs",
+                onClick: async () => {
+                  const full = await onLoadKbNote?.(note.file);
+                  editingKbFile = note.file;
+                  kbTitleInput.value = full?.title || note.title || "";
+                  kbContentInput.value = String(full?.content || "").replace(/^---\s*\n[\s\S]*?\n---\s*\n?/, "");
+                  kbEditorWrap.hidden = false;
+                  kbContentInput.focus();
+                },
+                text: "编辑",
+              },
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-xs danger-text",
+                onClick: async () => {
+                  if (!window.confirm(`确定删除知识文档「${note.title || note.file}」吗？`)) return;
+                  await onDeleteKbNote?.(note.file);
+                },
+                text: "删除",
+              },
+            ),
+          ),
+        ),
+      )
+      : [el("p", { className: "field-hint", text: "当前实例尚未添加知识文档，点击「新建知识条」即可录入专属 FAQ 或产品资料。" })]),
+  );
+
   const submitSave = async (event) => {
     event?.preventDefault();
     const change = {
@@ -413,6 +599,25 @@ export function renderAccountSettingsView(container, {
       change.llmBaseUrl = baseUrlInput.value.trim() || null;
       if (apiKeyInput.value.trim()) change.llmApiKey = apiKeyInput.value.trim();
       if (clearApiKey) change.clearLlmApiKey = true;
+    }
+    if (rules) {
+      change.rules = {
+        ignoreAllowlist: ruleIgnoreAllowlist.input.checked,
+        groupMentionAnywhere: ruleGroupMention.input.checked,
+        keywordOnly: ruleKeywordOnly.input.checked,
+        allowlistOnly: ruleAllowlistOnly.input.checked,
+        autoAcceptFriends: ruleAutoFriends.input.checked,
+        triggerKeywords: triggersInput.value,
+        botNames: botNamesInput.value,
+        allowedSenderIds: allowedSendersInput.value,
+        allowedChatIds: allowedGroupsInput.value,
+        blockedSenderIds: blockedSendersInput.value,
+        blockedChatIds: blockedGroupsInput.value,
+      };
+      change.agentPolicy = agentPolicyInput.value;
+    }
+    if (knowledge) {
+      change.kbEnabled = kbEnabledSwitch.input.checked;
     }
     feedbackEl.textContent = "";
     try {
@@ -432,6 +637,14 @@ export function renderAccountSettingsView(container, {
       el(
         "div",
         { className: "settings-header-title" },
+        onBack
+          ? el(
+            "button",
+            { type: "button", className: "btn btn-ghost btn-sm mobile-only", onClick: () => onBack() },
+            icon("arrow-left"),
+            el("span", { text: "返回消息" }),
+          )
+          : null,
         el("h1", { text: "AI 自动客服配置" }),
         el(
           "div",
@@ -488,24 +701,64 @@ export function renderAccountSettingsView(container, {
       el(
         "div",
         { className: "settings-section-head" },
-        el("h2", { text: "2. AI 后端与模型" }),
+        el("h2", { text: "2. AI 后端与高级模型" }),
         el("p", {
           text: scoped
-            ? "默认提供 Antigravity 基础模型免费试用；额度用尽后可随时填写自有 API Key 或充值扩容。"
-            : "为当前账号选择独立的 AI 驱动引擎，支持本机 Codex、Antigravity CLI 或任意 OpenAI 兼容 API Key。",
+            ? "支持免费试用开箱即用，也可随时切换自有 API Key 接入 GPT、Claude、DeepSeek、Gemini 等各类高级模型。"
+            : "为当前账号选择独立的 AI 驱动引擎，支持本机 Codex、Antigravity CLI 或任意 OpenAI 兼容高级模型。",
         }),
       ),
       backendCardsWrap,
       backendDetailEl,
     ),
+    rules
+      ? el(
+        "section",
+        { className: "settings-section" },
+        el(
+          "div",
+          { className: "settings-section-head" },
+          el("h2", { text: "3. 自动触发与过滤规则" }),
+          el("p", { text: "灵活控制私聊、群聊 @、触发词唤醒以及白名单/黑名单范围，支持不同角色实例独立生效。" }),
+        ),
+        el(
+          "div",
+          { className: "rules-switch-grid" },
+          ruleIgnoreAllowlist.row,
+          ruleGroupMention.row,
+          ruleKeywordOnly.row,
+          ruleAllowlistOnly.row,
+          ruleAutoFriends.row,
+        ),
+        el(
+          "div",
+          { className: "form-grid two" },
+          el("div", { className: "form-row" }, el("label", { text: "群聊/私聊触发词" }), triggersInput),
+          el("div", { className: "form-row" }, el("label", { text: "机器人称呼（被叫到自动触发）" }), botNamesInput),
+        ),
+        el(
+          "details",
+          { className: "rules-advanced-fold" },
+          el("summary", { text: "高级白名单与黑名单设置（按 wxid / 群聊 ID 精确控制）" }),
+          el(
+            "div",
+            { className: "form-grid two rules-advanced-body" },
+            el("div", { className: "form-row" }, el("label", { text: "私聊白名单 wxid" }), allowedSendersInput),
+            el("div", { className: "form-row" }, el("label", { text: "指定监听群聊 ID" }), allowedGroupsInput),
+            el("div", { className: "form-row" }, el("label", { text: "屏蔽用户 wxid" }), blockedSendersInput),
+            el("div", { className: "form-row" }, el("label", { text: "屏蔽群聊 ID" }), blockedGroupsInput),
+          ),
+        ),
+      )
+      : null,
     el(
       "section",
       { className: "settings-section" },
       el(
         "div",
         { className: "settings-section-head" },
-        el("h2", { text: "3. 客服人设与回复指令" }),
-        el("p", { text: "编写角色设定、常见问答规范或转人工条件，AI 回复时会优先遵循。" }),
+        el("h2", { text: rules ? "4. 客服人设与专属规则（AGENTS.md）" : "3. 客服人设与回复指令" }),
+        el("p", { text: "定义角色身份、话术语气与转人工规范，不同账号可独立配置（如销售顾问 / 售后支持）。" }),
       ),
       el(
         "div",
@@ -530,7 +783,50 @@ export function renderAccountSettingsView(container, {
         }),
       ),
       promptInput,
+      rules
+        ? el(
+          "div",
+          { className: "form-row" },
+          el("label", { text: "账号专属业务策略（AGENTS.md，可选）" }),
+          agentPolicyInput,
+        )
+        : null,
     ),
+    knowledge
+      ? el(
+        "section",
+        { className: "settings-section" },
+        el(
+          "div",
+          { className: "settings-section-head kb-head-row" },
+          el(
+            "div",
+            {},
+            el("h2", { text: "5. 个性化知识库" }),
+            el("p", { text: "上传或录入该账号专属的产品资料、报价与常见问答，AI 自动检索精准回复，与其他账号完全隔离。" }),
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: () => {
+                editingKbFile = "";
+                kbTitleInput.value = "";
+                kbContentInput.value = "";
+                kbEditorWrap.hidden = false;
+                kbTitleInput.focus();
+              },
+            },
+            icon("plus"),
+            el("span", { text: "新建知识条" }),
+          ),
+        ),
+        kbEnabledSwitch.row,
+        kbEditorWrap,
+        kbNotesList,
+      )
+      : null,
   );
 
   container.replaceChildren(el("div", { className: "settings-scroll" }, form));

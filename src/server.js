@@ -110,7 +110,34 @@ export function createServer({
         return;
       }
 
-      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|send|test-backend|draft-action|case-action)$/);
+      if (url.pathname.startsWith("/api/portal-admin/") && application) {
+        if (!localRequest(request)) {
+          respond(response, 403, { ok: false, error: "local access only" });
+          return;
+        }
+        const expected = String(application.env?.WEBOT_PORTAL_ADMIN_TOKEN || "");
+        const provided = String(request.headers.authorization || "").replace(/^Bearer /, "");
+        const left = Buffer.from(expected);
+        const right = Buffer.from(provided);
+        if (expected.length < 32 || left.length !== right.length || !timingSafeEqual(left, right)) {
+          respond(response, 403, { ok: false, error: "portal admin unauthorized" });
+          return;
+        }
+        if (request.method === "POST" && url.pathname === "/api/portal-admin/bindings/upsert") {
+          const body = JSON.parse((await readBody(request, 64 * 1024)).toString("utf8"));
+          respond(response, 200, { ok: true, binding: await application.upsertPortalBinding(body) });
+          return;
+        }
+        if (request.method === "POST" && url.pathname === "/api/portal-admin/bindings/remove") {
+          const body = JSON.parse((await readBody(request, 16 * 1024)).toString("utf8"));
+          respond(response, 200, { ok: true, ...(await application.removePortalBinding(body.instanceId)) });
+          return;
+        }
+        respond(response, 404, { ok: false, error: "not found" });
+        return;
+      }
+
+      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|kb|send|test-backend|draft-action|case-action)$/);
       if (chat && application) {
         const [, prefix, action] = chat;
         const portal = prefix === "api/portal-chat";
@@ -135,6 +162,7 @@ export function createServer({
           }
           const postActions = new Set(["send", "sync-contacts", "test-backend", "draft-action", "case-action"]);
           const write = (postActions.has(action) && request.method === "POST") ||
+            (action === "kb" && request.method === "POST") ||
             (action === "settings" && request.method === "PUT");
           if (!write && (request.method !== "GET" || assets[action] || postActions.has(action))) {
             respond(response, 405, { ok: false, error: "method not allowed" });

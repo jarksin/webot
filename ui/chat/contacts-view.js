@@ -5,6 +5,9 @@ export function renderContactList(container, {
   selectedId,
   filter,
   query,
+  syncing,
+  canSync,
+  onSync,
   onSelect,
 }) {
   const normalizedQuery = query.trim().toLowerCase();
@@ -21,8 +24,27 @@ export function renderContactList(container, {
         "div",
         { className: "list-empty" },
         icon("users", "empty-ico"),
-        el("strong", { text: normalizedQuery ? "未找到匹配的联系人" : "暂无联系人" }),
-        el("p", { text: normalizedQuery ? "尝试换个关键词或 wxid 搜索" : "点击右上角「同步」拉取微信通讯录，或等待新消息自动收录" }),
+        el("strong", { text: syncing ? "正在同步通讯录…" : normalizedQuery ? "未找到匹配的联系人" : "暂无联系人" }),
+        el("p", {
+          text: syncing
+            ? "正在从微信网关分批拉取好友与群聊，稍后自动展示"
+            : normalizedQuery
+              ? "尝试换个关键词或 wxid 搜索"
+              : "点击下方按钮从微信网关拉取全部好友与群聊",
+        }),
+        canSync && !normalizedQuery
+          ? el(
+            "button",
+            {
+              type: "button",
+              className: `btn btn-primary btn-sm${syncing ? " is-spinning" : ""}`,
+              disabled: syncing,
+              onClick: () => onSync?.(),
+            },
+            icon("refresh-cw"),
+            el("span", { text: syncing ? "同步中…" : "立即同步通讯录" }),
+          )
+          : null,
       ),
     );
     return;
@@ -81,6 +103,7 @@ export function renderContactProfile(container, {
   contact,
   account,
   onStartChat,
+  onBack,
   onNotify,
 }) {
   if (!contact) {
@@ -117,6 +140,18 @@ export function renderContactProfile(container, {
   const card = el(
     "div",
     { className: "profile-stage" },
+    onBack
+      ? el(
+        "div",
+        { className: "mobile-stage-bar mobile-only" },
+        el(
+          "button",
+          { type: "button", className: "btn btn-ghost btn-sm", onClick: () => onBack() },
+          icon("arrow-left"),
+          el("span", { text: "返回通讯录" }),
+        ),
+      )
+      : null,
     el(
       "div",
       { className: "profile-card" },
