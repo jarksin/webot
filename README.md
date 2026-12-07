@@ -303,6 +303,7 @@ Codex continuations are reset; chat histories and credential files are retained.
 Keep configuration and credentials outside the repository.
 
 Webot runs the native Codex app-server with its model instructions and tools.
+To continue the same native thread in Webot and the desktop, configure **共享 Codex App Server** in **聊天设置** and connect the desktop to that same local backend. Separate backend processes cannot share an active writer. See [shared backend setup and rollback](docs/architecture.md).
 It passes the instance policy and trusted requester metadata into each turn.
 System Prompt is empty by default. Ordinary replies use
 natural text or Markdown. JSON envelopes are reserved for attachment delivery,

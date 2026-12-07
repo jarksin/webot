@@ -1238,6 +1238,7 @@ function assistantMarkup() {
           ${field("历史轮数", "assistant-history", assistant.historyTurns, { type: "number" })}
           ${field("Worker 超时（毫秒）", "assistant-timeout", assistant.timeoutMs, { type: "number", note: "0 表示不限制" })}
           ${field("Codex 可执行文件", "assistant-codex-bin", assistant.codexBin || codex.binary, { full: true })}
+          ${field("共享 Codex App Server", "assistant-codex-app-server", assistant.codexAppServerUrl || "", { full: true, note: "可选，本机 ws://127.0.0.1:端口。与桌面端使用同一后端，留空使用独立进程。" })}
           ${field("Codex 配置文件路径", "assistant-codex-config-file", codexConfigFile(assistant.codexHome || codex.home), { full: true })}
           ${field("工作目录", "assistant-working-directory", assistant.workingDirectory || effective.workingDirectory, { full: true })}
           ${field("Case 会话存储路径", "case-session-directory", caseManagement.sessionDirectory || status.stateDir || "", { full: true, note: "保存 Case 历史；支持 ~/。更改后等待 Worker 空闲再迁移，旧目录保留备份。" })}
@@ -1586,6 +1587,7 @@ function readAssistantForm() {
     webhookToken: document.querySelector("#assistant-webhook-token").value,
     systemPrompt: document.querySelector("#assistant-prompt").value,
     codexBin: document.querySelector("#assistant-codex-bin").value.trim(),
+    codexAppServerUrl: document.querySelector("#assistant-codex-app-server").value.trim(),
     codexHome: codexHomeFromConfigFile(document.querySelector("#assistant-codex-config-file").value),
     workingDirectory: document.querySelector("#assistant-working-directory").value.trim(),
     selfCodexModel: document.querySelector("#assistant-self-codex-model").value.trim(),

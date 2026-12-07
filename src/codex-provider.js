@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { assistantConfigForMessage } from "./assistant-routing.js";
 import { runCodexAppServer } from "./codex-app-server.js";
+import { sharedServerURL } from "./codex-shared-server.js";
 import { modelImages } from "./inbound-images.js";
 import {
   cachedFilePath,
@@ -253,6 +254,7 @@ export function codexRuntimeStatus(config = {}, env = process.env) {
   } catch {}
   return {
     binary,
+    appServerUrl: sharedServerURL(config.codexAppServerUrl),
     binaryReady,
     home: files.home,
     configFile: files.configFile,

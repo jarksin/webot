@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import { SharedAppServerClient } from "./codex-shared-server.js";
 import { codexImageInput } from "./inbound-images.js";
 import {
   codexRuntimeStatus,
@@ -156,6 +158,7 @@ export async function runCodexAppServer(config, request) {
   let failTurn;
   let aborted = false;
   let activeTurnId = "";
+  let submissionStarted = false;
   let threadId = "";
   let itemDelivery = Promise.resolve();
   const deliveredItems = new Set();
@@ -163,6 +166,8 @@ export async function runCodexAppServer(config, request) {
     completeTurn = resolve;
     failTurn = reject;
   });
+  // A resume/connection error can occur before the turn completion is awaited.
+  completion.catch(() => {});
   const deliverItem = (text) => {
     const value = clean(text);
     if (!value || deliveredItems.has(value)) return;
@@ -173,7 +178,13 @@ export async function runCodexAppServer(config, request) {
       );
     }
   };
-  const client = new AppServerClient({
+  const Client = runtime.appServerUrl ? SharedAppServerClient : AppServerClient;
+  const client = new Client({
+    url: runtime.appServerUrl,
+    expectedHome: runtime.home,
+    ownsServerRequest: message => message.params?.threadId === threadId &&
+      message.params?.turnId === activeTurnId,
+    signal: request.signal,
     binary: resolveCodexBin(config),
     cwd: runtime.effective.workingDirectory,
     env: childEnvironment(config),
@@ -181,6 +192,7 @@ export async function runCodexAppServer(config, request) {
       const params = message.params || {};
       if (
         message.method === "item/completed" &&
+        params.threadId === threadId &&
         params.turnId === activeTurnId &&
         params.item?.type === "agentMessage"
       ) {
@@ -197,7 +209,8 @@ export async function runCodexAppServer(config, request) {
       if (
         message.method === "error" &&
         params.willRetry !== true &&
-        (!params.turnId || params.turnId === activeTurnId)
+        params.threadId === threadId &&
+        params.turnId === activeTurnId
       ) {
         failTurn(
           new Error(
@@ -209,6 +222,7 @@ export async function runCodexAppServer(config, request) {
       }
     },
     onClose(error) {
+      if (submissionStarted) error.code = "WEBOT_CODEX_OUTCOME_UNKNOWN";
       failTurn(error);
     },
   });
@@ -245,9 +259,22 @@ export async function runCodexAppServer(config, request) {
     if (aborted) throw new Error("Codex worker stopped");
     threadId = clean(thread?.thread?.id) || clean(request.sessionId);
     if (!threadId) throw new Error("Codex app-server returned no thread id");
+    if (runtime.appServerUrl) {
+      let status = thread?.thread?.status;
+      while (status?.type === "active") {
+        request.signal?.throwIfAborted();
+        if (timeoutMs > 0 && Date.now() - runStartedAt >= timeoutMs) {
+          throw new Error("Codex timed out waiting for the desktop turn to finish");
+        }
+        await delay(500, undefined, { signal: request.signal });
+        const read = await client.request("thread/read", { threadId, includeTurns: false });
+        status = read?.thread?.status;
+      }
+    }
     if (clean(request.title)) {
       await client.request("thread/name/set", { threadId, name: clean(request.title) });
     }
+    submissionStarted = true;
     const started = await client.request("turn/start", {
       threadId,
       input: codexImageInput(request.prompt, request.images),
@@ -333,6 +360,12 @@ export async function runCodexAppServer(config, request) {
       model: runtime.effective.model,
       effort: runtime.effective.reasoningEffort,
     };
+  } catch (error) {
+    if (/already has an active writer|already has a live local writer/i.test(error.message)) {
+      error.message = "Codex 会话被另一个后端占用。桌面端和 Webot 必须连接同一个共享 App Server；未创建分支或重放任务。";
+    }
+    if (submissionStarted && !completed) error.code = "WEBOT_CODEX_OUTCOME_UNKNOWN";
+    throw error;
   } finally {
     request.signal?.removeEventListener("abort", abort);
     clearTimeout(timeout);

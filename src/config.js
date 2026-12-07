@@ -3,6 +3,7 @@ import os from "node:os";
 import { loadPadSources } from "./ingress-sources.js";
 import { loadTelegramSources } from "./telegram-sources.js";
 import { loadXianyuSources } from "./xianyu-sources.js";
+import { sharedServerURL } from "./codex-shared-server.js";
 
 function integer(value, fallback) {
   const parsed = Number.parseInt(value, 10);
@@ -190,6 +191,7 @@ export function loadConfig(env = process.env, settings = {}) {
         assistantSettings.codexBin,
         env.WEBOT_CODEX_BIN || "",
       ),
+      codexAppServerUrl: sharedServerURL(value(assistantSettings.codexAppServerUrl, env.WEBOT_CODEX_APP_SERVER_URL || "")),
       codexHome: value(
         assistantSettings.codexHome,
         env.WEBOT_CODEX_HOME || env.CODEX_HOME || path.join(os.homedir(), ".codex"),

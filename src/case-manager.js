@@ -64,6 +64,7 @@ function normalizedProviderResult(value) {
 }
 
 export function transientProviderFailure(error) {
+  if (error?.code === "WEBOT_CODEX_OUTCOME_UNKNOWN") return false;
   const text = String(error?.message || error || "");
   if (/\bcodex_config_changed\b|\b409\s+Conflict\b/i.test(text)) return false;
   if (/usage limit|rate limit|quota|insufficient_quota/i.test(text)) return false;
