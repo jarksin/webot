@@ -136,6 +136,8 @@ const messageInput = $("message-input");
 const sendBtn = $("send-btn");
 const composerStatus = $("composer-status");
 const draftBanner = $("draft-banner");
+const draftStatus = $("draft-status");
+const draftActions = $("draft-actions");
 const draftTextEl = $("draft-text");
 const draftBadge = $("draft-badge");
 const contactsStage = $("contacts-stage");
@@ -159,6 +161,7 @@ const state = {
   hasMoreMessages: false,
   draft: "",
   draftDetail: null,
+  draftActionId: null,
   caseDetail: null,
   aiCases: [],
   selectedCaseConversation: "",
@@ -462,7 +465,7 @@ function copySessionValue(label, value) {
 function renderSessionDrafts(detail) {
   const drafts = detail.drafts || [];
   const pending = drafts.find((draft) => draft.status === "draft");
-  const labels = { sent: "已发送", draft: "待审核", discarded: "已忽略", superseded: "已取消" };
+  const labels = { sent: "已发送", sending: "发送中", draft: "待审核", discarded: "已忽略", superseded: "已取消" };
   return el("section", { className: "session-drafts" },
     el("div", { className: "session-section-head" }, el("h2", { text: "AI 回复" }),
       el("span", { className: "muted", text: `${drafts.length} 条回复记录` })),
@@ -789,11 +792,21 @@ function renderTimeline(scrollToEnd = false) {
 
   messagesEl.replaceChildren(...nodes);
   olderBtn.hidden = !state.hasMoreMessages;
-  draftBanner.hidden = isOfficial || !state.draft;
-  draftTextEl.textContent = state.draft || "";
+  renderDraftBanner();
   renderCaseLiveBar();
   hydrateIcons();
   if (scrollToEnd) timeline.scrollTop = timeline.scrollHeight;
+}
+
+function renderDraftBanner() {
+  const draft = state.draftDetail;
+  draftBanner.hidden = !draft;
+  if (!draft) return;
+  draftTextEl.textContent = draft.text;
+  draftActions.hidden = draft.sending || state.draftActionId === draft.id;
+  draftStatus.textContent = draft.sending ? "AI 回复发送中…" :
+    state.draftActionId === draft.id ? "正在处理回复…" :
+    draft.sendFailed ? "AI 回复未发送，可重试" : "AI 建议回复（待人工确认）";
 }
 
 function updateComposerState() {
@@ -1271,7 +1284,8 @@ async function handleSendMessage(event) {
 }
 
 async function handleDraftAction(action) {
-  if (!state.selectedConvId) return;
+  const draft = state.draftDetail;
+  if (!state.selectedConvId || !draft || draft.sending || state.draftActionId !== null) return;
   if (action === "edit") {
     messageInput.value = state.draft;
     state.drafts.set(composeDraftKey(), state.draft);
@@ -1279,9 +1293,12 @@ async function handleDraftAction(action) {
     messageInput.focus();
     return;
   }
+  state.draftActionId = draft.id;
+  renderDraftBanner();
   try {
     const res = await chatApi(activeAccount(), "draft-action", {
       conversation: state.selectedConvId,
+      draftId: draft.id,
       action,
     }, "POST");
     showToast(action === "send" ? (res.dryRun ? "草稿演练发送完成" : "AI 草稿已发送") : "已忽略该草稿");
@@ -1289,6 +1306,9 @@ async function handleDraftAction(action) {
     await loadConversations();
   } catch (error) {
     showToast(error.message, true);
+  } finally {
+    state.draftActionId = null;
+    renderDraftBanner();
   }
 }
 

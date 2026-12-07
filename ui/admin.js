@@ -304,6 +304,7 @@ function caseStatusLabel(value) {
     failed: "失败",
     stopped: "已停止",
     draft: "草稿",
+    sending: "发送中",
     sent: "已发送",
   }[value] || value || "未运行";
 }
@@ -489,8 +490,8 @@ function renderCaseDetail(item) {
             </summary>
             <div class="case-panel-body">
               <div class="draft-actions">
-                <span>${draft.sent_at ? `发送于 ${time(draft.sent_at)}` : "尚未发送"}</span>
-                ${draft.status !== "sent" ? `<button class="button primary" data-action="send-draft" data-case-id="${escapeHtml(item.case_id)}" data-draft-id="${Number(draft.id)}"><i data-lucide="send"></i><span>发送</span></button>` : ""}
+                <span>${draft.sent_at ? `发送于 ${time(draft.sent_at)}` : draft.status === "sending" ? "等待发送确认" : "尚未发送"}</span>
+                ${draft.status === "draft" ? `<button class="button primary" data-action="send-draft" data-case-id="${escapeHtml(item.case_id)}" data-draft-id="${Number(draft.id)}"><i data-lucide="send"></i><span>发送</span></button>` : ""}
               </div>
               <div class="draft-text"><span class="draft-done-marker">[done]</span>${escapeHtml(draft.text)}</div>
             </div>

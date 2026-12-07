@@ -101,6 +101,7 @@ export class CaseManager {
     hydratePadMedia = async (message) => message,
     afterOwnerRun = null,
     chatSettingsForMessage = () => ({}),
+    draftSends = new Map(),
     quotaQuery,
     logger = console,
   }) {
@@ -117,6 +118,7 @@ export class CaseManager {
     this.logger = logger;
     this.running = new Map();
     this.runPromises = new Map();
+    this.draftSends = draftSends;
     this.queue = [];
     this.rerun = new Set();
     this.forced = new Set();
@@ -144,7 +146,7 @@ export class CaseManager {
   }
 
   idle() {
-    return this.active === 0 && this.queue.length === 0 &&
+    return this.active === 0 && this.draftSends.size === 0 && this.queue.length === 0 &&
       this.rerun.size === 0 && this.batchTimers.size === 0 && !this.draining;
   }
 
@@ -912,7 +914,6 @@ export class CaseManager {
           try {
             await this.sendDraft(caseId, draftId);
           } catch (error) {
-            this.caseStore.markDraftError(caseId, draftId, error.message);
             this.caseStore.finishRun(
               caseId,
               "draft_ready",
@@ -990,15 +991,30 @@ export class CaseManager {
     }
   }
 
-  async sendDraft(caseId, draftId) {
-    return this.sendDraftWithOptions(caseId, draftId);
+  draftSending(caseId, draftId) {
+    return this.draftSends.has(`${caseId}:${draftId}`);
   }
 
-  async sendDraftWithOptions(caseId, draftId, options = {}) {
+  sendDraft(caseId, draftId, options = {}) {
+    const key = `${caseId}:${draftId}`;
+    const existing = this.draftSends.get(key);
+    if (existing) return existing;
+    const operation = this.deliverDraft(caseId, draftId, options)
+      .catch((error) => {
+        this.caseStore.markDraftError(caseId, draftId, error.message);
+        throw error;
+      })
+      .finally(() => this.draftSends.delete(key));
+    this.draftSends.set(key, operation);
+    return operation;
+  }
+
+  async deliverDraft(caseId, draftId, options) {
     const draft = this.caseStore.draft(caseId, draftId);
     if (!draft) throw new Error("draft not found");
     if (draft.status === "sent") return { alreadySent: true };
     if (draft.status === "superseded") return { superseded: true };
+    if (draft.status === "discarded") return { discarded: true };
     const target = draft.trigger_message_id
       ? this.caseStore.messageByRowId(caseId, draft.trigger_message_id)
       : this.caseStore.latestMessage(caseId);
@@ -1052,7 +1068,7 @@ export class CaseManager {
                   draft.output_session_name || this.outputSessionName(caseId),
               },
             );
-            await this.sendDraftWithOptions(caseId, fallbackDraftId, {
+            await this.sendDraft(caseId, fallbackDraftId, {
               allowOversizeFallback: false,
             });
             error.fallbackDraftId = fallbackDraftId;

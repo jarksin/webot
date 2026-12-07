@@ -693,6 +693,7 @@ export class WebotApplication {
       requesterAccess: accessForMessage,
       hydratePadMedia: (message) => this.hydratePadMedia(message),
       chatSettingsForMessage: (message) => this.chats.forMessage(message),
+      draftSends: this.caseManager?.draftSends,
       afterOwnerRun: (context) => this.sourceActivator.activate(context),
       logger: this.logger,
     });
@@ -970,6 +971,9 @@ export class WebotApplication {
   caseDetail(caseId, options) {
     const detail = this.caseStore.detail(caseId, options);
     if (!detail) return null;
+    for (const draft of detail.drafts) {
+      if (this.caseManager?.draftSending(caseId, draft.id)) draft.status = "sending";
+    }
     detail.scheduledRunAt = Number(this.caseStore.runtimeSetting(`group_worker_due:${caseId}`, "0"));
     try {
       const message = this.caseStore.latestMessage(caseId)?.message || {};

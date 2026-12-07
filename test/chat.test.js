@@ -155,6 +155,8 @@ test("local Pad self-chat sends use the saved model and prompt and deduplicate g
   const messageId = "18446744073709551615";
   const replyId = "18446744073709551614";
   const outboundTexts = [];
+  const clearReplyStarted = Promise.withResolvers();
+  const clearReplyReceipt = Promise.withResolvers();
   await settingsStore.save({
     channels: ["pad"],
     assistant: { mode: "codex", codexBin: binary, codexHome: directory, selfCodexModel: "self-default" },
@@ -168,6 +170,10 @@ test("local Pad self-chat sends use the saved model and prompt and deduplicate g
       assert.equal(url, "http://pad.test/v1/messages/send-text");
       outboundTexts.push(JSON.parse(options.body).content);
       const nativeId = [messageId, replyId, "44"][outboundTexts.length - 1];
+      if (nativeId === "44") {
+        clearReplyStarted.resolve();
+        await clearReplyReceipt.promise;
+      }
       return new Response(`{"Success":true,"Data":{"new_message_id":${nativeId}}}`);
     },
   });
@@ -220,8 +226,29 @@ test("local Pad self-chat sends use the saved model and prompt and deduplicate g
   app.caseStore.setRuntimeSetting(`assistant_model:${caseId}`, "temporary-model");
   assert.equal(app.caseDetail(caseId).nextRuntime.model, "temporary-model");
   const [clear] = normalizePadEnvelope({ data: [{ ...echo, NewMsgId: "43", Content: "/clear" }] }, source);
-  assert.equal((await receive(clear)).command, "clear");
+  const cleared = receive(clear);
+  await Promise.race([clearReplyStarted.promise, cleared]);
+  try {
+    const query = new URLSearchParams({ transport: "pad", sourceId: "small", conversation });
+    const { draftDetail } = await (await fetch(`${base}/chat/messages?${query}`)).json();
+    assert.equal(draftDetail.sending, true);
+    assert.equal(app.caseDetail(caseId).drafts[0].status, "sending");
+    assert.equal(app.caseManager.idle(), false);
+    const discarded = await write("draft-action", "POST", { action: "discard", draftId: draftDetail.id });
+    assert.equal(discarded.status, 409);
+
+    const sendAgain = app.caseManager.sendDraft(caseId, draftDetail.id);
+    assert.equal(app.caseManager.sendDraft(caseId, draftDetail.id), sendAgain);
+    clearReplyReceipt.resolve();
+    await sendAgain;
+    assert.deepEqual(await app.caseManager.sendDraft(caseId, draftDetail.id), { alreadySent: true });
+  } finally {
+    clearReplyReceipt.resolve();
+    assert.equal((await cleared).command, "clear");
+  }
   const [confirmation] = app.caseStore.drafts(caseId);
+  assert.equal(outboundTexts.length, 3);
+  assert.equal(confirmation.status, "sent");
   assert.equal(confirmation.model, "conversation-model");
   assert.match(confirmation.text, /已恢复默认模型：conversation-model/);
 });

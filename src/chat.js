@@ -344,6 +344,9 @@ export class ChatWorkspace {
       if (!conversation) throw chatError(400, "请选择 AI 会话");
       const detail = this.app.caseStore.chatConversationCase(account, conversation, protocol, Boolean(scopedAccount));
       if (!detail) throw chatError(404, "当前会话暂无关联 Case");
+      for (const draft of detail.drafts || []) {
+        if (this.app.caseManager.draftSending(detail.caseId, draft.id)) draft.status = "sending";
+      }
       return { caseDetail: detail };
     }
 
@@ -359,6 +362,9 @@ export class ChatWorkspace {
       const draftDetail = !input.before && !isOfficial
         ? this.app.caseStore.chatDraftDetail(account, conversation, protocol)
         : null;
+      if (draftDetail) {
+        draftDetail.sending = this.app.caseManager.draftSending(draftDetail.caseId, draftDetail.id);
+      }
       const caseDetail = !input.before && !isOfficial
         ? this.app.caseStore.chatConversationCase(account, conversation, protocol, Boolean(scopedAccount))
         : null;
@@ -416,7 +422,13 @@ export class ChatWorkspace {
       if (!conversation) throw chatError(400, "请选择会话");
       const draftDetail = this.app.caseStore.chatDraftDetail(account, conversation, protocol);
       if (!draftDetail) throw chatError(404, "当前会话没有待处理的 AI 草稿");
+      if (input.draftId !== undefined && input.draftId !== draftDetail.id) {
+        throw chatError(409, "草稿已更新，请刷新会话后再操作");
+      }
       if (input.action === "discard") {
+        if (this.app.caseManager.draftSending(draftDetail.caseId, draftDetail.id)) {
+          throw chatError(409, "回复正在发送");
+        }
         this.app.caseStore.discardChatDraft(draftDetail.caseId, draftDetail.id);
         return { discarded: true };
       }

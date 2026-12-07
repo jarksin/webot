@@ -1122,7 +1122,8 @@ export class CaseStore {
 
   chatDraftDetail(account, conversationId, protocol) {
     return this.db.prepare(`
-      SELECT d.id, d.case_id AS caseId, d.text, d.model, d.created_at AS createdAt FROM drafts d
+      SELECT d.id, d.case_id AS caseId, d.text, d.model, d.created_at AS createdAt,
+        d.error!='' AS sendFailed FROM drafts d
       JOIN messages m ON m.id=d.trigger_message_id AND m.case_id=d.case_id
       JOIN synced_messages s ON s.source_id=m.source_id AND s.message_id=m.message_id
       WHERE d.status='draft' AND d.text!='' AND s.source_id=? AND s.conversation_id=?
