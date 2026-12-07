@@ -538,17 +538,18 @@ function renderAiSessions() {
           type: "button", className: "btn btn-ghost btn-sm mobile-only", text: "返回列表",
           onClick: () => workspace.classList.remove("show-detail"),
         }),
-        el("h1", { text: selected?.title || "AI 会话" }),
-        selected ? el("button", { type: "button", className: "btn btn-ghost btn-sm", text: "AI 配置",
-          onClick: () => { void toggleDrawer(); },
-        }) : null,
+        el("h1", { className: "ellipsis", text: selected?.title || "AI 会话" }),
         selected ? el("button", {
           type: "button", className: "btn btn-secondary btn-sm", text: "查看消息",
           onClick: async () => {
             await switchTab("messages");
             await selectConversation(selected.conversation);
           },
-        }) : null),
+        }) : null,
+        selected ? el("button", {
+          type: "button", className: "icon-btn", title: "AI 配置", "aria-label": "AI 配置",
+          onClick: () => { void toggleDrawer(); },
+        }, icon("more-horizontal")) : null),
       state.selectedCaseDetail ? el("div", { className: "session-content" },
         el("div", { className: "session-identifiers" },
           copySessionValue("聊天 ID", selected?.peer),

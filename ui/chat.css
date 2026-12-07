@@ -1467,8 +1467,9 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 }
 
 .ai-session-detail { overflow: auto; padding: 24px; }
-.ai-session-header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
-.ai-session-header h1 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 20px; }
+.ai-session-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.ai-session-header h1 { flex: 1; min-width: 0; margin: 0; font-size: 20px; }
+.ai-session-header > button { flex-shrink: 0; }
 .ai-session-detail .reply-case-details { max-width: 760px; }
 
 /* AI session overview: identity, current failure and reply cards. */
