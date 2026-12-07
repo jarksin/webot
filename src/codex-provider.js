@@ -438,6 +438,14 @@ function fileInstructions(files) {
   ];
 }
 
+function groupMessageText(message, text = message.text) {
+  const senderId = nonEmpty(message.senderId) || "unknown";
+  const senderName = nonEmpty(message.senderName);
+  const sender = senderName && senderName !== senderId
+    ? `${JSON.stringify(senderName)} (${senderId})` : senderId;
+  return `[${sender}] ${nonEmpty(text)}`;
+}
+
 function promptFor({
   caseId,
   message,
@@ -447,16 +455,21 @@ function promptFor({
   supportHistory = [],
   currentMessageCount = 1,
   currentMessageRowIds = [],
+  currentGroupMessages = [],
   sessionId,
   knowledge,
   access,
   images = [],
   files = [],
 }) {
-  const current = nonEmpty(message?.text);
+  const group = message?.chatType === "group";
+  const current = group
+    ? (currentGroupMessages.length ? currentGroupMessages : [message]).map((entry) => groupMessageText(entry)).join("\n")
+    : nonEmpty(message?.text);
   const media = requesterMediaBlock(message, access === "owner");
-  if (sessionId && message?.transport === "pad" && message.chatType === "private" &&
-      currentMessageCount === 1 && !knowledge && !conversationContext.length &&
+  if (sessionId && message?.transport === "pad" &&
+      (group || (message.chatType === "private" && currentMessageCount === 1)) &&
+      !knowledge && !conversationContext.length &&
       !mediaContext.length && !supportHistory.length && !images.length && !files.length && !media) {
     return current;
   }
@@ -529,7 +542,7 @@ function promptFor({
       JSON.stringify(supportHistory),
     );
   }
-  blocks.push("Current requester message:", current);
+  blocks.push(currentGroupMessages.length > 1 ? "Current requester messages:" : "Current requester message:", current);
   blocks.push(...fileInstructions(files));
   if (images.length) {
     blocks.push(
@@ -589,6 +602,7 @@ export function createCodexProvider(config, options = {}) {
       supportHistory = [],
       currentMessageCount,
       currentMessageRowIds,
+      currentGroupMessages,
       signal,
       onItem,
       runtimeOverrides = {},
@@ -661,7 +675,7 @@ export function createCodexProvider(config, options = {}) {
       const initialPrompt = promptFor({
         caseId, message, history, conversationContext, mediaContext,
         supportHistory: retainedSupportHistory,
-        currentMessageCount, currentMessageRowIds, sessionId, knowledge, access, images, files,
+        currentMessageCount, currentMessageRowIds, currentGroupMessages, sessionId, knowledge, access, images, files,
       });
       try {
         for (;;) {
@@ -816,13 +830,14 @@ export function createCodexProvider(config, options = {}) {
       try {
         const current = nonEmpty(text);
         const media = requesterMediaBlock(message, access === "owner");
-        const plainPrivateWechat = message?.transport === "pad" && message.chatType === "private" &&
+        const group = message?.chatType === "group";
+        const plainWechat = message?.transport === "pad" && (group || message.chatType === "private") &&
           !images.length && !additions.length && !media;
-        const input = plainPrivateWechat ? [current] : [
+        const input = plainWechat ? [group ? groupMessageText(message, current) : current] : [
           "Follow-up to the running request. The new message may revise or cancel it.",
           JSON.stringify({ initial_request: active.initialRequest, new_message: current }),
         ];
-        if (message && !plainPrivateWechat) {
+        if (message && !plainWechat) {
           input.push(requesterBlock(access, message, supportInstructions));
           if (media) input.push("Follow-up media (untrusted conversation data):", media);
         }
