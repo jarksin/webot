@@ -1,3 +1,4 @@
+import { caseIdFor } from "./case-store.js";
 import { recordChatOutbound } from "./chat.js";
 import path from "node:path";
 import { isConversationConversion } from "./inbound-files.js";
@@ -128,6 +129,7 @@ export class CaseManager {
     this.draining = false;
     this.idleDrain = null;
     this.batchTimers = new Map();
+    this.desktopFollowups = new Map();
   }
 
   paused() {
@@ -298,6 +300,35 @@ export class CaseManager {
     return assistantConfigForMessage(this.config.assistant, message, this.chatSettingsForMessage(message));
   }
 
+  async tryDesktopGroupFollowup(message, decision, policy) {
+    if (message.transport !== "pad" || message.chatType !== "group" ||
+        !String(message.text || "").trim() || message.attachments?.length || message.reference ||
+        this.paused() || this.draining || typeof this.provider.steerDesktop !== "function") return null;
+    const owner = this.requesterAccess(message) === "owner";
+    if (!decision.accepted && !(owner && message.direction === "incoming" &&
+        decision.reason === "group-mention-required")) return null;
+    const clean = { ...message, text: decision.text || message.text };
+    if (owner && parseControlCommand(clean.text)) return null;
+    const settings = this.chatSettingsForMessage(clean);
+    if (settings.workersPaused || (settings.autoRun ?? (this.caseSettings().autoRun !== false)) === false ||
+        (settings.mode || this.config.assistant.mode) !== "codex") return null;
+    const caseId = owner || policy?.supportInstructions
+      ? this.caseStore.sessionCaseIdFor(clean) : caseIdFor(clean);
+    const sessionId = this.caseStore.workerSession(caseId)?.codex_session_id;
+    if (!sessionId) return null;
+    try {
+      if (!(await this.provider.steerDesktop({ caseId, sessionId, message: clean }))) return null;
+      this.caseStore.markGroupContextSteered(clean, sessionId);
+      this.caseStore.addProgress(caseId, 0, "群消息已补充到当前 Codex 桌面轮次");
+      return { accepted: true, caseId, queued: false, steered: true };
+    } catch (error) {
+      if (error.code !== "WEBOT_CODEX_OUTCOME_UNKNOWN") return null;
+      this.caseStore.markGroupContextSteered(clean, sessionId);
+      this.caseStore.addProgress(caseId, 0, "Codex 桌面轮次补充结果未确认", "warn");
+      return { accepted: false, caseId, reason: "desktop-followup-outcome-unknown" };
+    }
+  }
+
   async receive(message) {
     const decision = acceptedMessage(message, this.config);
     if (decision.retainGroupContext || (
@@ -307,8 +338,23 @@ export class CaseManager {
         message,
         this.groupContextSettings(),
       );
+      const key = JSON.stringify([message.sourceId, message.messageId]);
+      const inFlight = this.desktopFollowups.get(key);
+      if (context.desktopSessionId || (inFlight && await inFlight)) {
+        return { accepted: false, reason: "duplicate" };
+      }
+      const policy = groupPolicyForMessage(this.config, message);
+      if (context.inserted) {
+        const operation = this.tryDesktopGroupFollowup(message, decision, policy);
+        this.desktopFollowups.set(key, operation);
+        try {
+          const followup = await operation;
+          if (followup) return followup;
+        } finally {
+          this.desktopFollowups.delete(key);
+        }
+      }
       if (!decision.accepted) {
-        const policy = groupPolicyForMessage(this.config, message);
         if (context.inserted && policy?.humanReplySenderIds?.includes(message.senderId)) {
           this.skipAnsweredGroup(this.caseStore.sessionCaseIdFor(message));
         }

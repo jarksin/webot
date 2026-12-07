@@ -165,10 +165,10 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
     store.close();
     await fs.rm(directory, { recursive: true, force: true });
   });
-  const receive = (messageId, senderId, senderName, text) => manager.receive({
+  const receive = (messageId, senderId, senderName, text, fields = {}) => manager.receive({
     sourceId: "pad", transport: "pad", chatType: "group", chatId: "room", direction: "incoming",
     conversationId: "group:pad:room", messageId, senderId, senderName, text,
-    mentions: [], timestamp: Date.now(),
+    mentions: [], timestamp: Date.now(), ...fields,
   });
   const { caseId } = await receive("1", "alice", "Alice", "initial question");
   await manager.run(caseId);
@@ -196,6 +196,27 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
   }]);
   assert.equal(store.workerSession(caseId).last_processed_message_id, 5);
   assert.deepEqual(store.drafts(caseId).map(({ text }) => text), ["initial reply"]);
+  await receive("6", "alice", "Alice", "[image]", { attachments: [{ kind: "image" }] });
+  config.assistant.mode = "codex";
+  config.caseManagement.autoRun = true;
+  config.pad.sources[0].groupPolicies.room.mentionOnlySenderIds = ["large"];
+
+  assert.equal((await receive("7", "alice", "Alice", "works now")).steered, true);
+  assert.equal((await receive("8", "large", "Large", "please double-check")).steered, true);
+  assert.equal((await receive("7", "alice", "Alice", "works now")).reason, "duplicate");
+  assert.deepEqual(store.pendingMessages(caseId, 5).map((entry) => entry.message_id), ["6"]);
+  assert.equal(submissions.at(-1).toolOutput.output, '["Alice" (alice)] works now');
+  assert.equal(submissions.length, 3);
+  assert.deepEqual(nativeFollowups.at(-1).input,
+    [{ type: "text", text: '["Large" (large)] please double-check' }]);
+  assert.equal(nativeFollowups.length, 2);
+  const history = store.groupContextBefore({
+    transport: "pad", sourceId: "pad", chatType: "group", chatId: "room",
+    conversationId: "group:pad:room", messageId: "next", timestamp: Date.now() + 1,
+  }, { caseId, limit: 10 });
+  assert.deepEqual(history.filter((entry) => entry.message.desktopFollowupSessionId)
+    .map((entry) => entry.message_id), ["7", "8"]);
+
 });
 
 test("disconnect after submission remains unknown and cannot be transiently replayed", async t => {

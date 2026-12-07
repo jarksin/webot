@@ -1593,7 +1593,13 @@ export class CaseStore {
       }),
       createdAt,
     );
-    if (!result.changes) return { inserted: false, reason: "duplicate" };
+    if (!result.changes) {
+      const existing = this.db.prepare(`
+        SELECT json_extract(message_json,'$.desktopFollowupSessionId') AS desktopSessionId
+        FROM group_context_messages WHERE source_id=? AND message_id=?
+      `).get(sourceId, String(message.messageId));
+      return { inserted: false, reason: "duplicate", desktopSessionId: existing?.desktopSessionId };
+    }
 
     this.groupContextWrites += 1;
     const countKey = `${sourceId}\u0000${conversationId}`;
@@ -1683,6 +1689,17 @@ export class CaseStore {
       WHERE source_id=? AND conversation_id=? AND (timestamp, id)>(?, ?)
     `).all(sourceId, conversationIdFor(message), trigger.timestamp, trigger.id)
       .some((row) => senders.has(String(json(row.message_json, {}).senderId).toLowerCase()));
+  }
+
+  markGroupContextSteered(message, sessionId) {
+    this.db.prepare(`
+      UPDATE group_context_messages SET message_json=json_set(message_json,'$.desktopFollowupSessionId',?)
+      WHERE source_id=? AND message_id=?
+    `).run(sessionId, message.sourceId, message.messageId);
+    this.db.prepare(`
+      UPDATE messages SET message_json=json_set(message_json,'$.desktopFollowupSessionId',?)
+      WHERE source_id=? AND message_id=?
+    `).run(sessionId, message.sourceId, message.messageId);
   }
 
   groupContextBefore(message, options = {}) {
@@ -2036,6 +2053,7 @@ export class CaseStore {
     return this.db.prepare(`
       SELECT * FROM messages
       WHERE case_id=? AND id>? AND control_handled=0
+        AND json_extract(message_json,'$.desktopFollowupSessionId') IS NULL
       ORDER BY id ASC
     `).all(caseId, Math.max(Number(afterMessageId || 0), Number(
       this.runtimeSetting(`context_clear_cursor:${caseId}`, "0"),
