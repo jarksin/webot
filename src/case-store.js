@@ -1152,7 +1152,7 @@ export class CaseStore {
   chatCaseList(account, protocol) {
     return this.db.prepare(`
       WITH ranked AS (
-        SELECT s.conversation_id AS conversation, c.title, c.status, c.updated_at AS at,
+        SELECT s.conversation_id AS conversation, c.title, c.chat_id AS peer, c.chat_type AS type, c.status, c.updated_at AS at,
           w.model, ROW_NUMBER() OVER (
             PARTITION BY s.conversation_id ORDER BY s.timestamp DESC, s.id DESC
           ) AS rank
@@ -1172,7 +1172,7 @@ export class CaseStore {
             AND COALESCE(json_extract(m.message_json, '$.protocol'), 'gw')=?
           ))
       )
-      SELECT conversation, title, status, at, model FROM ranked WHERE rank=1 ORDER BY at DESC LIMIT 200
+      SELECT conversation, title, peer, type, status, at, model FROM ranked WHERE rank=1 ORDER BY at DESC LIMIT 200
     `).all(account.id, account.transport, account.transport, account.selfId, account.selfId, account.selfId,
       protocol, protocol, protocol);
   }

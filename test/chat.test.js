@@ -85,8 +85,18 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   assert.equal(retired.caseDetail, undefined);
   const aiSessions = await (await fetch(route("case-list?sourceId=two"), { headers: scope })).json();
   assert.deepEqual(aiSessions.cases.map((item) => item.conversation), ["private:peer"]);
+  assert.equal(aiSessions.cases[0].peer, "peer");
+  assert.equal(aiSessions.cases[0].type, "private");
   const detail = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
   assert.deepEqual(detail.caseDetail, read.caseDetail);
+  const ownedCase = app.caseStore.chatConversationCase(app.chats.account("pad", "one"), "private:peer", "");
+  app.caseStore.finishRun(ownedCase.caseId, "failed", "internal backend ownership failure");
+  const failedScoped = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.equal(failedScoped.caseDetail.status, "failed");
+  assert.equal(failedScoped.caseDetail.lastError, "本次回复处理失败");
+  const failedLocal = await (await fetch(`${base}/chat/case-detail?sourceId=one&transport=pad&conversation=private%3Apeer`)).json();
+  assert.equal(failedLocal.caseDetail.lastError, "internal backend ownership failure");
+  assert.equal(failedLocal.caseDetail.caseId, ownedCase.caseId);
   assert.equal((await fetch(route("case-detail?conversation=private%3Aold"), { headers: scope })).status, 404);
   assert.equal((await fetch(route("case-list"), { headers: { ...scope, "x-webot-account": "two" } })).status, 409);
   const list = await (await fetch(route("conversations"), { headers: scope })).json();

@@ -49,6 +49,7 @@ import {
   aiStateMeta,
   attachmentLabel,
   channelBadge,
+  copyText,
   el,
   formatDividerTime,
   formatShortTime,
@@ -162,6 +163,7 @@ const state = {
   aiCases: [],
   selectedCaseConversation: "",
   selectedCaseDetail: null,
+  sessionDraftOpen: new Map(),
   caseBusy: false,
   contacts: [],
   canSyncContacts: false,
@@ -435,11 +437,57 @@ function renderCaseDetailsBlock(detail) {
     el("summary", { className: "reply-case-summary" },
       icon("cpu"), el("span", { text: summary }), icon("chevron-down", "chev")),
     el("div", { className: "reply-case-body" },
+      detail.lastError ? el("div", { className: "session-error", role: "alert" },
+        icon("alert-circle"), el("div", {},
+          el("strong", { text: "本次运行失败" }),
+          el("p", { text: detail.lastError }))) : null,
       turns.length ? el("div", { className: "case-progress-list" },
         ...turns.map((entry) => el("div", { className: "case-progress-row case-turn" },
           el("time", { text: formatShortTime(entry.at) }),
           el("span", { text: entry.message }))))
         : el("span", { className: "muted", text: "暂无中间输出" })));
+}
+
+function copySessionValue(label, value) {
+  if (!value) return null;
+  return el("div", { className: "session-id-row" },
+    el("span", { text: label }), el("code", { text: value }),
+    el("button", { type: "button", className: "icon-btn xs", title: `复制${label}`,
+      "aria-label": `复制${label}`, onClick: async () => {
+        const ok = await copyText(value);
+        showToast(ok ? `已复制${label}` : "复制失败", !ok);
+      } }, icon("copy")));
+}
+
+function renderSessionDrafts(detail) {
+  const drafts = detail.drafts || [];
+  const pending = drafts.find((draft) => draft.status === "draft");
+  const labels = { sent: "已发送", draft: "待审核", discarded: "已忽略", superseded: "已取消" };
+  return el("section", { className: "session-drafts" },
+    el("div", { className: "session-section-head" }, el("h2", { text: "AI 回复" }),
+      el("span", { className: "muted", text: `${drafts.length} 条回复记录` })),
+    !drafts.length ? el("p", { className: "muted", text: "本会话还没有生成回复。" }) : null,
+    ...drafts.map((draft, index) => el("details", { className: "session-draft",
+      open: state.sessionDraftOpen.get(draft.id) ?? index === 0,
+      onToggle: (event) => state.sessionDraftOpen.set(draft.id, event.currentTarget.open),
+    },
+      el("summary", {},
+        el("span", { className: `pill ${draft.status === "draft" ? "amber" : draft.status === "sent" ? "blue" : "muted"}`, text: labels[draft.status] || draft.status }),
+        el("span", { className: "session-draft-preview ellipsis", text: draft.text || "附件回复" }),
+        el("time", { text: formatShortTime(draft.createdAt) }), icon("chevron-down", "chev")),
+      el("div", { className: "session-draft-body" },
+        el("div", { className: "session-draft-meta muted", text: `#${draft.id} · ${recordedModel(draft.model) || "模型未记录"}` }),
+        el("div", { className: "session-draft-text", text: draft.text || "（无文本内容）" }),
+        draft.error ? el("p", { className: "session-draft-error", role: "alert", text: draft.error }) : null,
+        el("div", { className: "session-draft-actions" },
+          el("button", { type: "button", className: "btn btn-ghost btn-sm", text: "复制回复",
+            onClick: async () => {
+              const ok = await copyText(draft.text);
+              showToast(ok ? "已复制回复" : "复制失败", !ok);
+            } }),
+          draft === pending ? el("button", { type: "button", className: "btn btn-primary btn-sm", text: "前往审核发送",
+            onClick: async () => { await switchTab("messages"); await selectConversation(state.selectedCaseConversation); },
+          }) : null)))));
 }
 
 function renderCaseActions(detail) {
@@ -458,9 +506,10 @@ function renderCaseActions(detail) {
 
 function renderAiSessions() {
   if (state.activeTab !== "ai-sessions") return;
+  const scrollTop = aiSessionsStage.querySelector(".ai-session-detail")?.scrollTop || 0;
   const query = state.searchQuery.trim().toLowerCase();
   const visible = state.aiCases.filter((item) =>
-    !query || [item.title, recordedModel(item.model), caseStatusText(item.status)]
+    !query || [item.title, item.peer, recordedModel(item.model), caseStatusText(item.status)]
       .some((text) => String(text || "").toLowerCase().includes(query)));
   listScroll.replaceChildren(...(visible.length ? visible.map((item) =>
     el("button", {
@@ -487,6 +536,9 @@ function renderAiSessions() {
           onClick: () => workspace.classList.remove("show-detail"),
         }),
         el("h1", { text: selected?.title || "AI 会话" }),
+        selected ? el("button", { type: "button", className: "btn btn-ghost btn-sm", text: "AI 配置",
+          onClick: () => { void toggleDrawer(); },
+        }) : null,
         selected ? el("button", {
           type: "button", className: "btn btn-secondary btn-sm", text: "查看消息",
           onClick: async () => {
@@ -494,11 +546,17 @@ function renderAiSessions() {
             await selectConversation(selected.conversation);
           },
         }) : null),
-      state.selectedCaseDetail
-        ? renderCaseDetailsBlock(state.selectedCaseDetail)
-        : el("p", { className: "muted", text: selected ? "正在读取会话详情…" : "请选择一个 AI 会话" }),
-      renderCaseActions(state.selectedCaseDetail)),
+      state.selectedCaseDetail ? el("div", { className: "session-content" },
+        el("div", { className: "session-identifiers" },
+          copySessionValue("聊天 ID", selected?.peer),
+          copySessionValue("Case ID", state.selectedCaseDetail.caseId),
+          copySessionValue("Codex 会话 ID", state.selectedCaseDetail.worker?.codexSessionId)),
+        renderCaseDetailsBlock(state.selectedCaseDetail),
+        renderCaseActions(state.selectedCaseDetail),
+        !state.scoped ? renderSessionDrafts(state.selectedCaseDetail) : null)
+        : el("p", { className: "muted", text: selected ? "正在读取会话详情…" : "请选择一个 AI 会话" })),
   );
+  aiSessionsStage.querySelector(".ai-session-detail").scrollTop = scrollTop;
   hydrateIcons();
 }
 
@@ -515,8 +573,10 @@ async function selectCaseSession(conversation, showDetail = true) {
   const account = activeAccount();
   if (!account || !conversation) return;
   if (state.selectedCaseConversation !== conversation) {
+    state.convSettings = null;
     state.selectedCaseDetail = null;
     state.selectedCaseConversation = conversation;
+    state.sessionDraftOpen.clear();
     renderAiSessions();
   }
   if (showDetail) workspace.classList.add("show-detail");
@@ -526,6 +586,7 @@ async function selectCaseSession(conversation, showDetail = true) {
         state.activeTab !== "ai-sessions") return;
     state.selectedCaseDetail = caseDetail;
     renderAiSessions();
+    if (state.drawerOpen && !state.convSettings) await loadConversationSettings();
   } catch (error) {
     if (showDetail) showToast(error.message, true);
   }
@@ -554,7 +615,7 @@ function renderCaseLiveBar() {
     return;
   }
   caseLiveBar.hidden = false;
-  const latest = running ? "正在生成回复…" : "可在 AI 会话中查看状态";
+  const latest = running ? "正在生成回复…" : detail.lastError;
   caseLiveBar.className = `case-live-bar ${running ? "is-running" : "is-error"}`;
   caseLiveBar.replaceChildren(
     el(
@@ -782,11 +843,19 @@ function renderContactsPane() {
   }
 }
 
+function settingsConversation() {
+  if (state.activeTab !== "ai-sessions") return activeConversation();
+  const item = state.aiCases.find((entry) => entry.conversation === state.selectedCaseConversation);
+  return item ? { id: item.conversation, peer: item.peer, type: item.type, displayTitle: item.title } : null;
+}
+
 function renderDrawer() {
-  const conv = activeConversation();
+  const conv = settingsConversation();
+  const conversation = conv?.id;
+  const account = activeAccount();
   const allowed = Boolean(conv && conv.type !== "official");
   renderConversationDrawer(convDrawer, {
-    open: state.activeTab === "messages" && state.drawerOpen && allowed,
+    open: ["messages", "ai-sessions"].includes(state.activeTab) && state.drawerOpen && allowed,
     conversation: allowed ? conv : null,
     settingsState: state.convSettings,
     saving: state.savingConvSettings,
@@ -799,8 +868,8 @@ function renderDrawer() {
       state.savingConvSettings = true;
       renderDrawer();
       try {
-        const res = await chatApi(activeAccount(), "settings", { conversation: state.selectedConvId, change }, "PUT");
-        state.convSettings = res;
+        const res = await chatApi(account, "settings", { conversation, change }, "PUT");
+        if (accountKey(account) === state.activeAccountKey && settingsConversation()?.id === conversation) state.convSettings = res;
         showToast("当前会话 AI 策略已更新");
         await loadConversations();
         renderTimeline(false);
@@ -814,11 +883,11 @@ function renderDrawer() {
       state.savingConvSettings = true;
       renderDrawer();
       try {
-        const res = await chatApi(activeAccount(), "settings", {
-          conversation: state.selectedConvId,
+        const res = await chatApi(account, "settings", {
+          conversation,
           change: { mode: null, model: null, systemPrompt: null, autoRun: null, autoSend: null },
         }, "PUT");
-        state.convSettings = res;
+        if (accountKey(account) === state.activeAccountKey && settingsConversation()?.id === conversation) state.convSettings = res;
         showToast("已恢复继承账号默认 AI 策略");
         await loadConversations();
         renderTimeline(false);
@@ -940,8 +1009,8 @@ function applyTabLayout() {
     listHeading.textContent = "AI 会话";
     searchInput.placeholder = "搜索 AI 会话、模型或状态";
     filterBar.replaceChildren();
-    convDrawer.hidden = true;
     renderAiSessions();
+    renderDrawer();
   } else if (state.activeTab === "contacts") {
     listHeading.textContent = "通讯录";
     searchInput.placeholder = "搜索姓名、备注或 wxid";
@@ -961,6 +1030,8 @@ async function switchTab(tab) {
     return;
   }
   state.activeTab = tab;
+  state.drawerOpen = false;
+  state.convSettings = null;
   state.searchQuery = "";
   searchInput.value = "";
   if (tab === "ai-settings") workspace.classList.add("show-detail");
@@ -1044,8 +1115,10 @@ async function loadAccountSettings() {
 
 async function loadConversationSettings() {
   const account = activeAccount();
-  if (!account || !state.selectedConvId || state.selectedConvId === "official:subscriptions") return;
-  const res = await chatApi(account, "settings", { conversation: state.selectedConvId });
+  const conversation = settingsConversation()?.id;
+  if (!account || !conversation || conversation === "official:subscriptions") return;
+  const res = await chatApi(account, "settings", { conversation });
+  if (accountKey(account) !== state.activeAccountKey || settingsConversation()?.id !== conversation) return;
   state.convSettings = res;
   renderDrawer();
 }

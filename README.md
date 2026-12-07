@@ -206,6 +206,11 @@ connection tests, and auto-reply / draft-review / manual modes), and the right
 inspector drawer for per-conversation overrides. Blank fields inherit from the
 account and then the global setting.
 
+**AI 会话** shows the latest failure reason, copyable chat/Case/Codex IDs, and
+reply cards with their delivery status and errors. Its **AI 配置** button edits
+the selected conversation's same overrides used by **消息**. Internal errors
+and native session IDs remain restricted to the local administrator console.
+
 - **Codex** uses the configured local CLI and existing named sessions.
   **Case 会话存储路径** in **聊天设置** controls Webot's bounded Case history
   files (`caseManagement.sessionDirectory`, with `WEBOT_STATE_DIR` as fallback).

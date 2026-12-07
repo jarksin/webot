@@ -1470,3 +1470,31 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 .ai-session-header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .ai-session-header h1 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 20px; }
 .ai-session-detail .reply-case-details { max-width: 760px; }
+
+/* AI session overview: identity, current failure and reply cards. */
+.ai-session-detail { flex: 1; min-height: 0; padding: 28px clamp(16px, 3vw, 40px); }
+.session-content { width: 100%; max-width: 920px; display: flex; flex-direction: column; gap: 18px; }
+.session-content .reply-case-details { max-width: none; margin: 0; }
+.session-identifiers { display: flex; flex-direction: column; gap: 5px; color: var(--ink-3); font-size: 12px; }
+.session-id-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.session-id-row > span { min-width: 90px; }
+.session-id-row code { overflow-wrap: anywhere; color: var(--ink-2); font-size: 11px; user-select: text; }
+.session-error { display: flex; gap: 10px; padding: 14px; margin-bottom: 12px; background: var(--red-soft); color: #b42332; border-radius: 10px; border: 1px solid #f7ced3; }
+.session-error > .ico { flex-shrink: 0; width: 18px; height: 18px; margin-top: 2px; }
+.session-error p, .session-draft-error { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.session-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 12px; }
+.session-section-head h2 { font-size: 15px; font-weight: 650; margin: 0; }
+.session-section-head > span { font-size: 12px; }
+.session-draft { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 10px; background: white; overflow: hidden; }
+.session-draft > summary { display: flex; align-items: center; gap: 10px; list-style: none; cursor: pointer; padding: 14px 18px; }
+.session-draft > summary::-webkit-details-marker { display: none; }
+.session-draft > summary time { color: var(--ink-3); font-size: 11px; white-space: nowrap; }
+.session-draft-preview { flex: 1; min-width: 0; font-size: 13px; color: var(--ink-2); }
+.session-draft[open] .session-draft-preview { visibility: hidden; }
+.session-draft .chev { width: 14px; height: 14px; flex-shrink: 0; color: var(--ink-3); }
+.session-draft[open] .chev { transform: rotate(180deg); }
+.session-draft-body { padding: 0 20px 16px; }
+.session-draft-meta { font-size: 11px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.session-draft-text { font-size: 14px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; padding: 18px 0; user-select: text; }
+.session-draft-error { color: #b42332; font-size: 12px; background: var(--red-soft); padding: 10px 12px; border-radius: 8px; }
+.session-draft-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 8px; }
