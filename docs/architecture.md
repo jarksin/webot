@@ -231,9 +231,13 @@ lock. Moving Case history does not change native Codex writer ownership.
 Set `assistant.codexAppServerUrl` (or `WEBOT_CODEX_APP_SERVER_URL`) to a local
 `ws://127.0.0.1:PORT` endpoint to use a shared server. The desktop must connect to
 the exact same endpoint. Webot preserves the original thread ID and sends
-current trusted application context for every turn. It waits for a desktop
-turn to become idle, filters results by thread and turn, and closes only its
-connection. Other desktop turns and the persistent server remain running.
+current trusted application context for every turn it starts. When the bound
+thread already has an active turn, a triggered WeChat group text batch can
+join it with only the senders and their messages. Owner messages use native
+turn steering. Other participants' messages enter as tool output. Webot
+acknowledges the batch without creating a draft or taking over the desktop
+turn. Other requests wait for the desktop turn to become idle. Webot filters
+results by thread and turn and closes only its own connection.
 A failed configured connection never falls back to a private server or fork.
 A connection loss after submission is an unknown outcome and cannot be retried
 automatically. Desktop-originated output is not automatically forwarded to

@@ -815,6 +815,11 @@ export class CaseManager {
           : [],
         currentMessageCount: pending.length,
         currentMessageRowIds: pending.map((item) => item.id),
+        desktopSessionId: !force && pending.every(({ message, text }) =>
+          message.transport === "pad" && message.chatType === "group" &&
+          String(text || message.text || "").trim() &&
+          !message.attachments?.length && !message.reference
+        ) ? session.codex_session_id : "",
         ...(currentMessage.chatType === "group" ? {
           currentGroupMessages: pending.map(({ message, text }) => ({
             senderId: message.senderId,
@@ -860,6 +865,11 @@ export class CaseManager {
       }
       currentRun.acceptingFollowups = false;
       await currentRun.followups;
+      if (providerResult?.desktopFollowup) {
+        this.caseStore.finishRun(caseId, "replied", "", cutoffMessageId);
+        this.caseStore.addProgress(caseId, session.run_count, "群消息已补充到当前 Codex 桌面轮次");
+        return;
+      }
       const result = normalizedProviderResult(providerResult);
       const reply = String(result?.text || "").trim();
       const owner = Boolean(currentRun.ownerMessage);
