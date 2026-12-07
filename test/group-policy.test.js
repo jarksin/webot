@@ -477,8 +477,9 @@ for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected
         senderId: scenario === "owner-upgrade" ? "owner" : "carol", mentions: ["bot"],
       }))).steered, true);
       assert.equal(steered.length, 2);
-      assert.match(steered[0].text, /additional requirement/);
-      assert.match(steered[0].text, scenario === "owner-upgrade" ? /Sender ID: owner/ : /Sender ID: bob/);
+      const sender = scenario === "owner-upgrade" ? "owner" : "bob";
+      assert.equal(steered[0].text, `[${sender}] additional requirement`);
+      assert.match(steered[0].instancePolicy, new RegExp(`Sender ID: ${sender}`));
       if (scenario === "owner-upgrade") assert.match(steered[0].instancePolicy, /Access level: owner/);
       assert.equal(manager.batchTimers.has(first.caseId), false);
       assert.equal(store.runtimeSetting(`group_batch_due:${first.caseId}`, "0"), "0");
@@ -703,6 +704,9 @@ test("a group batch includes other users and later non-triggering supplements wi
   assert.equal(calls.length, 1);
   assert.equal(calls[0].currentMessageCount, 2);
   assert.match(calls[0].message.text, /\[alice\] scene 怎么取[\s\S]*\[bob\] 补充/);
+  assert.deepEqual(calls[0].currentGroupMessages.map((entry) => [entry.senderId, entry.text]), [
+    ["alice", "scene 怎么取"], ["bob", "补充：搜索返回没有来源字段"],
+  ]);
   assert.deepEqual(calls[0].conversationContext.map((entry) => [entry.sender_id, entry.text]), [
     ["owner", "补充：这是手机号搜索"],
   ]);

@@ -92,6 +92,15 @@ test("private WeChat continuations append plain text with trusted sender context
   assert.equal(requests[3].prompt, "hi2");
   assert.match(requests[3].instancePolicy, /Access level: owner/);
   assert.doesNotMatch(requests[3].instancePolicy, /Sender ID:/);
+
+  await provider.reply({
+    ...request,
+    message: { ...otherSender, chatType: "group", text: "batched text" },
+    currentMessageCount: 2,
+    currentGroupMessages: [{ ...message, senderName: "Alice" }, { ...otherSender, text: "hi3" }],
+  });
+  assert.equal(requests[4].prompt, '["Alice" (first)] hi2\n[second] hi3');
+  assert.match(requests[4].instancePolicy, /Sender ID: second/);
 });
 
 test("disabled knowledge is neither searched nor advertised, including stale session requests", async () => {

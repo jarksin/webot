@@ -814,6 +814,13 @@ export class CaseManager {
           : [],
         currentMessageCount: pending.length,
         currentMessageRowIds: pending.map((item) => item.id),
+        ...(currentMessage.chatType === "group" ? {
+          currentGroupMessages: pending.map(({ message, text }) => ({
+            senderId: message.senderId,
+            senderName: message.senderName,
+            text: text || message.text,
+          })),
+        } : {}),
         signal: controller.signal,
         onItem,
         runtimeOverrides: runtimeOverrides(this.caseStore, caseId),
