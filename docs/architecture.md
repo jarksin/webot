@@ -176,9 +176,11 @@ the Codex session and account for the extra model requests.
 - Telegram runs as a supervised Telethon subprocess. JSON-lines commands carry
   normalized inbound events and outbound text/file requests; API credentials
   and session data remain outside Git.
-- Agent-initiated WeChat business API requests are serialized per source with
-  at least 10 seconds between request starts. Bulk lookups must use bounded
-  batches without parallel calls; persisted local data is preferred.
+- WeChat business API requests are serialized per source. GW Pad text sends
+  follow the Runtime's interval and retry once with the same request ID after
+  a confirmed text rate-limit rejection. Other paced requests use Webot's
+  10-second interval. Bulk lookups use bounded batches without parallel calls
+  and prefer persisted local data.
 - Self-account pairs have explicit per-direction ingress permission.
 - Pad outbound events never trigger workers outside exact same-account private
   self chat. Regular text, media, contact-card, location, friend-request and

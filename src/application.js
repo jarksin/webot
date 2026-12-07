@@ -655,8 +655,8 @@ export class WebotApplication {
         this.logger,
         this.fetch,
         {
-          scheduleBusinessRequest: (sourceId, operation) =>
-            this.serializePadMediaRequest(sourceId, operation),
+          scheduleBusinessRequest: (sourceId, operation, options) =>
+            this.serializePadMediaRequest(sourceId, operation, options),
           resolveMentionDisplayName: (message) =>
             configuredPadMentionDisplayName(this.config, message)
             || this.caseStore.directoryDisplayName(
@@ -848,13 +848,13 @@ export class WebotApplication {
     };
   }
 
-  async serializePadMediaRequest(sourceId, operation) {
+  async serializePadMediaRequest(sourceId, operation, { paced = true } = {}) {
     const key = String(sourceId || "default");
     const previous = this.padMediaRequestTails.get(key) || Promise.resolve();
     const current = previous.catch(() => {}).then(async () => {
       const last = Number(this.padMediaLastRequestAt.get(key) || 0);
       const wait = PAD_BUSINESS_REQUEST_GAP_MS - (Date.now() - last);
-      if (last && wait > 0) await sleep(wait);
+      if (paced && last && wait > 0) await sleep(wait);
       this.padMediaLastRequestAt.set(key, Date.now());
       return operation();
     });

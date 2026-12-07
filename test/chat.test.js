@@ -178,7 +178,6 @@ test("local Pad self-chat sends use the saved model and prompt and deduplicate g
     },
   });
   await app.initialize();
-  app.transports.pad.scheduleBusinessRequest = undefined;
   t.after(async () => {
     app.caseStore.close();
     await rm(directory, { recursive: true, force: true });
