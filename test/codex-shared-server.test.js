@@ -6,7 +6,11 @@ import path from "node:path";
 import { WebSocketServer } from "ws";
 import { runCodexAppServer } from "../src/codex-app-server.js";
 import { SharedAppServerClient, sharedServerURL } from "../src/codex-shared-server.js";
-import { transientProviderFailure } from "../src/case-manager.js";
+import { CaseManager, transientProviderFailure } from "../src/case-manager.js";
+import { CaseStore } from "../src/case-store.js";
+import { createCodexProvider } from "../src/codex-provider.js";
+import { loadConfig } from "../src/config.js";
+import { SessionStore } from "../src/session-store.js";
 
 async function fixture(t, handler) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -106,6 +110,92 @@ test("Webot waits for a desktop turn and cancellation never interrupts that turn
     instancePolicy: "POLICY", signal: controller.signal }), /abort|closed|stopped/i);
   assert.equal(reads, 2);
   assert.equal(starts, 0);
+});
+
+test("triggered WeChat group text reaches an active desktop turn once as external data", async t => {
+  let desktopActive = false;
+  const submissions = [];
+  const nativeFollowups = [];
+  const { config: assistant } = await fixture(t, (message, reply, socket) => {
+    if (["thread/resume", "thread/start", "thread/read"].includes(message.method)) {
+      return reply({ thread: { id: "group-thread", status: { type: desktopActive ? "active" : "idle" } } });
+    }
+    if (message.method === "thread/turns/list") {
+      return reply({ data: [{ id: "desktop-turn", status: "inProgress" }] });
+    }
+    if (message.method === "turn/steer") {
+      nativeFollowups.push(message.params);
+      return reply({ turnId: "desktop-turn" });
+    }
+    if (message.method === "turn/start") {
+      submissions.push(message.params);
+      if (desktopActive) {
+        reply({ turn: { id: "desktop-turn" } });
+        completed(socket, "group-thread", "desktop-turn", "desktop-only output");
+      } else {
+        reply({ turn: { id: "webot-turn" } });
+        setTimeout(() => completed(socket, "group-thread", "webot-turn", "initial reply"), 10);
+      }
+      return;
+    }
+    assert.equal(message.method, "thread/name/set");
+    reply({});
+  });
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-desktop-group-"));
+  const store = new CaseStore(path.join(directory, "case.sqlite"));
+  const config = loadConfig({ WEBOT_DATA_DIR: directory }, {
+    pad: { sources: [{ id: "pad", selfId: "bot", ignoreAllowlist: true, groupPolicies: {
+      room: { listenAll: true, supportInstructions: "Group support context." },
+    } }] },
+    caseManagement: { autoRun: false, autoSend: false },
+  });
+  const access = ({ senderId }) => ["large", "small"].includes(senderId) ? "owner" : "support";
+  const manager = new CaseManager({
+    config, caseStore: store,
+    sessionStore: new SessionStore(path.join(directory, "sessions")),
+    requesterAccess: access,
+    provider: createCodexProvider({ ...assistant, codexBin: process.execPath }, {
+      requesterAccess: access,
+      supportInstructionsForMessage: () => "Group support context.",
+    }),
+    transports: {},
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => {
+    store.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const receive = (messageId, senderId, senderName, text) => manager.receive({
+    sourceId: "pad", transport: "pad", chatType: "group", chatId: "room", direction: "incoming",
+    conversationId: "group:pad:room", messageId, senderId, senderName, text,
+    mentions: [], timestamp: Date.now(),
+  });
+  const { caseId } = await receive("1", "alice", "Alice", "initial question");
+  await manager.run(caseId);
+  desktopActive = true;
+  await receive("2", "alice", "Alice", "error details");
+  await receive("3", "bob", "Bob", "confirmed");
+  await manager.run(caseId);
+  await manager.run(caseId);
+  await receive("4", "large", "Large", "try again");
+  await receive("5", "small", "Small", "use the new log");
+  await manager.run(caseId);
+  await manager.run(caseId);
+  assert.equal(submissions.length, 2);
+  assert.deepEqual(submissions[1], {
+    threadId: "group-thread",
+    input: [],
+    toolOutput: {
+      name: "wechat_group_followup", namespace: null,
+      output: '["Alice" (alice)] error details\n["Bob" (bob)] confirmed',
+    },
+  });
+  assert.deepEqual(nativeFollowups, [{
+    threadId: "group-thread", expectedTurnId: "desktop-turn", clientUserMessageId: "5",
+    input: [{ type: "text", text: '["Large" (large)] try again\n["Small" (small)] use the new log' }],
+  }]);
+  assert.equal(store.workerSession(caseId).last_processed_message_id, 5);
+  assert.deepEqual(store.drafts(caseId).map(({ text }) => text), ["initial reply"]);
 });
 
 test("disconnect after submission remains unknown and cannot be transiently replayed", async t => {

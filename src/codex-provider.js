@@ -610,6 +610,7 @@ export function createCodexProvider(config, options = {}) {
       currentMessageCount,
       currentMessageRowIds,
       currentGroupMessages,
+      desktopSessionId = "",
       signal,
       onItem,
       runtimeOverrides = {},
@@ -689,6 +690,14 @@ export function createCodexProvider(config, options = {}) {
           if (signal?.aborted) throw new Error("Codex worker stopped");
           result = await runner(effectiveConfig, {
             sessionId,
+            desktopFollowup: !continuation && desktopSessionId
+              ? {
+                  sessionId: desktopSessionId,
+                  text: currentGroupMessages.map((entry) => groupMessageText(entry)).join("\n"),
+                  owner: access === "owner",
+                  clientMessageId: String(currentMessageRowIds?.at(-1) || ""),
+                }
+              : undefined,
             title: nonEmpty(conversationTitle) || nonEmpty(message.chatName) ||
               (message.chatType === "private" ? nonEmpty(message.senderName) : "") ||
               nonEmpty(message.chatId),
@@ -710,6 +719,7 @@ export function createCodexProvider(config, options = {}) {
           active.handle = null;
           // A completed turn can arrive before an in-flight steering RPC's ack.
           await active.pendingSteer?.catch(() => {});
+          if (result?.desktopFollowup) return result;
           const parsed = typeof result === "string"
             ? parseAssistantResult(result)
             : result?.fileReadRequests || result?.audioConversionRequests || result?.fileProcessingRequests || result?.knowledgeSearchRequest
