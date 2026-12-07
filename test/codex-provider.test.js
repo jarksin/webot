@@ -131,6 +131,45 @@ test("disabled knowledge is neither searched nor advertised, including stale ses
   assert.match(requests[1].prompt, /No matching approved knowledge/);
 });
 
+test("an explicit group quote keeps both senders and shows the original only once", async () => {
+  const originalText = "Original report: the queue is empty.";
+  const attachments = [{ kind: "image", localPath: "/private/cache/quote.png" }];
+  const quoted = {
+    messageId: "original", senderId: "member", senderName: "小王",
+    text: originalText, attachments,
+  };
+  const duplicate = {
+    message_id: "original", sender_id: "member", timestamp: 1,
+    text: originalText, message: quoted,
+  };
+  for (const access of ["owner", "public"]) {
+    let prompt;
+    const provider = createCodexProvider({ codexBin: process.execPath }, {
+      requesterAccess: () => access,
+      async runCodex(_config, request) { prompt = request.prompt; return "done"; },
+    });
+    await provider.reply({
+      caseId: "group-case", codexSessionId: "existing", history: [],
+      message: {
+        transport: "pad", chatType: "group", sourceId: "small", chatId: "room",
+        senderId: "requester", senderName: "小李", text: "这个要怎么查？",
+        reference: { ...quoted, originalMessage: quoted },
+        app: { category: "57", reference: quoted },
+        rawContent: `<refermsg>${originalText}</refermsg>`,
+      },
+      conversationContext: [duplicate, { message_id: "other", text: "Unrelated useful context", timestamp: 2 }],
+      mediaContext: [duplicate],
+    });
+    assert.equal(prompt.split(originalText).length - 1, 1);
+    assert.match(prompt, /"senderName": "小王"/);
+    assert.match(prompt, /"quotedBy": "requester"/);
+    assert.match(prompt, /\["小李" \(requester\)\] 这个要怎么查？/);
+    assert.match(prompt, /Unrelated useful context/);
+    assert.doesNotMatch(prompt, /originalMessage|refermsg|Prior conversation messages containing media/);
+    assert.equal(prompt.includes("/private/cache/quote.png"), access === "owner");
+  }
+});
+
 for (const initialAccess of ["public", "support"]) {
   for (const outcome of ["accepted", "rejected", "error"]) {
     test(`${initialAccess} owner steering ${outcome} updates only acknowledged authority`, async (t) => {
