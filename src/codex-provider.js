@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { assistantConfigForMessage } from "./assistant-routing.js";
 import { runCodexAppServer } from "./codex-app-server.js";
+import { sharedServerURL } from "./codex-shared-server.js";
 import { modelImages } from "./inbound-images.js";
 import {
   cachedFilePath,
@@ -253,6 +254,7 @@ export function codexRuntimeStatus(config = {}, env = process.env) {
   } catch {}
   return {
     binary,
+    appServerUrl: sharedServerURL(config.codexAppServerUrl),
     binaryReady,
     home: files.home,
     configFile: files.configFile,
@@ -540,10 +542,12 @@ function promptFor({
 }
 
 export function createCodexProvider(config, options = {}) {
-  const knowledgeEnabled = options.knowledgeEnabled !== false;
+  const knowledgeEnabledFor = typeof options.knowledgeEnabled === "function"
+    ? (message) => options.knowledgeEnabled(message) !== false
+    : () => options.knowledgeEnabled !== false;
   const searchKnowledge =
-    knowledgeEnabled && typeof options.searchKnowledge === "function"
-      ? options.searchKnowledge
+    typeof options.searchKnowledge === "function"
+      ? (query, context) => (knowledgeEnabledFor(context?.message) ? options.searchKnowledge(query, context) : Promise.resolve([]))
       : async () => [];
   const runner =
     typeof options.runCodex === "function"
@@ -580,10 +584,15 @@ export function createCodexProvider(config, options = {}) {
       signal,
       onItem,
       runtimeOverrides = {},
+      chatModel,
+      chatSystemPrompt,
     }) {
-      const routedConfig = assistantConfigForMessage(config, message);
+      const routedConfig = assistantConfigForMessage(config, message, { mode: "codex", model: chatModel });
       const effectiveConfig = {
         ...routedConfig,
+        workingDirectory:
+          nonEmpty(runtimeOverrides.workingDirectory) || routedConfig.workingDirectory,
+        systemPrompt: chatSystemPrompt ?? routedConfig.systemPrompt,
         codexModel:
           nonEmpty(runtimeOverrides.model) || routedConfig.codexModel,
         reasoningEffort:
@@ -607,12 +616,13 @@ export function createCodexProvider(config, options = {}) {
             .join("\n").slice(0, 500)
         : message.text;
       const knowledge = knowledgeText(await searchKnowledge(query, { access, message }));
-      const policyDocument = await readAgentPolicy();
+      const policyDocument = await readAgentPolicy(message);
+      const knowledgeOn = knowledgeEnabledFor(message);
       const policyFor = (scope) => turnContext(
         effectiveConfig,
         typeof policyDocument === "string" ? policyDocument : policyDocument?.content,
         scope,
-        knowledgeEnabled,
+        knowledgeOn,
       );
       let resolveReady;
       const token = {};

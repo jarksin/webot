@@ -1,3 +1,4 @@
+import { recordChatOutbound } from "./chat.js";
 import path from "node:path";
 import { isConversationConversion } from "./inbound-files.js";
 import { markHydratedImage } from "./inbound-images.js";
@@ -64,6 +65,7 @@ function normalizedProviderResult(value) {
 }
 
 export function transientProviderFailure(error) {
+  if (error?.code === "WEBOT_CODEX_OUTCOME_UNKNOWN") return false;
   const text = String(error?.message || error || "");
   if (/\bcodex_config_changed\b|\b409\s+Conflict\b/i.test(text)) return false;
   if (/usage limit|rate limit|quota|insufficient_quota/i.test(text)) return false;
@@ -99,6 +101,8 @@ export class CaseManager {
     requesterAccess = () => "public",
     hydratePadMedia = async (message) => message,
     afterOwnerRun = null,
+    chatSettingsForMessage = () => ({}),
+    draftSends = new Map(),
     quotaQuery,
     logger = console,
   }) {
@@ -115,9 +119,11 @@ export class CaseManager {
     this.logger = logger;
     this.running = new Map();
     this.runPromises = new Map();
+    this.draftSends = draftSends;
     this.queue = [];
     this.rerun = new Set();
     this.forced = new Set();
+    this.chatSettingsForMessage = chatSettingsForMessage;
     this.active = 0;
     this.draining = false;
     this.idleDrain = null;
@@ -141,7 +147,7 @@ export class CaseManager {
   }
 
   idle() {
-    return this.active === 0 && this.queue.length === 0 &&
+    return this.active === 0 && this.draftSends.size === 0 && this.queue.length === 0 &&
       this.rerun.size === 0 && this.batchTimers.size === 0 && !this.draining;
   }
 
@@ -288,6 +294,10 @@ export class CaseManager {
     return result;
   }
 
+  codexConfigForMessage(message) {
+    return assistantConfigForMessage(this.config.assistant, message, this.chatSettingsForMessage(message));
+  }
+
   async receive(message) {
     const decision = acceptedMessage(message, this.config);
     if (decision.retainGroupContext || (
@@ -319,6 +329,7 @@ export class CaseManager {
       return { accepted: false, reason: "duplicate", caseId: ingested.caseId };
     }
     if (command) {
+      const config = this.codexConfigForMessage(clean);
       let stopped = false;
       if (command.type === "stop") stopped = this.stop(ingested.caseId);
       if (commandNeedsIdleWorker(command)) {
@@ -331,7 +342,7 @@ export class CaseManager {
         scopeCaseId: ingested.scopeCaseId,
         caseStore: this.caseStore,
         sessionStore: this.sessionStore,
-        config: assistantConfigForMessage(this.config.assistant, clean),
+        config,
         stopped,
         quotaQuery: this.quotaQuery,
       });
@@ -355,7 +366,7 @@ export class CaseManager {
             this.caseStore,
             ingested.caseId,
           ).model ||
-            assistantConfigForMessage(this.config.assistant, clean).codexModel,
+            config.codexModel,
           {
             triggerMessageId: ingested.messageRow,
             inputCutoffMessageId: this.caseStore.workerSession(
@@ -383,7 +394,8 @@ export class CaseManager {
       }
     }
     await this.sessionStore.append(ingested.caseId, "user", clean.text, ingested.messageRow);
-    if (this.caseSettings().autoRun !== false) {
+    const autoRun = this.chatSettingsForMessage(clean).autoRun ?? (this.caseSettings().autoRun !== false);
+    if (autoRun) {
       const activeRun = this.running.get(ingested.caseId);
       let steered = false;
       if (
@@ -483,7 +495,7 @@ export class CaseManager {
     return {
       accepted: true,
       caseId: ingested.caseId,
-      queued: this.caseSettings().autoRun !== false,
+      queued: autoRun,
     };
   }
 
@@ -568,11 +580,10 @@ export class CaseManager {
   }
 
   resumePending() {
-    if (this.caseSettings().autoRun === false) {
-      return { queued: 0 };
-    }
     let queued = 0;
     for (const caseId of this.caseStore.pendingCaseIds()) {
+      const entry = this.caseStore.latestMessage(caseId);
+      if (!(this.chatSettingsForMessage(entry?.message || {}).autoRun ?? (this.caseSettings().autoRun !== false))) continue;
       const result = this.enqueue(caseId);
       if (result.queued) queued += 1;
     }
@@ -649,6 +660,8 @@ export class CaseManager {
       this.rerun.add(caseId);
     }
     const trigger = pending[pending.length - 1];
+    const chatSettings = this.chatSettingsForMessage(trigger.message);
+    if (chatSettings.workersPaused || (!force && chatSettings.autoRun === false)) return;
     const previousMessage = previousSession?.last_processed_message_id
       ? this.caseStore.messageByRowId(
           caseId,
@@ -691,8 +704,9 @@ export class CaseManager {
         caseId,
         session.run_count,
         text,
-        "live",
+        access === "public" ? "live_public" : "live",
       );
+      if (item.displayOnly) return;
       const recipient = groupPolicyForMessage(this.config, trigger.message)?.intermediateRecipientId;
       let target = trigger.message;
       const output = this.sessionOutputText(caseId, text);
@@ -879,10 +893,7 @@ export class CaseManager {
           caseId,
           reply,
           result.model ||
-            assistantConfigForMessage(
-              this.config.assistant,
-              currentMessage,
-            ).codexModel ||
+            this.codexConfigForMessage(currentMessage).codexModel ||
             this.config.assistant.llmModel ||
             this.config.assistant.mode,
           {
@@ -900,11 +911,10 @@ export class CaseManager {
           "",
           completionCutoffMessageId,
         );
-        if (this.caseSettings().autoSend !== false) {
+        if (this.chatSettingsForMessage(trigger.message).autoSend ?? (this.caseSettings().autoSend !== false)) {
           try {
             await this.sendDraft(caseId, draftId);
           } catch (error) {
-            this.caseStore.markDraftError(caseId, draftId, error.message);
             this.caseStore.finishRun(
               caseId,
               "draft_ready",
@@ -982,15 +992,30 @@ export class CaseManager {
     }
   }
 
-  async sendDraft(caseId, draftId) {
-    return this.sendDraftWithOptions(caseId, draftId);
+  draftSending(caseId, draftId) {
+    return this.draftSends.has(`${caseId}:${draftId}`);
   }
 
-  async sendDraftWithOptions(caseId, draftId, options = {}) {
+  sendDraft(caseId, draftId, options = {}) {
+    const key = `${caseId}:${draftId}`;
+    const existing = this.draftSends.get(key);
+    if (existing) return existing;
+    const operation = this.deliverDraft(caseId, draftId, options)
+      .catch((error) => {
+        this.caseStore.markDraftError(caseId, draftId, error.message);
+        throw error;
+      })
+      .finally(() => this.draftSends.delete(key));
+    this.draftSends.set(key, operation);
+    return operation;
+  }
+
+  async deliverDraft(caseId, draftId, options) {
     const draft = this.caseStore.draft(caseId, draftId);
     if (!draft) throw new Error("draft not found");
     if (draft.status === "sent") return { alreadySent: true };
     if (draft.status === "superseded") return { superseded: true };
+    if (draft.status === "discarded") return { discarded: true };
     const target = draft.trigger_message_id
       ? this.caseStore.messageByRowId(caseId, draft.trigger_message_id)
       : this.caseStore.latestMessage(caseId);
@@ -1044,7 +1069,7 @@ export class CaseManager {
                   draft.output_session_name || this.outputSessionName(caseId),
               },
             );
-            await this.sendDraftWithOptions(caseId, fallbackDraftId, {
+            await this.sendDraft(caseId, fallbackDraftId, {
               allowOversizeFallback: false,
             });
             error.fallbackDraftId = fallbackDraftId;
@@ -1062,14 +1087,12 @@ export class CaseManager {
       acceptsOwnerIntermediateItems(target.message) &&
       !parseControlCommand(target.message.text)
     );
-    const textOutbound = await transport.send(
-      target.message,
-      this.sessionOutputText(
+    const outboundText = this.sessionOutputText(
         caseId,
         markCompleted ? completedDraftText(draft.text) : draft.text,
         draft.output_session_name || this.outputSessionName(caseId),
-      ),
     );
+    const textOutbound = await transport.send(target.message, outboundText);
     const outbound = {
       ok: true,
       dryRun:
@@ -1083,6 +1106,11 @@ export class CaseManager {
       return outbound;
     }
     this.caseStore.markSent(caseId, draftId, outbound);
+    try {
+      recordChatOutbound(this.caseStore, target.message, outboundText, textOutbound, "ai", this.groupContextSettings());
+    } catch (error) {
+      this.logger.error("AI reply could not be added to chat history", { error: error.message });
+    }
     this.caseStore.addProgress(
       caseId,
       0,
@@ -1112,8 +1140,7 @@ export class CaseManager {
     const result = await applyControlCommand({
       command: { type: "clear", action: "reset" },
       caseId, caseStore: this.caseStore, sessionStore: this.sessionStore,
-      config: assistantConfigForMessage(
-        this.config.assistant,
+      config: this.codexConfigForMessage(
         this.caseStore.latestMessage(caseId)?.message || {},
       ),
     });

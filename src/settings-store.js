@@ -176,6 +176,8 @@ export function serializeConfig(config) {
         triggerKeywords: [...source.triggerKeywords],
         botNames: [...source.botNames],
         groupPolicies: source.groupPolicies || {},
+        assistant: { ...(source.assistant || {}) },
+        knowledgeBase: { ...(source.knowledgeBase || {}) },
       })),
     },
     telegram: {

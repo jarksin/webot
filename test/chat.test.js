@@ -1,0 +1,740 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer as httpServer } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { WebotApplication } from "../src/application.js";
+import { SettingsStore } from "../src/settings-store.js";
+import { createServer } from "../src/server.js";
+import { createProvider } from "../src/providers.js";
+import { normalizePadEnvelope } from "../src/normalize.js";
+
+const quiet = { info() {}, warn() {}, error() {} };
+
+async function listen(server, t) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test("chat scopes its history, policies, and manual sends to the selected instance", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-chat-fixture-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({
+    channels: ["pad"],
+    caseManagement: { autoRun: false },
+    pad: {
+      sources: ["one", "two"].map((id) => ({
+        id, selfId: id, apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: id,
+      })),
+    },
+  });
+  const token = "fixture-token-".repeat(3);
+  const app = new WebotApplication({
+    settingsStore, logger: quiet,
+    env: {
+      WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo",
+      WEBOT_LLM_API_KEY: "fixture-api-key", WEBOT_LLM_MODEL: "fixture-model",
+      WEBOT_PORTAL_BINDINGS: JSON.stringify([{
+        instanceId: "fixture-instance", sourceId: "one", selfId: "one", product: "personal", token,
+      }]),
+    },
+  });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  for (const sourceId of ["one", "two"]) {
+    const message = {
+      sourceId, selfId: sourceId, chatId: "peer", chatType: "private",
+      conversationId: "private:peer", senderId: "peer", transport: "pad",
+      messageId: "same-id", text: `message-${sourceId}`,
+    };
+    app.caseStore.ingestSyncedMessage(message);
+    const { caseId } = app.caseStore.ingest(message);
+    app.caseStore.startRun(caseId);
+    app.caseStore.addProgress(caseId, 1, "internal progress fixture");
+    app.caseStore.addProgress(caseId, 1, "private intermediate fixture", "live");
+    app.caseStore.addProgress(caseId, 1, `visible intermediate ${sourceId}`, "live_public");
+  }
+  app.caseStore.ingestSyncedMessage({
+    sourceId: "one", selfId: "retired", chatId: "old", chatType: "private",
+    conversationId: "private:old", senderId: "old", transport: "pad",
+    messageId: "old-id", text: "retired account",
+  });
+  const base = await listen(createServer({ application: app, logger: quiet }).server, t);
+  const scope = {
+    Authorization: `Bearer ${token}`, "x-webot-instance": "fixture-instance",
+    "x-webot-product": "personal", "x-webot-account": "one",
+  };
+  const route = (action) => `${base}/api/portal-chat/${action}`;
+  assert.equal((await fetch(route("accounts"), { headers: { ...scope, "x-webot-account": "two" } })).status, 409);
+  assert.equal((await fetch(route("accounts"))).status, 403);
+  assert.deepEqual((await (await fetch(route("accounts"), { headers: scope })).json()).accounts.map((a) => a.id), ["one"]);
+  const read = await (await fetch(route("messages?sourceId=two&conversation=private%3Apeer"), { headers: scope })).json();
+  assert.deepEqual(read.messages.map((m) => m.text), ["message-one"]);
+  assert.equal(read.caseDetail.worker.status, "running");
+  assert.equal(read.caseDetail.progress, undefined);
+  assert.deepEqual(read.caseDetail.turns.map((entry) => entry.message), ["visible intermediate one"]);
+  assert.equal(read.caseDetail.caseId, undefined);
+  assert.equal(read.caseDetail.worker.codexSessionId, undefined);
+  const retired = await (await fetch(route("messages?conversation=private%3Aold&allowEmpty=1"), { headers: scope })).json();
+  assert.equal(retired.caseDetail, undefined);
+  const aiSessions = await (await fetch(route("case-list?sourceId=two"), { headers: scope })).json();
+  assert.deepEqual(aiSessions.cases.map((item) => item.conversation), ["private:peer"]);
+  assert.equal(aiSessions.cases[0].peer, "peer");
+  assert.equal(aiSessions.cases[0].type, "private");
+  const detail = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.deepEqual(detail.caseDetail, read.caseDetail);
+  const ownedCase = app.caseStore.chatConversationCase(app.chats.account("pad", "one"), "private:peer", "");
+  app.caseStore.finishRun(ownedCase.caseId, "failed", "internal backend ownership failure");
+  const failedScoped = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.equal(failedScoped.caseDetail.status, "failed");
+  assert.equal(failedScoped.caseDetail.lastError, "本次回复处理失败");
+  const failedLocal = await (await fetch(`${base}/chat/case-detail?sourceId=one&transport=pad&conversation=private%3Apeer`)).json();
+  assert.equal(failedLocal.caseDetail.lastError, "internal backend ownership failure");
+  assert.equal(failedLocal.caseDetail.caseId, ownedCase.caseId);
+  assert.equal((await fetch(route("case-detail?conversation=private%3Aold"), { headers: scope })).status, 404);
+  assert.equal((await fetch(route("case-list"), { headers: { ...scope, "x-webot-account": "two" } })).status, 409);
+  const list = await (await fetch(route("conversations"), { headers: scope })).json();
+  assert.equal(list.conversations.length, 1);
+  const put = (content) => fetch(route("settings"), {
+    method: "PUT", headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify(content),
+  });
+  assert.equal((await put({ change: { mode: "codex", autoRun: true } })).status, 400);
+  assert.equal((await put({ change: { mode: "openai-compatible", autoRun: true } })).status, 200);
+  assert.equal((await put({ conversation: "private:peer", change: { autoSend: false } })).status, 200);
+  const effective = app.chats.forMessage({ transport: "pad", sourceId: "one", conversationId: "private:peer" });
+  assert.deepEqual(effective, { mode: "openai-compatible", autoRun: true, autoSend: false });
+  assert.equal(app.chats.forMessage({ transport: "pad", sourceId: "two", conversationId: "private:peer" }).mode, "echo");
+  const workers = (paused) => fetch(route("workers"), {
+    method: "PUT", headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({ paused, sourceId: "two" }),
+  });
+  assert.equal((await workers("yes")).status, 400);
+  assert.equal((await (await workers(true)).json()).paused, true);
+  assert.equal((await (await fetch(route("workers?paused=false"), { headers: scope })).json()).paused, true);
+  assert.deepEqual(
+    app.chats.forMessage({ transport: "pad", sourceId: "one", conversationId: "private:peer" }),
+    { ...effective, workersPaused: true, autoRun: false, autoSend: false },
+  );
+  assert.equal(app.chats.workersPaused(app.chats.account("pad", "two")), false);
+  assert.equal(app.caseManager.paused(), false);
+  assert.equal((await (await workers(false)).json()).paused, false);
+  const attempts = [];
+  app.transports.pad.send = async (target, value) => {
+    attempts.push({ target, value });
+    return { ok: true, result: { data: { new_msg_id: "42" } } };
+  };
+  const sent = await fetch(route("send"), {
+    method: "POST", headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({ sourceId: "two", conversation: "private:peer", text: "manual" }),
+  });
+  assert.equal(sent.status, 200);
+  assert.equal(attempts[0].target.sourceId, "one");
+  assert.equal(attempts[0].target.chatId, "peer");
+  const updated = await (await fetch(route("messages?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.deepEqual(updated.messages.map((m) => [m.direction, m.text]), [
+    ["incoming", "message-one"], ["outgoing", "manual"],
+  ]);
+});
+
+test("local Pad self-chat sends use the saved model and prompt and deduplicate gateway echoes", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-self-chat-"));
+  const binary = path.join(directory, "codex");
+  await copyFile(new URL("./fixtures/policy-app-server.cjs.fixture", import.meta.url), binary);
+  await chmod(binary, 0o700);
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  const selfId = "wxid_test_self";
+  const conversation = `self:${selfId}`;
+  const messageId = "18446744073709551615";
+  const replyId = "18446744073709551614";
+  const outboundTexts = [];
+  const clearReplyStarted = Promise.withResolvers();
+  const clearReplyReceipt = Promise.withResolvers();
+  await settingsStore.save({
+    channels: ["pad"],
+    assistant: { mode: "codex", codexBin: binary, codexHome: directory, selfCodexModel: "self-default" },
+    policy: { ownerSenderIds: [selfId] },
+    pad: { sources: [{ id: "small", selfId, allowSelf: true, apiUrl: "http://pad.test" }] },
+  });
+  const app = new WebotApplication({
+    settingsStore, logger: quiet,
+    env: { WEBOT_DATA_DIR: directory, WEBOT_OUTBOUND_MODE: "live" },
+    fetchImpl: async (url, options) => {
+      assert.equal(url, "http://pad.test/v1/messages/send-text");
+      outboundTexts.push(JSON.parse(options.body).content);
+      const nativeId = [messageId, replyId, "44"][outboundTexts.length - 1];
+      if (nativeId === "44") {
+        clearReplyStarted.resolve();
+        await clearReplyReceipt.promise;
+      }
+      return new Response(`{"Success":true,"Data":{"new_message_id":${nativeId}}}`);
+    },
+  });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const base = await listen(createServer({ application: app, logger: quiet }).server, t);
+  const write = (action, method, input) => fetch(`${base}/chat/${action}`, {
+    method,
+    headers: { "Content-Type": "application/json", "X-Webot-Chat": "1", Origin: base },
+    body: JSON.stringify({ transport: "pad", sourceId: "small", conversation, ...input }),
+  });
+  const saved = await write("settings", "PUT", {
+    change: { model: "conversation-model", systemPrompt: "A saved self-chat instruction." },
+  });
+  assert.equal(saved.status, 200);
+
+  const receive = app.receive.bind(app);
+  let manualResult;
+  app.receive = (message) => (manualResult = receive(message));
+  const sent = await write("send", "POST", { peer: selfId, text: "web console message" });
+  assert.equal(sent.status, 200);
+  assert.equal((await sent.json()).conversationId, conversation);
+  const { caseId, accepted, queued } = await manualResult;
+  assert.equal(accepted, true);
+  assert.equal(queued, true);
+  await app.caseManager.runPromises.get(caseId);
+  const received = app.caseStore.syncedMessageByMessageId("small", messageId);
+  assert.equal(received.metadata.outboundOrigin, "manual");
+  assert.equal(received.direction, "outgoing");
+  assert.equal(app.caseDetail(caseId).nextRuntime.model, "conversation-model");
+  const [draft] = app.caseStore.drafts(caseId);
+  assert.equal(draft.model, "conversation-model");
+  assert.equal(draft.status, "sent");
+  assert.match(draft.text, /A saved self-chat instruction\./);
+  assert.match(outboundTexts[1], /^【AI】/);
+
+  const source = app.config.pad.sources[0];
+  const echo = { FromUserName: selfId, ToUserName: selfId, MsgType: 1,
+    NewMsgId: messageId, Content: "web console message" };
+  const [gatewayMessage] = normalizePadEnvelope({ data: [echo] }, source);
+  assert.equal((await receive(gatewayMessage)).reason, "duplicate");
+  const [assistantEcho] = normalizePadEnvelope({
+    data: [{ ...echo, NewMsgId: replyId, Content: outboundTexts[1] }],
+  }, source);
+  assert.equal((await receive(assistantEcho)).reason, "assistant-echo");
+  app.caseStore.setRuntimeSetting(`assistant_model:${caseId}`, "temporary-model");
+  assert.equal(app.caseDetail(caseId).nextRuntime.model, "temporary-model");
+  const [clear] = normalizePadEnvelope({ data: [{ ...echo, NewMsgId: "43", Content: "/clear" }] }, source);
+  const cleared = receive(clear);
+  await Promise.race([clearReplyStarted.promise, cleared]);
+  try {
+    const query = new URLSearchParams({ transport: "pad", sourceId: "small", conversation });
+    const { draftDetail } = await (await fetch(`${base}/chat/messages?${query}`)).json();
+    assert.equal(draftDetail.sending, true);
+    assert.equal(app.caseDetail(caseId).drafts[0].status, "sending");
+    assert.equal(app.caseManager.idle(), false);
+    const discarded = await write("draft-action", "POST", { action: "discard", draftId: draftDetail.id });
+    assert.equal(discarded.status, 409);
+
+    const sendAgain = app.caseManager.sendDraft(caseId, draftDetail.id);
+    assert.equal(app.caseManager.sendDraft(caseId, draftDetail.id), sendAgain);
+    clearReplyReceipt.resolve();
+    await sendAgain;
+    assert.deepEqual(await app.caseManager.sendDraft(caseId, draftDetail.id), { alreadySent: true });
+  } finally {
+    clearReplyReceipt.resolve();
+    assert.equal((await cleared).command, "clear");
+  }
+  const [confirmation] = app.caseStore.drafts(caseId);
+  assert.equal(outboundTexts.length, 3);
+  assert.equal(confirmation.status, "sent");
+  assert.equal(confirmation.model, "conversation-model");
+  assert.match(confirmation.text, /已恢复默认模型：conversation-model/);
+});
+
+test("API Key and Antigravity adapters send the current turn and return the chosen model reply", async (t) => {
+  const endpoint = await listen(httpServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    assert.equal(req.headers.authorization, "Bearer fixture-api-key");
+    const request = JSON.parse(Buffer.concat(chunks).toString());
+    assert.equal(request.model, "fixture-model");
+    assert.deepEqual(request.messages.slice(1), [
+      { role: "user", content: "earlier" }, { role: "user", content: "current" },
+    ]);
+    res.end(JSON.stringify({ choices: [{ message: { content: "api reply" } }] }));
+  }), t);
+  const api = createProvider({
+    mode: "openai-compatible", llmBaseUrl: endpoint, llmApiKey: "fixture-api-key", llmModel: "fixture-model",
+  });
+  assert.equal(await api.reply({
+    message: { text: "current" }, history: [
+      { role: "user", content: "earlier" }, { role: "user", content: "old fragment", messageRowId: 4 },
+    ], currentMessageRowIds: [4],
+  }), "api reply");
+
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-agy-fixture-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const binary = path.join(directory, "agy");
+  await writeFile(binary, `#!/bin/sh
+[ "$1" = "--mode" ] && [ "$5" = "--output-format" ] && [ "$8" = "fixture-ags" ] || exit 2
+[ "$6" = "stream-json" ] || exit 2
+printf '%s\\n' '{"event":"init","init":{"model":"reported-model"}}' \
+  '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":1,"text_delta":"intermediate "}}' \
+  '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":1,"text_delta":"turn"}}' \
+  '{"event":"step_update","step_update":{"step_type":"reasoning","step_index":2,"text_delta":"not user-visible"}}' \
+  '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":3,"text_delta":"agy reply"}}' \
+  '{"event":"result","result":{"status":"SUCCESS","response":"agy reply"}}'
+`, { mode: 0o700 });
+  const cli = createProvider({
+    mode: "antigravity", agyBin: binary, agyHome: directory, workingDirectory: directory, agyModel: "fixture-ags",
+  }, { requesterAccess: () => "owner" });
+  const intermediate = [];
+  assert.deepEqual(await cli.reply({ message: { text: "current" }, onItem: (item) => intermediate.push(item) }),
+    { text: "agy reply", model: "reported-model" });
+  assert.deepEqual(intermediate, [{ type: "agent_message", text: "intermediate turn", displayOnly: true }]);
+});
+
+test("contacts, new-chat send, Antigravity trial quota, and BYOK API Key work end-to-end", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-chat-pro-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({
+    channels: ["pad"],
+    caseManagement: { autoRun: false },
+    pad: {
+      sources: [{
+        id: "inst1", selfId: "wxid_bot1", apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: "tok",
+      }],
+    },
+  });
+  const agyBin = path.join(directory, "agy");
+  await writeFile(agyBin, `#!/bin/sh
+printf '%s\\n' '{"status":"SUCCESS","response":"trial reply"}'
+`, { mode: 0o700 });
+  const agySettingsDir = path.join(directory, ".gemini", "antigravity-cli");
+  await import("node:fs/promises").then((fs) => fs.mkdir(agySettingsDir, { recursive: true }));
+  await writeFile(path.join(agySettingsDir, "settings.json"), JSON.stringify({
+    toolPermission: "strict", allowNonWorkspaceAccess: false,
+  }));
+
+  const byokCalls = [];
+  const byokServer = await listen(httpServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    byokCalls.push({ auth: req.headers.authorization, model: body.model });
+    res.end(JSON.stringify({ choices: [{ message: { content: "byok ok" } }] }));
+  }), t);
+
+  const token = "portal-secret-token-".repeat(2);
+  const app = new WebotApplication({
+    settingsStore, logger: quiet,
+    env: {
+      WEBOT_DATA_DIR: directory,
+      WEBOT_ASSISTANT: "echo",
+      WEBOT_AGY_BIN: agyBin,
+      WEBOT_AGY_HOME: directory,
+      WEBOT_PORTAL_TRIAL_LIMIT: "1",
+      WEBOT_PORTAL_TRIAL_MODEL: "trial-base-model",
+      WEBOT_PORTAL_RECHARGE_URL: "https://example.invalid/billing",
+      WEBOT_PORTAL_BINDINGS: JSON.stringify([{
+        instanceId: "inst-001", sourceId: "inst1", selfId: "wxid_bot1", product: "personal", token,
+      }]),
+    },
+  });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  app.caseStore.importDirectory([{
+    sourceId: "inst1", entityType: "user", entityId: "wxid_alice",
+    displayName: "Alice", searchNames: ["Alice"], origin: "contacts", lastSeen: Date.now(),
+  }]);
+
+  const base = await listen(createServer({ application: app, logger: quiet }).server, t);
+  const scope = {
+    Authorization: `Bearer ${token}`, "x-webot-instance": "inst-001",
+    "x-webot-product": "personal", "x-webot-account": "wxid_bot1",
+  };
+  const route = (action) => `${base}/api/portal-chat/${action}`;
+
+  // 1. Contacts list exposes directory contact even with zero messages
+  const contactsRes = await (await fetch(route("contacts"), { headers: scope })).json();
+  assert.equal(contactsRes.ok, true);
+  assert.equal(contactsRes.contacts.length, 1);
+  assert.equal(contactsRes.contacts[0].id, "wxid_alice");
+  assert.equal(contactsRes.contacts[0].hasConversation, false);
+
+  // 2. Starting a brand-new conversation by sending first message to contact
+  const sentTargets = [];
+  app.transports.pad.send = async (target, text) => {
+    sentTargets.push({ target, text });
+    return { ok: true, result: { data: { new_msg_id: "9001" } } };
+  };
+  const firstSend = await fetch(route("send"), {
+    method: "POST",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversation: "private:wxid_alice", peer: "wxid_alice", chatType: "private", chatName: "Alice", text: "你好 Alice",
+    }),
+  });
+  assert.equal(firstSend.status, 200);
+  assert.equal(sentTargets[0].target.chatId, "wxid_alice");
+  const convs = await (await fetch(route("conversations"), { headers: scope })).json();
+  assert.equal(convs.conversations.length, 1);
+  assert.equal(convs.conversations[0].name, "Alice");
+
+  // 3. Portal defaults to Antigravity trial with 1-turn quota
+  const initialSettings = await (await fetch(route("settings"), { headers: scope })).json();
+  assert.equal(initialSettings.effective.mode, "antigravity");
+  assert.deepEqual(initialSettings.modes, ["antigravity", "openai-compatible"]);
+  assert.equal(initialSettings.trial.limit, 1);
+  assert.equal(initialSettings.trial.remaining, 1);
+
+  const { provider } = app.providerFor(app.config, { publicOnly: true });
+  const msg = { transport: "pad", sourceId: "inst1", conversationId: "private:wxid_alice", text: "hi" };
+  const firstReply = await provider.reply({ caseId: "c1", message: msg, history: [] });
+  assert.equal(firstReply.text, "trial reply");
+  assert.equal(app.caseStore.chatTrialUsed({ transport: "pad", id: "inst1", selfId: "wxid_bot1" }), 1);
+
+  // Second trial turn is blocked once quota is exhausted
+  await assert.rejects(
+    provider.reply({ caseId: "c1", message: msg, history: [] }),
+    /API Key/,
+  );
+
+  // 4. User switches to BYOK API Key (masked on read, preserved on subsequent saves)
+  const saveByok = await fetch(route("settings"), {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      change: {
+        mode: "openai-compatible",
+        llmBaseUrl: byokServer,
+        llmApiKey: "fixture-user-key-9999",
+        model: "user-model-v1",
+        autoRun: true,
+        autoSend: true,
+      },
+    }),
+  });
+  assert.equal(saveByok.status, 200);
+  const byokSettings = await saveByok.json();
+  assert.equal(byokSettings.overrides.llmApiKey, undefined);
+  assert.equal(byokSettings.overrides.llmApiKeyConfigured, true);
+  assert.match(byokSettings.overrides.llmApiKeyMask, /9999$/);
+
+  // Test backend connectivity with user's BYOK key
+  const testRes = await fetch(route("test-backend"), {
+    method: "POST",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(testRes.status, 200);
+  assert.equal(byokCalls[0].auth, "Bearer fixture-user-key-9999");
+  assert.equal(byokCalls[0].model, "user-model-v1");
+
+  // Updating prompt without resending API key preserves the saved key
+  const updatePrompt = await fetch(route("settings"), {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      change: { mode: "openai-compatible", llmBaseUrl: byokServer, model: "user-model-v1", systemPrompt: "礼貌客服" },
+    }),
+  });
+  assert.equal(updatePrompt.status, 200);
+  const byokReply = await provider.reply({ caseId: "c1", message: msg, history: [] });
+  assert.equal(byokReply.text, "byok ok");
+  assert.equal(byokCalls.length, 2);
+});
+
+test("official accounts aggregate cleanly, status-notify noise is hidden, nicknames resolve, and inline case details attach", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-chat-agg-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({
+    channels: ["pad"],
+    caseManagement: { autoRun: false },
+    pad: {
+      sources: [{
+        id: "main", selfId: "wxid_bot", apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: "tok",
+      }],
+    },
+  });
+  const app = new WebotApplication({ settingsStore, logger: quiet, env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo" } });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  app.caseStore.importDirectory([
+    { sourceId: "main", entityType: "user", entityId: "wxid_friend1", displayName: "张三丰", searchNames: ["张三丰"], origin: "contacts", lastSeen: Date.now() },
+    { sourceId: "main", entityType: "group", entityId: "12345@chatroom", displayName: "产品研发群", searchNames: ["产品研发群"], origin: "contacts", lastSeen: Date.now() },
+  ]);
+  const now = Date.now();
+  // Two official accounts + one status-notify XML noise + one real group chat without chat_name/sender_name
+  app.caseStore.ingestSyncedMessage({
+    transport: "pad", protocol: "gw", sourceId: "main", selfId: "wxid_bot",
+    chatId: "gh_aaa111", chatName: "", chatType: "private", conversationId: "private:gh_aaa111",
+    senderId: "gh_aaa111", senderName: "", direction: "incoming",
+    text: "[分享] 第一篇行业观察 https://mp.weixin.qq.com/s/article1", messageId: "gh1", timestamp: now - 2000,
+  });
+  app.caseStore.ingestSyncedMessage({
+    transport: "pad", protocol: "gw", sourceId: "main", selfId: "wxid_bot",
+    chatId: "gh_bbb222", chatName: "", chatType: "private", conversationId: "private:gh_bbb222",
+    senderId: "gh_bbb222", senderName: "", direction: "incoming",
+    text: "[分享] 第二篇深度报道 https://mp.weixin.qq.com/s/article2", messageId: "gh2", timestamp: now - 1000,
+  });
+  app.caseStore.ingestSyncedMessage({
+    transport: "pad", protocol: "gw", sourceId: "main", selfId: "wxid_bot",
+    chatId: "gh_bbb222", chatName: "", chatType: "private", conversationId: "private:gh_bbb222",
+    senderId: "wxid_bot", senderName: "", direction: "outgoing",
+    text: "<msg>\n<op id='1'>\n<username>gh_bbb222</username></op></msg>", messageId: "gh3", timestamp: now - 500,
+  });
+  app.caseStore.ingestSyncedMessage({
+    transport: "pad", protocol: "gw", sourceId: "main", selfId: "wxid_bot",
+    chatId: "12345@chatroom", chatName: "", chatType: "group", conversationId: "group:12345@chatroom",
+    senderId: "wxid_friend1", senderName: "", direction: "incoming",
+    text: "大家好，今天发布新版", messageId: "g1", timestamp: now - 1500,
+  });
+  const ingested = app.caseStore.ingest({
+    transport: "pad", sourceId: "main", selfId: "wxid_bot",
+    chatId: "12345@chatroom", chatName: "产品研发群", chatType: "group", conversationId: "group:12345@chatroom",
+    senderId: "wxid_friend1", senderName: "张三丰", messageId: "g1", text: "大家好，今天发布新版", timestamp: now - 1500,
+  }, "大家好，今天发布新版");
+  app.caseStore.addProgress(ingested.caseId, 1, "已读取上下文并生成回复");
+
+  const convs = await app.chats.request("conversations", { transport: "pad", sourceId: "main" });
+  assert.equal(convs.conversations.length, 2);
+  const official = convs.conversations.find((c) => c.id === "official:subscriptions");
+  const group = convs.conversations.find((c) => c.id === "group:12345@chatroom");
+  assert.ok(official);
+  assert.equal(official.officialCount, 2);
+  assert.equal(official.text, "第二篇深度报道");
+  assert.equal(group.name, "产品研发群");
+
+  const officialMsgs = await app.chats.request("messages", {
+    transport: "pad", sourceId: "main", conversation: "official:subscriptions",
+  });
+  assert.equal(officialMsgs.readOnly, true);
+  assert.equal(officialMsgs.messages.length, 2);
+  assert.equal(officialMsgs.messages[1].article.url, "https://mp.weixin.qq.com/s/article2");
+
+  const groupMsgs = await app.chats.request("messages", {
+    transport: "pad", sourceId: "main", conversation: "group:12345@chatroom",
+  });
+  assert.equal(groupMsgs.messages[0].sender, "张三丰");
+  assert.equal(groupMsgs.caseDetail.caseId, ingested.caseId);
+  assert.equal(groupMsgs.caseDetail.progress[0].message, "已读取上下文并生成回复");
+});
+
+test("accounts isolate AGENTS.md, assistant backend, and knowledge base dynamically", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-per-account-"));
+  const salesKbDir = path.join(directory, "kb-sales");
+  const globalKbDir = path.join(directory, "kb-global");
+  await mkdir(salesKbDir, { recursive: true });
+  await mkdir(globalKbDir, { recursive: true });
+  await writeFile(path.join(salesKbDir, "pricing.md"), "---\napproved: true\naudience: public\n---\n# 销售报价\n企业版年费 9900 元。\n");
+  await writeFile(path.join(globalKbDir, "global.md"), "---\napproved: true\naudience: public\n---\n# 全局说明\n全局通用文档。\n");
+
+  const capturedBodies = [];
+  const llmUrl = await listen(httpServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    capturedBodies.push({ auth: req.headers.authorization, body });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { content: `ok:${body.model}` } }] }));
+  }), t);
+
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({
+    channels: ["pad"],
+    caseManagement: { autoRun: false },
+    knowledgeBase: { enabled: true, localDir: globalKbDir, requireApproved: true },
+    pad: {
+      sources: [
+        {
+          id: "sales", displayName: "销售客服", selfId: "wxid_sales",
+          apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: "tok-sales",
+          assistant: {
+            mode: "openai-compatible",
+            llmBaseUrl: llmUrl,
+            llmApiKey: "sales-secret-key-12345",
+            model: "sales-model",
+            systemPrompt: "你是销售顾问",
+            autoRun: true,
+            autoSend: false,
+          },
+          knowledgeBase: {
+            enabled: true,
+            localDir: salesKbDir,
+            maxNotes: 2,
+          },
+        },
+        {
+          id: "dev", displayName: "研发支持", selfId: "wxid_dev",
+          apiUrl: "http://127.0.0.1:1", wsUrl: "ws://127.0.0.1:1", accessToken: "tok-dev",
+          assistant: {
+            mode: "openai-compatible",
+            llmBaseUrl: llmUrl,
+            llmApiKey: "dev-secret-key-67890",
+            model: "dev-model",
+          },
+          knowledgeBase: { enabled: false },
+        },
+      ],
+    },
+  });
+  const app = new WebotApplication({ settingsStore, logger: quiet, env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo" } });
+  await app.initialize();
+  await app.knowledgeBase.refreshLocalState();
+  const web = createServer({ application: app, logger: quiet });
+  const base = await listen(web.server, t);
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  // Sales account writes a custom AGENTS.md via /api/admin/agent?sourceId=sales
+  const initialSalesDoc = await (await fetch(`${base}/api/admin/agent?sourceId=sales`)).json();
+  assert.equal(initialSalesDoc.document.inherited, true);
+  assert.equal(initialSalesDoc.document.custom, false);
+
+  const savedSalesDoc = await (await fetch(`${base}/api/admin/agent`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sourceId: "sales", content: "# 销售专属策略\n仅回复报价相关问题。" }),
+  })).json();
+  assert.equal(savedSalesDoc.document.custom, true);
+
+  // Verify provider invokes sales with sales AGENTS.md + sales KB + sales API key,
+  // while dev inherits global AGENTS.md + has KB disabled + uses dev API key.
+  const { provider } = app.providerFor(app.config);
+  const salesReply = await provider.reply({
+    caseId: "case-sales",
+    message: { transport: "pad", sourceId: "sales", selfId: "wxid_sales", senderId: "u1", chatId: "u1", chatType: "private", text: "请问销售报价多少钱" },
+    history: [],
+  });
+  assert.equal(salesReply.text, "ok:sales-model");
+  assert.equal(capturedBodies[0].auth, "Bearer sales-secret-key-12345");
+  assert.match(capturedBodies[0].body.messages[0].content, /销售专属策略/);
+  assert.match(capturedBodies[0].body.messages[0].content, /9900/);
+  assert.doesNotMatch(capturedBodies[0].body.messages[0].content, /全局通用文档/);
+
+  const devReply = await provider.reply({
+    caseId: "case-dev",
+    message: { transport: "pad", sourceId: "dev", selfId: "wxid_dev", senderId: "u2", chatId: "u2", chatType: "private", text: "全局说明与销售报价" },
+    history: [],
+  });
+  assert.equal(devReply.text, "ok:dev-model");
+  assert.equal(capturedBodies[1].auth, "Bearer dev-secret-key-67890");
+  assert.doesNotMatch(capturedBodies[1].body.messages[0].content, /销售专属策略/);
+  assert.doesNotMatch(capturedBodies[1].body.messages[0].content, /9900/);
+  assert.doesNotMatch(capturedBodies[1].body.messages[0].content, /全局通用文档/);
+
+  // Updating per-account assistant/knowledgeBase applies dynamically without connector rebuild
+  const currentSettings = app.settings();
+  currentSettings.pad.sources[0].assistant.systemPrompt = "你是资深企业销售";
+  const updateResult = await app.updateSettings(currentSettings);
+  assert.equal(updateResult.apply.mode, "dynamic");
+  // Secret preserved even though redacted in public settings
+  assert.equal(app.config.pad.sources[0].assistant.llmApiKey, "sales-secret-key-12345");
+
+  // Clearing sales AGENTS.md restores global inheritance
+  const resetDoc = await (await fetch(`${base}/api/admin/agent`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sourceId: "sales", content: "", baseHash: savedSalesDoc.document.hash }),
+  })).json();
+  assert.equal(resetDoc.document.inherited, true);
+  assert.equal(resetDoc.document.custom, false);
+});
+
+test("portal admin dynamically binds instances and scoped chat configures rules, AGENTS.md, and isolated KB", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-portal-dyn-"));
+  const adminToken = "admin-secret-token-".repeat(3);
+  const bindingToken = "binding-secret-token-".repeat(2);
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({ channels: ["pad"], caseManagement: { autoRun: false }, pad: { sources: [] } });
+  const app = new WebotApplication({
+    settingsStore, logger: quiet,
+    env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo", WEBOT_PORTAL_ADMIN_TOKEN: adminToken },
+  });
+  await app.initialize();
+  const web = createServer({ application: app, logger: quiet });
+  const base = await listen(web.server, t);
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const upsert = await fetch(`${base}/api/portal-admin/bindings/upsert`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      instanceId: "inst-alpha-0001",
+      selfId: "wxid_alpha",
+      product: "personal",
+      displayName: "销售客服号",
+      apiUrl: "http://127.0.0.1:1/api",
+      wsUrl: "ws://127.0.0.1:1/ws/wxid_alpha",
+      accessToken: "gw-token-1",
+      token: bindingToken,
+    }),
+  });
+  assert.equal(upsert.status, 200);
+  const scope = {
+    Authorization: `Bearer ${bindingToken}`,
+    "x-webot-instance": "inst-alpha-0001",
+    "x-webot-account": "wxid_alpha",
+    "x-webot-product": "personal",
+  };
+
+  // Update trigger rules & AGENTS.md through portal-chat settings
+  const putSettings = await fetch(`${base}/api/portal-chat/settings`, {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      change: {
+        mode: "antigravity",
+        autoRun: true,
+        autoSend: false,
+        rules: {
+          ignoreAllowlist: false,
+          groupMentionAnywhere: true,
+          triggerKeywords: "报价, 咨询",
+          allowedSenderIds: "wxid_vip1",
+        },
+        agentPolicy: "# 销售规则\n热情回复客户报价咨询。",
+      },
+    }),
+  });
+  assert.equal(putSettings.status, 200);
+  const s = await putSettings.json();
+  assert.equal(s.rules.ignoreAllowlist, false);
+  assert.deepEqual(s.rules.triggerKeywords, ["报价", "咨询"]);
+  assert.deepEqual(s.rules.allowedSenderIds, ["wxid_vip1"]);
+  assert.match(s.agentPolicy, /销售规则/);
+
+  // Save & list isolated account KB note
+  const saveKb = await fetch(`${base}/api/portal-chat/kb`, {
+    method: "POST",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({ op: "save", title: "价格表", content: "专业版 199 元/月" }),
+  });
+  assert.equal(saveKb.status, 200);
+  const kbBody = await saveKb.json();
+  assert.equal(kbBody.notes.length, 1);
+
+  // Remove binding disables the source
+  const rem = await fetch(`${base}/api/portal-admin/bindings/remove`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ instanceId: "inst-alpha-0001" }),
+  });
+  assert.equal(rem.status, 200);
+  const afterRemove = await fetch(`${base}/api/portal-chat/accounts`, { headers: scope });
+  assert.equal(afterRemove.status, 403);
+});

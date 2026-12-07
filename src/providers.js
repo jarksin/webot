@@ -1,3 +1,4 @@
+import { createAntigravityProvider } from "./antigravity-provider.js";
 import { createCodexProvider } from "./codex-provider.js";
 
 function authHeaders(token) {
@@ -62,6 +63,10 @@ export function createProvider(config, options = {}) {
     return createCodexProvider(config, options);
   }
 
+  if (config.mode === "antigravity") {
+    return createAntigravityProvider(config, options);
+  }
+
   if (config.mode === "webhook") {
     if (!config.webhookUrl) {
       throw new Error("WEBOT_ASSISTANT_WEBHOOK_URL is required");
@@ -108,7 +113,7 @@ export function createProvider(config, options = {}) {
       );
     }
     return {
-      async reply({ message, history, conversationContext, signal }) {
+      async reply({ message, history = [], conversationContext, signal, currentMessageRowIds = [] }) {
         const requesterAccess =
           accessForMessage(message) === "owner" ? "owner" : "public";
         const knowledge = knowledgeText(
@@ -117,7 +122,7 @@ export function createProvider(config, options = {}) {
             message,
           }),
         );
-        const policyDocument = await readAgentPolicy();
+        const policyDocument = await readAgentPolicy(message);
         const instancePolicy = typeof policyDocument === "string"
           ? policyDocument : String(policyDocument?.content || "");
         const url = `${config.llmBaseUrl.replace(/\/$/, "")}/chat/completions`;
@@ -129,6 +134,7 @@ export function createProvider(config, options = {}) {
               "Content-Type": "application/json",
               Authorization: `Bearer ${config.llmApiKey}`,
             },
+            redirect: "error",
             body: JSON.stringify({
               model: config.llmModel,
               messages: [
@@ -160,7 +166,13 @@ export function createProvider(config, options = {}) {
                       ].join("\n"),
                     }]
                   : []),
-                ...history.map(({ role, content }) => ({ role, content })),
+                ...history
+                  .filter((entry) => !currentMessageRowIds.includes(entry.messageRowId))
+                  .map(({ role, content }) => ({ role, content })),
+                ...(currentMessageRowIds.length || history.at(-1)?.role !== "user" ||
+                  history.at(-1)?.content !== message.text
+                  ? [{ role: "user", content: message.text }]
+                  : []),
               ],
             }),
           },

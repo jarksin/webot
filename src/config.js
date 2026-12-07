@@ -3,6 +3,7 @@ import os from "node:os";
 import { loadPadSources } from "./ingress-sources.js";
 import { loadTelegramSources } from "./telegram-sources.js";
 import { loadXianyuSources } from "./xianyu-sources.js";
+import { sharedServerURL } from "./codex-shared-server.js";
 
 function integer(value, fallback) {
   const parsed = Number.parseInt(value, 10);
@@ -50,6 +51,7 @@ export function loadConfig(env = process.env, settings = {}) {
   const telegramSettings = settings.telegram || {};
   const kbSettings = settings.knowledgeBase || {};
   const caseSettings = settings.caseManagement || {};
+  const sessionDirectory = String(caseSettings.sessionDirectory || env.WEBOT_STATE_DIR || "").trim();
   const defaultDataDir =
     env.WEBOT_DATA_DIR ||
     path.join(os.homedir(), "Library", "Application Support", "Webot");
@@ -116,7 +118,7 @@ export function loadConfig(env = process.env, settings = {}) {
       defaultDataDir,
     ),
     stateDir: path.resolve(
-      env.WEBOT_STATE_DIR ||
+      (sessionDirectory === "~" ? os.homedir() : sessionDirectory.replace(/^~\//, `${os.homedir()}/`)) ||
         path.join(defaultDataDir, "sessions"),
     ),
     channels,
@@ -177,18 +179,19 @@ export function loadConfig(env = process.env, settings = {}) {
         assistantSettings.llmBaseUrl,
         env.WEBOT_LLM_BASE_URL || "https://api.openai.com/v1",
       ),
-      llmApiKey: value(
-        assistantSettings.llmApiKey,
-        env.WEBOT_LLM_API_KEY || "",
-      ),
+      llmApiKey: assistantSettings.llmApiKey || env.WEBOT_LLM_API_KEY || "",
       llmModel: value(
         assistantSettings.llmModel,
         env.WEBOT_LLM_MODEL || "",
       ),
+      agyBin: value(assistantSettings.agyBin, env.WEBOT_AGY_BIN || "agy"),
+      agyModel: value(assistantSettings.agyModel, env.WEBOT_AGY_MODEL || ""),
+      agyHome: value(assistantSettings.agyHome, env.WEBOT_AGY_HOME || os.homedir()),
       codexBin: value(
         assistantSettings.codexBin,
         env.WEBOT_CODEX_BIN || "",
       ),
+      codexAppServerUrl: sharedServerURL(value(assistantSettings.codexAppServerUrl, env.WEBOT_CODEX_APP_SERVER_URL || "")),
       codexHome: value(
         assistantSettings.codexHome,
         env.WEBOT_CODEX_HOME || env.CODEX_HOME || path.join(os.homedir(), ".codex"),
@@ -248,6 +251,7 @@ export function loadConfig(env = process.env, settings = {}) {
       requireApproved: value(kbSettings.requireApproved, true),
     },
     caseManagement: {
+      sessionDirectory,
       autoRun: value(caseSettings.autoRun, true),
       autoSend: value(caseSettings.autoSend, true),
       groupContextLimit: Math.min(
@@ -295,6 +299,28 @@ export function loadConfig(env = process.env, settings = {}) {
       apiUrl: env.WEBOT_HOOK_API_URL || "http://127.0.0.1:58080",
       accessToken: env.WEBOT_HOOK_ACCESS_TOKEN || "",
       callbackSecret: env.WEBOT_HOOK_CALLBACK_SECRET || "",
+    },
+    portal: {
+      trialLimit: Math.max(
+        0,
+        integer(
+          value(settings.portal?.trialLimit, env.WEBOT_PORTAL_TRIAL_LIMIT),
+          50,
+        ),
+      ),
+      trialModel: value(
+        settings.portal?.trialModel,
+        env.WEBOT_PORTAL_TRIAL_MODEL || "",
+      ),
+      rechargeUrl: value(
+        settings.portal?.rechargeUrl,
+        env.WEBOT_PORTAL_RECHARGE_URL || "",
+      ),
+      rechargeHint: value(
+        settings.portal?.rechargeHint,
+        env.WEBOT_PORTAL_RECHARGE_HINT ||
+          "免费试用额度已用尽，请配置您自己的 API Key 或联系充值扩容后继续使用 AI 客服",
+      ),
     },
     pad,
     telegram,

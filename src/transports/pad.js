@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { sourceForMessage } from "../ingress-sources.js";
 import { normalizePadEnvelope, padFileCDNDownloadContext, padRecordMessage } from "../normalize.js";
 import { QW_FILE_ENDPOINT, qwFileDownload } from "../qw-content.js";
@@ -47,6 +48,16 @@ function tokenHeaders(token) {
     "Content-Type": "application/json",
     ...(token ? { "X-Access-Token": token } : {}),
   };
+}
+
+function parsePadJSON(raw) {
+  return JSON.parse(raw, (key, value, context) => {
+    if (["new_message_id", "NewMsgId", "new_msg_id", "newMsgId"].includes(key) &&
+        typeof value === "number" && !Number.isSafeInteger(value) && /^\d+$/.test(context.source)) {
+      return context.source;
+    }
+    return value;
+  });
 }
 
 function padSucceeded(response, body) {
@@ -335,6 +346,7 @@ export function isSameAccountPrivateReply(message = {}, source = {}) {
 }
 
 export function formatPadReplyText(text, message = {}, source = {}) {
+  if (message.manual) return String(text || "");
   const selfGroupReply =
     message.chatType === "group" &&
     message.direction === "outgoing" &&
@@ -423,9 +435,12 @@ export class PadTransport {
 
   async request(path, body, message = {}, options = {}) {
     const source = this.source(message);
+    const isQw = message.protocol === "qw_pad";
+    const useRuntimeInterval = !isQw && source.protocol !== "qw_pad" && path === "/v1/messages/send-text";
     if (this.outboundMode === "live" && this.scheduleBusinessRequest && !options.scheduled) {
       return this.scheduleBusinessRequest(source.id, () =>
-        this.request(path, body, message, { ...options, scheduled: true }));
+        this.request(path, body, message, { ...options, scheduled: true }),
+        { paced: !useRuntimeInterval });
     }
     if (this.outboundMode !== "live") {
       this.logger.info("pad outbound dry-run", {
@@ -442,37 +457,42 @@ export class PadTransport {
     }
 
     const payload = { ...body };
-    if (message.protocol === "qw_pad") {
-      payload.request_id = crypto.randomUUID();
-    } else if (this.config.requireWriteConfirmation) {
+    if (!isQw && this.config.requireWriteConfirmation) {
       payload.confirm = true;
+    }
+    if (isQw || this.config.requireWriteConfirmation || path === "/v1/messages/send-text") {
       payload.request_id = crypto.randomUUID();
     }
-    const response = await this.fetch(
-      `${source.apiUrl.replace(/\/$/, "")}${path}`,
-      {
-        method: "POST",
-        headers: tokenHeaders(source.accessToken),
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(options.timeoutMs || 30_000),
-      },
-    );
-    const raw = await response.text();
-    let result = {};
-    try {
-      result = JSON.parse(raw);
-    } catch {
-      result = {};
-    }
-    if (!padSucceeded(response, result)) {
+    const timeoutMs = options.timeoutMs || 30_000;
+    const request = {
+      method: "POST",
+      headers: tokenHeaders(source.accessToken),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    const url = `${source.apiUrl.replace(/\/$/, "")}${path}`;
+    let retryAllowed = useRuntimeInterval;
+    for (;;) {
+      const response = await this.fetch(url, request);
+      const raw = await response.text();
+      let result = {};
+      try {
+        result = parsePadJSON(raw);
+      } catch {
+        result = {};
+      }
+      if (padSucceeded(response, result)) return { ok: true, result };
+      const retryAfterMs = result?.retry_after_ms;
+      if (retryAllowed && response.status === 429 && result?.category === "text" &&
+          Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0 && retryAfterMs < timeoutMs) {
+        // Runtime rejects over-limit text before claiming its request ID.
+        retryAllowed = false;
+        await delay(retryAfterMs + 1, undefined, { signal: request.signal });
+        continue;
+      }
       const detail = padFailureDetail(result);
-      throw new Error(
-        `Pad send failed for ${path} (${response.status})${
-          detail ? `: ${detail}` : ""
-        }`,
-      );
+      throw new Error(`Pad send failed for ${path} (${response.status})${detail ? `: ${detail}` : ""}`);
     }
-    return { ok: true, result };
   }
 
   async parseInboundRecord(message, options = {}) {
@@ -981,7 +1001,7 @@ export class PadWebSocketClient {
               ? await event.data.text()
               : Buffer.from(event.data).toString("utf8");
         if (this.socket !== socket) return;
-        const envelope = JSON.parse(raw);
+        const envelope = parsePadJSON(raw);
         if (envelope.type === "connected") {
           this.state.healthSupported = Array.isArray(envelope.capabilities) &&
             envelope.capabilities.includes("health-v1");

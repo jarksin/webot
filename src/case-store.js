@@ -284,7 +284,9 @@ export class CaseStore {
         chat_id, COALESCE(json_extract(message_json, '$.chatName'), ''), text,
         COALESCE(json_extract(message_json, '$.attachments'), '[]'),
         COALESCE(json_extract(message_json, '$.mentions'), '[]'),
-        '{}', 'accepted', 1, created_at, ${migratedAt}
+        json_object('transport', json_extract(message_json, '$.transport'),
+          'selfId', json_extract(message_json, '$.selfId'), 'protocol', json_extract(message_json, '$.protocol')),
+        'accepted', 1, created_at, ${migratedAt}
       FROM messages;
 
       INSERT OR IGNORE INTO synced_messages(
@@ -299,9 +301,27 @@ export class CaseStore {
         COALESCE(json_extract(message_json, '$.chatName'), ''), text,
         COALESCE(json_extract(message_json, '$.attachments'), '[]'),
         COALESCE(json_extract(message_json, '$.mentions'), '[]'),
-        '{}', 'context-stored', 0, created_at, ${migratedAt}
+        json_object('transport', json_extract(message_json, '$.transport'),
+          'selfId', json_extract(message_json, '$.selfId'), 'protocol', json_extract(message_json, '$.protocol')),
+        'context-stored', 0, created_at, ${migratedAt}
       FROM group_context_messages;
     `);
+    if (this.runtimeSetting("chat_metadata_backfill") !== "1") {
+      this.db.exec(`
+        UPDATE synced_messages AS s
+        SET metadata_json=COALESCE((
+          SELECT json_object('transport', json_extract(m.message_json, '$.transport'),
+            'selfId', json_extract(m.message_json, '$.selfId'), 'protocol', json_extract(m.message_json, '$.protocol'))
+          FROM messages m WHERE m.source_id=s.source_id AND m.message_id=s.message_id
+        ), (
+          SELECT json_object('transport', json_extract(g.message_json, '$.transport'),
+            'selfId', json_extract(g.message_json, '$.selfId'), 'protocol', json_extract(g.message_json, '$.protocol'))
+          FROM group_context_messages g WHERE g.source_id=s.source_id AND g.message_id=s.message_id
+        ), '{}')
+        WHERE s.metadata_json='{}';
+      `);
+      this.setRuntimeSetting("chat_metadata_backfill", "1");
+    }
     installNamedSessionSchema(this.db);
     ensureColumn(
       this.db,
@@ -982,6 +1002,416 @@ export class CaseStore {
         LIMIT ?
       ) ORDER BY timestamp ASC, id ASC
     `).all(...parameters, limit).map(syncedMessageRow);
+  }
+
+  chatConversations(account, protocol) {
+    const noiseSql = `NOT (text LIKE '<msg>%<op id=%' OR text LIKE '<?xml%<sysmsg%' OR text LIKE '<sysmsg%')`;
+    const officialSql = `(LOWER(chat_id) LIKE 'gh_%' OR LOWER(chat_id) IN ('officialaccounts', 'brandsessionholder'))`;
+    const systemNoiseSql = `LOWER(chat_id) IN ('newsapp', 'weixin', 'fmessage', 'qqmail', 'qmessage', 'tmessage', 'floatbottle', 'shakeapp', 'lbsapp', 'masssendapp', 'medianote', 'blogapp', 'feedsapp', 'voip', 'voipapp', 'notification_messages', 'helper_entry', 'weixinreminder')`;
+    const regular = this.db.prepare(`
+      SELECT s.conversation_id AS id, s.chat_id AS peer,
+             COALESCE(
+               NULLIF(s.chat_name, ''),
+               (SELECT d.display_name FROM identity_directory d
+                WHERE d.source_id=s.source_id AND d.entity_id=s.chat_id COLLATE NOCASE AND d.display_name!='' LIMIT 1),
+               (SELECT d2.display_name FROM identity_directory d2
+                WHERE d2.entity_id=s.chat_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
+               (SELECT sm2.chat_name FROM synced_messages sm2
+                WHERE sm2.source_id=s.source_id AND sm2.conversation_id=s.conversation_id AND sm2.chat_name!='' ORDER BY sm2.timestamp DESC LIMIT 1),
+               CASE WHEN s.chat_type='private' THEN (
+                 SELECT sm3.sender_name FROM synced_messages sm3
+                 WHERE sm3.source_id=s.source_id AND sm3.conversation_id=s.conversation_id
+                   AND sm3.direction='incoming' AND sm3.sender_name!='' ORDER BY sm3.timestamp DESC LIMIT 1
+               ) ELSE NULL END,
+               (SELECT c.title FROM cases c
+                WHERE c.source_id=s.source_id AND c.chat_id=s.chat_id AND c.title!='' AND c.title!=c.chat_id
+                ORDER BY c.updated_at DESC LIMIT 1),
+               CASE WHEN LOWER(s.chat_id)='filehelper' THEN '文件传输助手' ELSE '' END
+             ) AS name,
+             s.chat_type AS type,
+             COALESCE(
+               NULLIF(s.sender_name, ''),
+               (SELECT d.display_name FROM identity_directory d
+                WHERE d.source_id=s.source_id AND d.entity_id=s.sender_id COLLATE NOCASE AND d.display_name!='' LIMIT 1),
+               (SELECT d2.display_name FROM identity_directory d2
+                WHERE d2.entity_id=s.sender_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
+               ''
+             ) AS sender,
+             s.direction, s.text,
+             s.timestamp AS at,
+             COALESCE(json_extract(s.metadata_json, '$.outboundOrigin'), '') AS origin,
+             COALESCE(json_extract(s.attachments_json, '$[0].kind'), '') AS attachmentKind,
+             EXISTS (
+               SELECT 1 FROM drafts d
+               JOIN messages m ON m.id=d.trigger_message_id AND m.case_id=d.case_id
+               JOIN synced_messages sm ON sm.source_id=m.source_id AND sm.message_id=m.message_id
+               WHERE d.status='draft' AND d.text!=''
+                 AND sm.source_id=s.source_id AND sm.conversation_id=s.conversation_id
+                 AND json_extract(sm.metadata_json, '$.transport')=?
+                 AND (?='' OR LOWER(json_extract(sm.metadata_json, '$.selfId'))=LOWER(?))
+                 AND (?='' OR COALESCE(json_extract(sm.metadata_json, '$.protocol'), 'gw')=?)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM synced_messages o
+                   WHERE o.source_id=sm.source_id AND o.conversation_id=sm.conversation_id
+                     AND o.direction='outgoing' AND o.timestamp>=d.created_at
+                 )
+             ) AS hasDraft
+      FROM (
+        SELECT *, ROW_NUMBER() OVER (
+          PARTITION BY conversation_id ORDER BY timestamp DESC, id DESC
+        ) AS position
+        FROM synced_messages
+        WHERE source_id=? AND json_extract(metadata_json, '$.transport')=?
+          AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
+          AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
+          AND chat_type IN ('private', 'group') AND chat_id!=''
+          AND ${noiseSql}
+          AND NOT ${officialSql}
+          AND NOT ${systemNoiseSql}
+      ) s WHERE s.position=1
+      ORDER BY s.timestamp DESC, s.id
+    `).all(
+      account.transport, account.selfId, account.selfId, protocol, protocol,
+      account.id, account.transport, account.selfId, account.selfId, protocol, protocol,
+    ).map((row) => ({ ...row, hasDraft: Boolean(row.hasDraft) }));
+
+    const official = this.db.prepare(`
+      SELECT
+        COUNT(DISTINCT chat_id) AS officialCount,
+        COUNT(*) AS articleCount,
+        MAX(timestamp) AS at
+      FROM synced_messages
+      WHERE source_id=? AND json_extract(metadata_json, '$.transport')=?
+        AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
+        AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
+        AND ${officialSql}
+        AND ${noiseSql}
+    `).get(account.id, account.transport, account.selfId, account.selfId, protocol, protocol);
+
+    if (official && Number(official.articleCount || 0) > 0) {
+      const latestOfficial = this.db.prepare(`
+        SELECT chat_id, chat_name, text, timestamp AS at
+        FROM synced_messages
+        WHERE source_id=? AND json_extract(metadata_json, '$.transport')=?
+          AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
+          AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
+          AND ${officialSql}
+          AND ${noiseSql}
+        ORDER BY timestamp DESC, id DESC
+        LIMIT 1
+      `).get(account.id, account.transport, account.selfId, account.selfId, protocol, protocol);
+      regular.push({
+        id: "official:subscriptions",
+        peer: "official:subscriptions",
+        name: "订阅号消息",
+        type: "official",
+        sender: latestOfficial?.chat_name || "",
+        direction: "incoming",
+        text: latestOfficial?.text || "公众号文章推送",
+        at: Number(latestOfficial?.at || official.at || 0),
+        origin: "",
+        attachmentKind: "",
+        hasDraft: false,
+        officialCount: Number(official.officialCount || 0),
+        articleCount: Number(official.articleCount || 0),
+      });
+      regular.sort((a, b) => (Number(b.at || 0) - Number(a.at || 0)));
+    }
+    return regular;
+  }
+
+  chatDraftDetail(account, conversationId, protocol) {
+    return this.db.prepare(`
+      SELECT d.id, d.case_id AS caseId, d.text, d.model, d.created_at AS createdAt,
+        d.error!='' AS sendFailed FROM drafts d
+      JOIN messages m ON m.id=d.trigger_message_id AND m.case_id=d.case_id
+      JOIN synced_messages s ON s.source_id=m.source_id AND s.message_id=m.message_id
+      WHERE d.status='draft' AND d.text!='' AND s.source_id=? AND s.conversation_id=?
+        AND json_extract(s.metadata_json, '$.transport')=?
+        AND (?='' OR LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?))
+        AND (?='' OR COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?)
+        AND NOT EXISTS (
+          SELECT 1 FROM synced_messages o
+          WHERE o.source_id=s.source_id AND o.conversation_id=s.conversation_id
+            AND o.direction='outgoing' AND o.timestamp>=d.created_at
+        )
+      ORDER BY d.created_at DESC, d.id DESC LIMIT 1
+    `).get(account.id, conversationId, account.transport, account.selfId, account.selfId,
+      protocol, protocol) || null;
+  }
+
+  chatDraft(account, conversationId, protocol) {
+    return this.chatDraftDetail(account, conversationId, protocol)?.text || "";
+  }
+
+  discardChatDraft(caseId, draftId) {
+    this.db.prepare(`
+      UPDATE drafts SET status='discarded' WHERE id=? AND case_id=? AND status='draft'
+    `).run(Number(draftId), String(caseId || ""));
+  }
+
+  chatCaseList(account, protocol) {
+    return this.db.prepare(`
+      WITH ranked AS (
+        SELECT s.conversation_id AS conversation, c.title, c.chat_id AS peer, c.chat_type AS type, c.status, c.updated_at AS at,
+          w.model, ROW_NUMBER() OVER (
+            PARTITION BY s.conversation_id ORDER BY s.timestamp DESC, s.id DESC
+          ) AS rank
+        FROM synced_messages s
+        JOIN messages m ON m.source_id=s.source_id AND m.message_id=s.message_id AND m.chat_id=s.chat_id
+        JOIN cases c ON c.case_id=m.case_id
+        LEFT JOIN worker_sessions w ON w.case_id=c.case_id
+        WHERE s.source_id=? AND s.conversation_id!=''
+          AND json_extract(s.metadata_json, '$.transport')=?
+          AND json_extract(m.message_json, '$.transport')=?
+          AND (?='' OR (
+            LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?)
+            AND LOWER(json_extract(m.message_json, '$.selfId'))=LOWER(?)
+          ))
+          AND (?='' OR (
+            COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?
+            AND COALESCE(json_extract(m.message_json, '$.protocol'), 'gw')=?
+          ))
+      )
+      SELECT conversation, title, peer, type, status, at, model FROM ranked WHERE rank=1 ORDER BY at DESC LIMIT 200
+    `).all(account.id, account.transport, account.transport, account.selfId, account.selfId, account.selfId,
+      protocol, protocol, protocol);
+  }
+
+  chatConversationCase(account, conversationId, protocol, scoped = false) {
+    const linked = this.db.prepare(`
+      SELECT m.case_id AS caseId
+      FROM synced_messages s
+      JOIN messages m ON m.source_id=s.source_id AND m.message_id=s.message_id AND m.chat_id=s.chat_id
+      WHERE s.source_id=? AND s.conversation_id=?
+        AND json_extract(s.metadata_json, '$.transport')=?
+        AND (?='' OR LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?))
+        AND (?='' OR COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?)
+        AND (?=0 OR (
+          LOWER(json_extract(m.message_json, '$.selfId'))=LOWER(?)
+          AND json_extract(m.message_json, '$.transport')=?
+          AND COALESCE(json_extract(m.message_json, '$.protocol'), 'gw')=?
+        ))
+      ORDER BY s.timestamp DESC, s.id DESC
+      LIMIT 1
+    `).get(account.id, conversationId, account.transport, account.selfId, account.selfId, protocol,
+      protocol, Number(scoped), account.selfId, account.transport, protocol);
+    let caseId = linked?.caseId || "";
+    if (!caseId && !scoped) {
+      const sample = this.db.prepare(`
+        SELECT chat_id FROM synced_messages
+        WHERE source_id=? AND conversation_id=?
+        ORDER BY timestamp DESC, id DESC LIMIT 1
+      `).get(account.id, conversationId);
+      if (sample?.chat_id) {
+        const byChat = this.db.prepare(`
+          SELECT case_id AS caseId FROM cases
+          WHERE source_id=? AND chat_id=?
+          ORDER BY updated_at DESC LIMIT 1
+        `).get(account.id, sample.chat_id);
+        caseId = byChat?.caseId || "";
+      }
+    }
+    if (!caseId) return null;
+    const item = this.caseRow(caseId);
+    if (!item) return null;
+    const session = this.workerSession(caseId);
+    const turns = session ? this.db.prepare(`
+      SELECT message, created_at AS at FROM progress
+      WHERE case_id=? AND run_count=? AND (level='live_public' OR (?=0 AND level='live'))
+      ORDER BY id DESC LIMIT 30
+    `).all(caseId, session.run_count, Number(scoped)).reverse() : [];
+    if (scoped) {
+      return {
+        status: item.status,
+        updatedAt: item.updated_at,
+        turns,
+        lastError: item.last_error || session?.last_error ? "本次回复处理失败" : "",
+        worker: session ? {
+          status: session.status,
+          model: session.model || "",
+          totalTokens: Number(session.input_tokens || 0) + Number(session.output_tokens || 0),
+          estimatedCostUsd: session.estimated_cost_usd ?? null,
+        } : null,
+      };
+    }
+    const progress = this.progress(caseId, 30);
+    const drafts = this.drafts(caseId, 30);
+    return {
+      caseId: item.case_id,
+      status: item.status,
+      title: item.title,
+      lastError: item.last_error || session?.last_error || "",
+      updatedAt: item.updated_at,
+      turns,
+      worker: session
+        ? {
+            status: session.status,
+            model: session.model || "",
+            reasoningEffort: session.reasoning_effort || "",
+            codexSessionId: session.codex_session_id || "",
+            requestCount: Number(session.request_count || 0),
+            inputTokens: Number(session.input_tokens || 0),
+            cachedInputTokens: Number(session.cached_input_tokens || 0),
+            outputTokens: Number(session.output_tokens || 0),
+            totalTokens: Number(session.input_tokens || 0) + Number(session.output_tokens || 0),
+            estimatedCostUsd: session.estimated_cost_usd ?? null,
+          }
+        : null,
+      progress: progress.map((entry) => ({
+        id: entry.id,
+        runCount: Number(entry.run_count || 0),
+        level: entry.level || "info",
+        message: entry.message,
+        at: entry.created_at,
+      })),
+      drafts: drafts.map((d) => ({
+        id: d.id,
+        status: d.status,
+        model: d.model || "",
+        text: d.text || "",
+        error: d.error || "",
+        createdAt: d.created_at,
+        sentAt: d.sent_at || null,
+      })),
+    };
+  }
+
+  chatContacts(account, protocol, options = {}) {
+    const type = String(options.type || "").trim();
+    const query = String(options.query || "").trim().toLowerCase();
+    const limit = Math.min(Math.max(Number(options.limit) || 300, 1), 600);
+    const byKey = new Map();
+    const convRows = this.chatConversations(account, protocol).filter((conv) => conv.type !== "official");
+    const convByPeer = new Map();
+    for (const conv of convRows) {
+      convByPeer.set(String(conv.peer || "").toLowerCase(), conv);
+      const entityType = conv.type === "group" ? "group" : "user";
+      const key = `${entityType}:${String(conv.peer).toLowerCase()}`;
+      byKey.set(key, {
+        id: conv.peer,
+        name: conv.name || conv.sender || conv.peer,
+        type: entityType,
+        chatType: conv.type,
+        conversationId: conv.id,
+        origin: "messages",
+        lastSeen: conv.at || 0,
+        hasConversation: true,
+        searchNames: [conv.name, conv.sender, conv.peer].filter(Boolean),
+      });
+    }
+    if (account.transport === "pad") {
+      const dirRows = this.directory({ sourceId: account.id, limit: 600 });
+      for (const entry of dirRows) {
+        if (!isDirectoryContactId(entry.entity_id)) continue;
+        const entityType = entry.entity_type === "group" ? "group" : "user";
+        const key = `${entityType}:${String(entry.entity_id).toLowerCase()}`;
+        const existing = byKey.get(key);
+        const conv = convByPeer.get(String(entry.entity_id).toLowerCase());
+        const ownAccount = entityType === "user" && account.selfId &&
+          entry.entity_id.toLowerCase() === account.selfId.toLowerCase();
+        byKey.set(key, {
+          id: entry.entity_id,
+          name: entry.display_name || existing?.name || entry.entity_id,
+          type: entityType,
+          chatType: entityType === "group" ? "group" : "private",
+          conversationId: conv?.id || (ownAccount ? `self:${account.selfId}` :
+            `${entityType === "group" ? "group" : "private"}:${entry.entity_id}`),
+          origin: entry.origin || existing?.origin || "contacts",
+          lastSeen: Math.max(Number(entry.last_seen || 0), Number(existing?.lastSeen || 0)),
+          messageCount: Number(entry.message_count || 0),
+          hasConversation: Boolean(conv),
+          searchNames: [...new Set([
+            ...(entry.searchNames || []),
+            ...(existing?.searchNames || []),
+            entry.display_name,
+            entry.entity_id,
+          ].filter(Boolean))],
+        });
+      }
+    }
+    return [...byKey.values()]
+      .filter((item) => {
+        if (type && item.type !== type) return false;
+        if (!query) return true;
+        return item.id.toLowerCase().includes(query) ||
+          item.name.toLowerCase().includes(query) ||
+          item.searchNames.some((value) => String(value).toLowerCase().includes(query));
+      })
+      .sort((a, b) => {
+        if (a.hasConversation !== b.hasConversation) return a.hasConversation ? -1 : 1;
+        if (b.lastSeen !== a.lastSeen) return b.lastSeen - a.lastSeen;
+        return a.name.localeCompare(b.name, "zh-CN");
+      })
+      .slice(0, limit)
+      .map(({ searchNames, ...contact }) => contact);
+  }
+
+  chatTrialUsed(account) {
+    const key = `chat_trial_used:${JSON.stringify([account.transport, account.id, account.selfId || ""])}`;
+    return Math.max(0, Number(this.runtimeSetting(key, "0")) || 0);
+  }
+
+  incrementChatTrialUsed(account) {
+    const key = `chat_trial_used:${JSON.stringify([account.transport, account.id, account.selfId || ""])}`;
+    const next = this.chatTrialUsed(account) + 1;
+    this.setRuntimeSetting(key, String(next));
+    return next;
+  }
+
+  chatMessages(account, conversationId, protocol, before) {
+    const until = Number(before) || 0;
+    const noiseSql = `NOT (text LIKE '<msg>%<op id=%' OR text LIKE '<?xml%<sysmsg%' OR text LIKE '<sysmsg%')`;
+    const officialSql = `(LOWER(chat_id) LIKE 'gh_%' OR LOWER(chat_id) IN ('officialaccounts', 'brandsessionholder'))`;
+    if (conversationId === "official:subscriptions") {
+      return this.db.prepare(`
+        SELECT s.*,
+               COALESCE(
+                 NULLIF(s.chat_name, ''),
+                 (SELECT d.display_name FROM identity_directory d
+                  WHERE d.source_id=s.source_id AND d.entity_id=s.chat_id COLLATE NOCASE AND d.display_name!='' LIMIT 1),
+                 s.chat_id
+               ) AS resolved_sender
+        FROM synced_messages s
+        WHERE s.source_id=?
+          AND json_extract(s.metadata_json, '$.transport')=?
+          AND (?='' OR LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?))
+          AND (?='' OR COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?)
+          AND ${officialSql}
+          AND ${noiseSql}
+          AND (?=0 OR (s.timestamp, s.id)<(
+            SELECT timestamp, id FROM synced_messages
+            WHERE id=? AND source_id=?
+          ))
+        ORDER BY s.timestamp DESC, s.id DESC
+        LIMIT 51
+      `).all(account.id, account.transport, account.selfId, account.selfId,
+        protocol, protocol, until, until, account.id).map(syncedMessageRow);
+    }
+    return this.db.prepare(`
+      SELECT s.*,
+             COALESCE(
+               NULLIF(s.sender_name, ''),
+               (SELECT d.display_name FROM identity_directory d
+                WHERE d.source_id=s.source_id AND d.entity_id=s.sender_id COLLATE NOCASE AND d.display_name!='' LIMIT 1),
+               (SELECT d2.display_name FROM identity_directory d2
+                WHERE d2.entity_id=s.sender_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
+               s.sender_id
+             ) AS resolved_sender
+      FROM synced_messages s
+      WHERE s.source_id=? AND s.conversation_id=?
+        AND json_extract(s.metadata_json, '$.transport')=?
+        AND (?='' OR LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?))
+        AND (?='' OR COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?)
+        AND ${noiseSql}
+        AND (?=0 OR (s.timestamp, s.id)<(
+          SELECT timestamp, id FROM synced_messages
+          WHERE id=? AND source_id=? AND conversation_id=?
+        ))
+      ORDER BY s.timestamp DESC, s.id DESC
+      LIMIT 51
+    `).all(account.id, conversationId, account.transport, account.selfId, account.selfId,
+      protocol, protocol, until, until, account.id, conversationId).map(syncedMessageRow);
   }
 
   syncedMessagePage(options = {}) {

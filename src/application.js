@@ -1,9 +1,11 @@
+import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { MAX_MODEL_IMAGES } from "./inbound-images.js";
 import { markHydratedFile, MAX_MODEL_FILES } from "./inbound-files.js";
 import { effectiveRuntime } from "./control-commands.js";
 import { assistantConfigForMessage } from "./assistant-routing.js";
 import { CaseManager } from "./case-manager.js";
+import { ChatWorkspace, chatError } from "./chat.js";
 import { CaseStore } from "./case-store.js";
 import {
   directoryContactCursor,
@@ -43,7 +45,15 @@ const DIRECTORY_DETAIL_BATCH_SIZE = 20;
 // A cold gateway contact page also resolves names and can take tens of seconds.
 const DIRECTORY_REQUEST_TIMEOUT_MS = 180_000;
 const PAD_BUSINESS_REQUEST_GAP_MS = 10_000;
+const PAD_DIRECTORY_REQUEST_GAP_MS = 1_500;
 const DIRECTORY_MAX_LIST_PAGES = 20;
+
+function validChatToken(expected, provided) {
+  if (typeof expected !== "string" || expected.length < 32 || typeof provided !== "string") return false;
+  const left = Buffer.from(expected);
+  const right = Buffer.from(provided);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
 
 function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -72,7 +82,19 @@ function connectorSignature(config) {
     dataDir: config.dataDir,
     stateDir: config.stateDir,
     assistantWorkingDirectory: config.assistant.workingDirectory,
-    pad: config.pad,
+    pad: {
+      requireWriteConfirmation: config.pad?.requireWriteConfirmation,
+      sources: (config.pad?.sources || []).map((source) => ({
+        id: source.id,
+        selfId: source.selfId,
+        enabled: source.enabled,
+        wsUrl: source.wsUrl,
+        apiUrl: source.apiUrl,
+        accessToken: source.accessToken,
+        accessTokenEnv: source.accessTokenEnv,
+        accessTokenFile: source.accessTokenFile,
+      })),
+    },
     telegram: config.telegram,
     xianyu: config.xianyu,
   }));
@@ -147,6 +169,7 @@ export class WebotApplication {
       },
     });
     this.fetch = fetchImpl;
+    this.chats = new ChatWorkspace(this);
   }
 
   connectedRestartSource() {
@@ -207,6 +230,56 @@ export class WebotApplication {
     await this.applySettings(settings);
   }
 
+  padSourceFor(config, sourceId) {
+    if (!sourceId) return null;
+    return config?.pad?.sources?.find((source) => source.id === sourceId) || null;
+  }
+
+  knowledgeConfigFor(config, message) {
+    const base = config.knowledgeBase;
+    const source = !message?.transport || message.transport === "pad"
+      ? this.padSourceFor(config, message?.sourceId)
+      : null;
+    const override = source?.knowledgeBase;
+    if (!override || !Object.keys(override).length) return base;
+    const enabled = override.enabled === undefined || override.enabled === null
+      ? base.enabled
+      : Boolean(override.enabled);
+    const localDir = override.localDir ? path.resolve(override.localDir) : base.localDir;
+    return {
+      ...base,
+      enabled,
+      localDir,
+      maxNotes: override.maxNotes ?? base.maxNotes,
+      maxCharsPerNote: override.maxCharsPerNote ?? base.maxCharsPerNote,
+      requireApproved: override.requireApproved === undefined || override.requireApproved === null
+        ? base.requireApproved
+        : Boolean(override.requireApproved),
+    };
+  }
+
+  async searchKnowledgeForMessage(config, query, context = {}) {
+    const effective = this.knowledgeConfigFor(config, context.message);
+    if (!effective.enabled) return [];
+    const sameDir = path.resolve(effective.localDir) === path.resolve(this.knowledgeBase.config.localDir);
+    if (
+      sameDir &&
+      this.knowledgeBase.config.enabled &&
+      this.knowledgeBase.state.ready &&
+      effective.maxNotes === this.knowledgeBase.config.maxNotes &&
+      effective.maxCharsPerNote === this.knowledgeBase.config.maxCharsPerNote &&
+      effective.requireApproved === this.knowledgeBase.config.requireApproved
+    ) {
+      return this.knowledgeBase.search(query, context);
+    }
+    const scoped = new KnowledgeBaseCloud(effective, this.logger, this.fetch);
+    await scoped.refreshLocalState().catch(() => {});
+    if (sameDir && this.knowledgeBase.state.productVersion) {
+      scoped.state.productVersion = this.knowledgeBase.state.productVersion;
+    }
+    return scoped.search(query, context);
+  }
+
   providerFor(config, { publicOnly = false } = {}) {
     const accessForMessage = (message) =>
       publicOnly ? "public" : requesterAccess(
@@ -216,15 +289,289 @@ export class WebotApplication {
       );
     return {
       accessForMessage,
-      provider: createProvider(config.assistant, {
+      provider: this.chatProvider(config, {
         requesterAccess: accessForMessage,
         supportInstructionsForMessage: (message) =>
           groupPolicyForMessage(config, message)?.supportInstructions || "",
-        knowledgeEnabled: config.knowledgeBase.enabled,
+        knowledgeEnabled: (message) => this.knowledgeConfigFor(config, message).enabled,
         searchKnowledge: (query, context) =>
-          this.knowledgeBase.search(query, context),
-        readAgentPolicy: () => this.workspacePolicy.read(),
+          this.searchKnowledgeForMessage(config, query, context),
+        readAgentPolicy: (message) => this.workspacePolicy.readEffective(message?.sourceId),
       }),
+    };
+  }
+
+  dynamicPortalBindings() {
+    if (!this.caseStore) return [];
+    try {
+      const parsed = JSON.parse(this.caseStore.runtimeSetting("portal_dynamic_bindings", "[]"));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  portalBindings() {
+    let staticList = [];
+    try {
+      const parsed = JSON.parse(this.env.WEBOT_PORTAL_BINDINGS || "[]");
+      staticList = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      staticList = [];
+    }
+    const merged = new Map();
+    for (const item of staticList) {
+      if (item?.instanceId) merged.set(item.instanceId, item);
+    }
+    for (const item of this.dynamicPortalBindings()) {
+      if (item?.instanceId) merged.set(item.instanceId, item);
+    }
+    return [...merged.values()];
+  }
+
+  accountKnowledgeDir(sourceId) {
+    const id = String(sourceId || "").trim();
+    if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+      throw new Error(`invalid source id for knowledge base: ${id || "<empty>"}`);
+    }
+    return path.join(this.config.dataDir, "kb", "accounts", id);
+  }
+
+  accountKnowledgeBase(sourceId) {
+    const source = this.padSourceFor(this.config, sourceId);
+    const localDir = source?.knowledgeBase?.localDir
+      ? path.resolve(source.knowledgeBase.localDir)
+      : this.accountKnowledgeDir(sourceId);
+    return new KnowledgeBaseCloud(
+      {
+        ...this.config.knowledgeBase,
+        enabled: true,
+        localDir,
+        requireApproved: false,
+      },
+      this.logger,
+      this.fetch,
+    );
+  }
+
+  async upsertPortalBinding(input = {}) {
+    const instanceId = String(input.instanceId || "").trim();
+    const selfId = String(input.selfId || "").trim();
+    const product = String(input.product || "").trim();
+    const displayName = String(input.displayName || "").trim() || selfId;
+    const apiUrl = String(input.apiUrl || "").trim().replace(/\/+$/, "");
+    const wsUrl = String(input.wsUrl || "").trim();
+    const accessToken = String(input.accessToken || "").trim();
+    const token = String(input.token || "").trim();
+    if (
+      !instanceId ||
+      !selfId ||
+      !["personal", "wecom"].includes(product) ||
+      !apiUrl ||
+      !wsUrl ||
+      !accessToken ||
+      token.length < 32
+    ) {
+      throw new Error("Portal 绑定参数无效");
+    }
+    const existingBinding = this.portalBindings().find((item) => item.instanceId === instanceId);
+    const current = this.settingsStore.current();
+    const existingSources = Array.isArray(current.pad?.sources) ? [...current.pad.sources] : [];
+    const matchedBySelf = existingSources.find(
+      (item) =>
+        (existingBinding && item.id === existingBinding.sourceId) ||
+        String(item.selfId || "").toLowerCase() === selfId.toLowerCase(),
+    );
+    const sourceId = existingBinding?.sourceId ||
+      matchedBySelf?.id ||
+      `portal-${instanceId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12)}`;
+    const defaultKbDir = this.accountKnowledgeDir(sourceId);
+    const baseSource = matchedBySelf || {
+      id: sourceId,
+      displayName,
+      selfId,
+      enabled: true,
+      apiUrl,
+      wsUrl,
+      accessToken,
+      ignoreAllowlist: true,
+      groupMentionAnywhere: true,
+      keywordOnly: false,
+      allowlistOnly: false,
+      allowSelf: false,
+      allowedSenderIds: [],
+      allowedChatIds: [],
+      blockedSenderIds: [],
+      blockedChatIds: [],
+      triggerKeywords: ["webot"],
+      botNames: [displayName, "Webot"],
+      assistant: {
+        autoRun: false,
+        autoSend: false,
+      },
+      knowledgeBase: {
+        enabled: true,
+        localDir: defaultKbDir,
+        requireApproved: false,
+      },
+    };
+    const nextSource = {
+      ...baseSource,
+      id: sourceId,
+      displayName,
+      selfId,
+      enabled: true,
+      apiUrl,
+      wsUrl,
+      accessToken,
+      accessTokenFile: "",
+      knowledgeBase: {
+        enabled: true,
+        localDir: defaultKbDir,
+        requireApproved: false,
+        ...(baseSource.knowledgeBase || {}),
+      },
+    };
+    const nextSources = matchedBySelf
+      ? existingSources.map((item) => (item.id === matchedBySelf.id ? nextSource : item))
+      : [...existingSources, nextSource];
+    const channels = [...new Set([...(current.channels || [...this.config.channels]), "pad"])];
+    const nextDynamic = this.dynamicPortalBindings().filter((item) => item.instanceId !== instanceId);
+    nextDynamic.push({
+      instanceId,
+      sourceId,
+      selfId,
+      product,
+      token,
+      ...(input.trialLimit != null ? { trialLimit: Number(input.trialLimit) } : {}),
+    });
+    this.caseStore.setRuntimeSetting("portal_dynamic_bindings", JSON.stringify(nextDynamic));
+    await this.updateSettings({
+      channels,
+      pad: {
+        ...(current.pad || {}),
+        sources: nextSources,
+      },
+    });
+    return { instanceId, sourceId, selfId, product, enabled: true };
+  }
+
+  async removePortalBinding(instanceId) {
+    const id = String(instanceId || "").trim();
+    if (!id) throw new Error("missing instanceId");
+    const existing = this.portalBindings().find((item) => item.instanceId === id);
+    const nextDynamic = this.dynamicPortalBindings().filter((item) => item.instanceId !== id);
+    this.caseStore.setRuntimeSetting("portal_dynamic_bindings", JSON.stringify(nextDynamic));
+    if (existing?.sourceId) {
+      const current = this.settingsStore.current();
+      const sources = Array.isArray(current.pad?.sources) ? current.pad.sources : [];
+      if (sources.some((source) => source.id === existing.sourceId)) {
+        await this.updateSettings({
+          pad: {
+            ...(current.pad || {}),
+            sources: sources.map((source) =>
+              source.id === existing.sourceId ? { ...source, enabled: false } : source,
+            ),
+          },
+        });
+      }
+    }
+    return { instanceId: id, removed: true };
+  }
+
+  portalBindingForAccount(account) {
+    if (!account || account.transport !== "pad") return null;
+    return this.portalBindings().find((item) =>
+      item.sourceId === account.id &&
+      (!account.selfId || String(item.selfId || "").toLowerCase() === account.selfId.toLowerCase()),
+    ) || null;
+  }
+
+  chatProvider(config, options) {
+    const settings = config.assistant;
+    const defaultProvider = createProvider(settings, options);
+    const codex = settings.mode === "codex" ? defaultProvider :
+      createProvider({ ...settings, mode: "codex" }, options);
+    return {
+      ...codex,
+      reply: async (request) => {
+        const account = this.chats.account(request.message.transport, request.message.sourceId);
+        const binding = account ? this.portalBindingForAccount(account) : null;
+        const chat = this.chats.forMessage(request.message);
+        const mode = chat.mode || settings.mode;
+        const isPortalTrial = Boolean(binding && mode === "antigravity");
+        if (isPortalTrial) {
+          const trial = this.chats.trialStatus(account, binding);
+          if (trial.exhausted) {
+            throw new Error(trial.rechargeHint);
+          }
+        }
+        const lastMode = this.caseStore.runtimeSetting(`chat_provider:${request.caseId}`, "codex");
+        const workingDirectory = chat.workingDirectory
+          ? path.resolve(chat.workingDirectory)
+          : settings.workingDirectory;
+        const variant = {
+          ...settings,
+          mode,
+          workingDirectory,
+          systemPrompt: chat.systemPrompt ?? settings.systemPrompt,
+        };
+        if (mode === "openai-compatible") {
+          if (chat.model) variant.llmModel = chat.model;
+          if (chat.llmBaseUrl) variant.llmBaseUrl = chat.llmBaseUrl;
+          if (chat.llmApiKey) variant.llmApiKey = chat.llmApiKey;
+        }
+        if (mode === "antigravity") {
+          variant.agyModel = chat.model || (isPortalTrial ? config.portal?.trialModel || settings.agyModel : settings.agyModel);
+        }
+        const hasOverrides = Boolean(
+          chat.model || chat.llmBaseUrl || chat.llmApiKey || chat.systemPrompt !== undefined ||
+          workingDirectory !== settings.workingDirectory || isPortalTrial,
+        );
+        const provider = mode === "codex" ? codex :
+          mode === settings.mode && !hasOverrides
+            ? defaultProvider : createProvider(variant, options);
+        const result = await provider.reply(mode === "codex" ? {
+          ...request,
+          codexSessionId: lastMode === "codex" ? request.codexSessionId : "",
+          chatModel: chat.model,
+          chatSystemPrompt: chat.systemPrompt,
+          runtimeOverrides: {
+            ...(workingDirectory !== settings.workingDirectory ? { workingDirectory } : {}),
+            ...Object.fromEntries(
+              Object.entries(request.runtimeOverrides || {}).filter(([, value]) => value),
+            ),
+          },
+        } : request);
+        if (!request.signal?.aborted) {
+          if (request.caseId) {
+            this.caseStore.setRuntimeSetting(`chat_provider:${request.caseId}`, mode);
+          }
+          if (isPortalTrial && account) {
+            this.caseStore.incrementChatTrialUsed(account);
+          }
+        }
+        return mode === "openai-compatible" && typeof result === "string"
+          ? { text: result, model: variant.llmModel } : result;
+      },
+    };
+  }
+
+  portalChatAccount(instanceId, token, selfId, product) {
+    const binding = this.portalBindings().find((item) => item.instanceId === instanceId);
+    if (!binding || !validChatToken(binding.token, token)) throw chatError(403, "Webot 绑定无效");
+    const account = this.chats.account("pad", binding.sourceId);
+    if (!account?.selfId || account.selfId.toLowerCase() !== String(binding.selfId).toLowerCase() ||
+      account.selfId.toLowerCase() !== String(selfId).toLowerCase() ||
+      binding.product !== product || !["personal", "wecom"].includes(product)) {
+      throw chatError(409, "Webot 账号与实例绑定不一致");
+    }
+    return {
+      ...account,
+      product: binding.product,
+      ...(binding.trialLimit != null ? { trialLimit: binding.trialLimit } : {}),
+      ...(binding.extraQuota != null ? { extraQuota: binding.extraQuota } : {}),
+      ...(binding.rechargeUrl ? { rechargeUrl: binding.rechargeUrl } : {}),
     };
   }
 
@@ -255,11 +602,15 @@ export class WebotApplication {
   }
 
   async applySettings(settings) {
+    const nextConfig = loadConfig(this.env, settings);
+    if (this.caseManager && this.config.stateDir !== nextConfig.stateDir) {
+      await this.caseManager.sessionStore.relocate(nextConfig.stateDir);
+    }
     const queued = this.caseManager?.paused()
       ? this.caseManager.queue.map((caseId) => ({ caseId, force: this.caseManager.forced.has(caseId) }))
       : [];
     await this.stopConnectors();
-    this.config = loadConfig(this.env, settings);
+    this.config = nextConfig;
     if (!this.caseStore) {
       this.caseStore = new CaseStore(
         path.join(this.config.dataDir, "webot.sqlite"),
@@ -305,8 +656,8 @@ export class WebotApplication {
         this.logger,
         this.fetch,
         {
-          scheduleBusinessRequest: (sourceId, operation) =>
-            this.serializePadMediaRequest(sourceId, operation),
+          scheduleBusinessRequest: (sourceId, operation, options) =>
+            this.serializePadMediaRequest(sourceId, operation, options),
           resolveMentionDisplayName: (message) =>
             configuredPadMentionDisplayName(this.config, message)
             || this.caseStore.directoryDisplayName(
@@ -342,6 +693,8 @@ export class WebotApplication {
       transports,
       requesterAccess: accessForMessage,
       hydratePadMedia: (message) => this.hydratePadMedia(message),
+      chatSettingsForMessage: (message) => this.chats.forMessage(message),
+      draftSends: this.caseManager?.draftSends,
       afterOwnerRun: (context) => this.sourceActivator.activate(context),
       logger: this.logger,
     });
@@ -496,13 +849,13 @@ export class WebotApplication {
     };
   }
 
-  async serializePadMediaRequest(sourceId, operation) {
+  async serializePadMediaRequest(sourceId, operation, { paced = true } = {}) {
     const key = String(sourceId || "default");
     const previous = this.padMediaRequestTails.get(key) || Promise.resolve();
     const current = previous.catch(() => {}).then(async () => {
       const last = Number(this.padMediaLastRequestAt.get(key) || 0);
       const wait = PAD_BUSINESS_REQUEST_GAP_MS - (Date.now() - last);
-      if (last && wait > 0) await sleep(wait);
+      if (paced && last && wait > 0) await sleep(wait);
       this.padMediaLastRequestAt.set(key, Date.now());
       return operation();
     });
@@ -619,10 +972,14 @@ export class WebotApplication {
   caseDetail(caseId, options) {
     const detail = this.caseStore.detail(caseId, options);
     if (!detail) return null;
+    for (const draft of detail.drafts) {
+      if (this.caseManager?.draftSending(caseId, draft.id)) draft.status = "sending";
+    }
     detail.scheduledRunAt = Number(this.caseStore.runtimeSetting(`group_worker_due:${caseId}`, "0"));
     try {
+      const message = this.caseStore.latestMessage(caseId)?.message || {};
       detail.nextRuntime = effectiveRuntime(this.caseStore, caseId,
-        assistantConfigForMessage(this.config.assistant, this.caseStore.latestMessage(caseId)?.message || {}), this.env);
+        assistantConfigForMessage(this.config.assistant, message, this.chats.forMessage(message)), this.env);
     } catch (error) {
       detail.runtimeError = error.message;
     }
@@ -699,7 +1056,7 @@ export class WebotApplication {
       }
       let lastRequestAt = 0;
       const request = async (pathname, body, label) => {
-        const wait = PAD_BUSINESS_REQUEST_GAP_MS -
+        const wait = PAD_DIRECTORY_REQUEST_GAP_MS -
           (Date.now() - lastRequestAt);
         if (lastRequestAt && wait > 0) await sleep(wait);
         lastRequestAt = Date.now();
@@ -763,6 +1120,7 @@ export class WebotApplication {
           .filter(isDirectoryContactId),
       ])];
       const entries = [];
+      let imported = 0;
       for (
         let index = 0;
         index < requestedIds.length;
@@ -775,12 +1133,13 @@ export class WebotApplication {
         const body = await request("/v1/contacts/detail", {
           userName: batch.join(","),
         }, "contact detail");
-        entries.push(...directoryEntriesFromContacts(body, source.id));
+        const resolvedBatch = directoryEntriesFromContacts(body, source.id);
+        entries.push(...resolvedBatch);
+        const syncedAt = Date.now();
+        imported += this.caseStore.importDirectory(
+          resolvedBatch.map((entry) => ({ ...entry, lastSeen: syncedAt })),
+        );
       }
-      const syncedAt = Date.now();
-      const syncedEntries = entries.map(
-        (entry) => ({ ...entry, lastSeen: syncedAt }),
-      );
       const stale = existingIdentities
         .filter((entry) => !isDirectoryContactId(entry.entity_id))
         .map((entry) => entry.entity_id);
@@ -792,7 +1151,7 @@ export class WebotApplication {
         resolved: entries.length,
         named: entries.filter((entry) => entry.displayName).length,
         removed,
-        imported: this.caseStore.importDirectory(syncedEntries),
+        imported,
       });
     }
     return {
@@ -872,7 +1231,18 @@ export class WebotApplication {
     }
     const candidateConfig = loadConfig(this.env, candidate);
     createProvider(candidateConfig.assistant);
+    const previousSources = new Map(
+      (this.config?.pad?.sources || []).map((source) => [source.id, source]),
+    );
     const saved = await this.settingsStore.save(candidate);
+    if (this.caseStore && next?.pad?.sources) {
+      for (const source of candidateConfig.pad?.sources || []) {
+        const prior = previousSources.get(source.id);
+        if (prior && JSON.stringify(prior.assistant || {}) !== JSON.stringify(source.assistant || {})) {
+          this.chats.clearAccountOverridesForSource(source);
+        }
+      }
+    }
     const canApplyDynamically =
       this.caseManager &&
       !this.pendingSettings &&
@@ -1000,12 +1370,16 @@ export class WebotApplication {
     return this.knowledgeBase.sync();
   }
 
-  agentDocument() {
-    return this.workspacePolicy.read();
+  agentDocument(sourceId = "") {
+    const id = String(sourceId || "").trim();
+    return id ? this.workspacePolicy.readAccount(id) : this.workspacePolicy.read();
   }
 
-  saveAgentDocument(content, baseHash) {
-    return this.workspacePolicy.write(content, baseHash);
+  saveAgentDocument(content, baseHash, sourceId = "") {
+    const id = String(sourceId || "").trim();
+    return id
+      ? this.workspacePolicy.writeAccount(id, content, baseHash)
+      : this.workspacePolicy.write(content, baseHash);
   }
 
   knowledgeDocuments() {
@@ -1168,6 +1542,7 @@ export class WebotApplication {
       codex: codexRuntimeStatus(this.config.assistant, this.env),
       modelCatalog: { mode: "on_demand" },
       dataDir: this.config.dataDir,
+      stateDir: this.config.stateDir,
       settingsFile: path.resolve(this.settingsStore.file),
       agentFile: this.workspacePolicy.file,
       knowledgeBase: this.knowledgeBase.status(),

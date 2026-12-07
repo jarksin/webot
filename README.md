@@ -192,6 +192,58 @@ cards. Public users can receive permitted public answers; access to private
 files, credentials, development tools, and operational actions requires the
 configured owner's explicit authorization and instance policy.
 
+## Chat workspace and Portal
+
+The local console opens **聊天**, a multi-account workspace with **消息**,
+**通讯录**, and **AI 客服** views. Switch between configured WeChat, WeCom or
+Telegram accounts from the left rail, browse or sync contacts to initiate new
+conversations, manage AI reply drafts, and compose manual replies. Actual sends
+use `WEBOT_OUTBOUND_MODE=live`.
+
+Use **聊天设置** for the global assistant, the **AI 客服** tab for account-level
+policies (including per-account BYOK Base URL / API Key, model, instructions,
+connection tests, and auto-reply / draft-review / manual modes), and the right
+inspector drawer for per-conversation overrides. Blank fields inherit from the
+account and then the global setting.
+
+**AI 会话** shows the latest failure reason, copyable chat/Case/Codex IDs, and
+reply cards with their delivery status and errors. Its **AI 配置** button edits
+the selected conversation's same overrides used by **消息**. Internal errors
+and native session IDs remain restricted to the local administrator console.
+
+- **Codex** uses the configured local CLI and existing named sessions.
+  **Case 会话存储路径** in **聊天设置** controls Webot's bounded Case history
+  files (`caseManagement.sessionDirectory`, with `WEBOT_STATE_DIR` as fallback).
+  It accepts `~/` and is independent of the assistant working directory and
+  Codex configuration/history home. Changing it waits for idle workers, copies
+  the current histories into the selected directory, and retains the old files
+  for rollback. Matching Case history files at the destination are replaced
+  by the active store; other files remain in place.
+- **API Key** uses an OpenAI-compatible `/chat/completions` endpoint. Configure
+  per-account credentials directly in **AI 客服**, or set global defaults via
+  `WEBOT_LLM_BASE_URL`, `WEBOT_LLM_MODEL` and `WEBOT_LLM_API_KEY`.
+- **Antigravity CLI** uses authenticated headless `agy`. Configure
+  `WEBOT_AGY_BIN`, `WEBOT_AGY_MODEL` and, if needed, `WEBOT_AGY_HOME`.
+  Sign in as the service user first. Customer conversations use CLI
+  `toolPermission: "strict"` with outside-workspace access disabled.
+  See [Google's CLI guide](https://antigravity.google/docs/cli/headless/).
+
+For Portal, set `WEBOT_PORTAL_BINDINGS` on Webot to a private JSON array. Each
+entry contains `instanceId`, `sourceId`, `selfId`, `product` (`personal` or
+`wecom`) and a distinct random `token` of at least 32 characters (plus optional
+`trialLimit`, `extraQuota`, and `rechargeUrl` overrides). On Portal, set
+`PORTAL_WEBOT_BINDINGS` with the same instance and token, its Portal `codeId`,
+and Webot's HTTPS `origin`. Colocated deployments can use loopback HTTP.
+Once bound, the instance's **AI 客服** tab embeds the single-account workspace
+with Antigravity CLI base-model free trial enabled by default
+(`WEBOT_PORTAL_TRIAL_LIMIT`, `WEBOT_PORTAL_TRIAL_MODEL`,
+`WEBOT_PORTAL_RECHARGE_URL`). Set `WEBOT_PORTAL_TRIAL_MODEL` to an ID listed by
+`agy models` to choose the Portal default. With this unset, Webot uses the
+configured Antigravity model or the CLI default. The shared chat workspace
+puts Case status and reply details in **AI 会话** and links to it from **消息**.
+Once the trial quota is reached, users can enter
+their own OpenAI-compatible API Key or top up quota to continue.
+
 ## Owner Slash Commands
 
 Send these as messages in an accepted WeChat or Telegram conversation.
@@ -256,6 +308,7 @@ Codex continuations are reset; chat histories and credential files are retained.
 Keep configuration and credentials outside the repository.
 
 Webot runs the native Codex app-server with its model instructions and tools.
+To continue the same native thread in Webot and the desktop, configure **共享 Codex App Server** in **聊天设置** and connect the desktop to that same local backend. Separate backend processes cannot share an active writer. See [shared backend setup and rollback](docs/architecture.md).
 It passes the instance policy and trusted requester metadata into each turn.
 System Prompt is empty by default. Ordinary replies use
 natural text or Markdown. JSON envelopes are reserved for attachment delivery,

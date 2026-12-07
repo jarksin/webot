@@ -22,7 +22,8 @@
   },
   "license": "MIT",
   "dependencies": {
-    "lucide": "^0.468.0"
+    "lucide": "^0.468.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "esbuild": "^0.25.9",

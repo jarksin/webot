@@ -7,6 +7,7 @@ import {
   ADMIN_CSS,
   ADMIN_HTML,
   ADMIN_JS,
+  CHAT_HTML, CHAT_CSS, CHAT_JS,
 } from "./generated/admin-assets.js";
 
 async function readBody(request, limit = 1024 * 1024) {
@@ -20,12 +21,12 @@ async function readBody(request, limit = 1024 * 1024) {
   return Buffer.concat(chunks);
 }
 
-function respond(response, status, body, contentType = "application/json") {
+function respond(response, status, body, contentType = "application/json", frame = "DENY") {
   response.writeHead(status, {
     "Content-Type": contentType,
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
+    "X-Frame-Options": frame,
   });
   if (typeof body === "string") {
     response.end(body);
@@ -109,6 +110,94 @@ export function createServer({
         return;
       }
 
+      if (url.pathname.startsWith("/api/portal-admin/") && application) {
+        if (!localRequest(request)) {
+          respond(response, 403, { ok: false, error: "local access only" });
+          return;
+        }
+        const expected = String(application.env?.WEBOT_PORTAL_ADMIN_TOKEN || "");
+        const provided = String(request.headers.authorization || "").replace(/^Bearer /, "");
+        const left = Buffer.from(expected);
+        const right = Buffer.from(provided);
+        if (expected.length < 32 || left.length !== right.length || !timingSafeEqual(left, right)) {
+          respond(response, 403, { ok: false, error: "portal admin unauthorized" });
+          return;
+        }
+        if (request.method === "POST" && url.pathname === "/api/portal-admin/bindings/upsert") {
+          const body = JSON.parse((await readBody(request, 64 * 1024)).toString("utf8"));
+          respond(response, 200, { ok: true, binding: await application.upsertPortalBinding(body) });
+          return;
+        }
+        if (request.method === "POST" && url.pathname === "/api/portal-admin/bindings/remove") {
+          const body = JSON.parse((await readBody(request, 16 * 1024)).toString("utf8"));
+          respond(response, 200, { ok: true, ...(await application.removePortalBinding(body.instanceId)) });
+          return;
+        }
+        respond(response, 404, { ok: false, error: "not found" });
+        return;
+      }
+
+      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|kb|send|test-backend|draft-action|case-list|case-detail|case-action|workers)$/);
+      if (chat && application) {
+        const [, prefix, action] = chat;
+        const portal = prefix === "api/portal-chat";
+        try {
+          if (!portal && (!localRequest(request) ||
+            !/^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(request.headers.host || ""))) {
+            respond(response, 403, { ok: false, error: "local access only" });
+            return;
+          }
+          const scoped = portal ? application.portalChatAccount(
+            request.headers["x-webot-instance"], request.headers.authorization?.replace(/^Bearer /, ""),
+            request.headers["x-webot-account"], request.headers["x-webot-product"],
+          ) : undefined;
+          const assets = {
+            ui: [CHAT_HTML, "text/html; charset=utf-8"],
+            style: [CHAT_CSS, "text/css; charset=utf-8"],
+            script: [CHAT_JS, "text/javascript; charset=utf-8"],
+          };
+          if (request.method === "GET" && assets[action]) {
+            respond(response, 200, ...assets[action], "SAMEORIGIN");
+            return;
+          }
+          const postActions = new Set(["send", "sync-contacts", "test-backend", "draft-action", "case-action"]);
+          const write = (postActions.has(action) && request.method === "POST") ||
+            (action === "kb" && request.method === "POST") ||
+            (["settings", "workers"].includes(action) && request.method === "PUT");
+          if (!write && (request.method !== "GET" || assets[action] || postActions.has(action))) {
+            respond(response, 405, { ok: false, error: "method not allowed" });
+            return;
+          }
+          if (write && (!request.headers["content-type"]?.startsWith("application/json") ||
+            !portal && (request.headers["x-webot-chat"] !== "1" ||
+              request.headers.origin !== `http://${request.headers.host}`))) {
+            respond(response, 403, { ok: false, error: "invalid request origin" });
+            return;
+          }
+          const input = write
+            ? JSON.parse((await readBody(request, 64 * 1024)).toString("utf8"))
+            : Object.fromEntries(url.searchParams);
+          // GET requests cannot submit settings.
+          if (!input || typeof input !== "object" || Array.isArray(input) ||
+            (write && action === "settings" && !Object.hasOwn(input, "change")) ||
+            (write && action === "workers" && typeof input.paused !== "boolean")) {
+            respond(response, 400, { ok: false, error: "invalid chat request" });
+            return;
+          }
+          if (!write) {
+            delete input.change;
+            delete input.paused;
+          }
+          respond(response, 200, { ok: true, ...await application.chats.request(action, input, scoped) });
+        } catch (error) {
+          const status = error.statusCode || (error instanceof SyntaxError ? 400 : 500);
+          if (status >= 500 && status !== 502) logger.error("chat request failed", { error: error.message });
+          respond(response, status, { ok: false, error: error.statusCode ? error.message :
+            status === 400 ? "聊天请求无效" : "聊天服务暂不可用" });
+        }
+        return;
+      }
+
       if (url.pathname.startsWith("/api/admin/")) {
         if (!application) {
           respond(response, 503, { ok: false, error: "admin unavailable" });
@@ -188,7 +277,9 @@ export function createServer({
         ) {
           respond(response, 200, {
             ok: true,
-            document: await application.agentDocument(),
+            document: await application.agentDocument(
+              String(url.searchParams.get("sourceId") || ""),
+            ),
           });
           return;
         }
@@ -202,6 +293,7 @@ export function createServer({
             document: await application.saveAgentDocument(
               body.content,
               String(body.baseHash || ""),
+              String(body.sourceId || ""),
             ),
           });
           return;

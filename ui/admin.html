@@ -2,34 +2,45 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="webot-runtime-revision" content="__WEBOT_RUNTIME_REVISION__">
   <meta name="webot-restart-token" content="__WEBOT_RESTART_TOKEN__">
-  <title>Webot Console</title>
+  <title>Webot · AI 客服与消息工作台</title>
   <link rel="stylesheet" href="/assets/admin.css">
 </head>
-<body>
+<body class="view-chat">
   <div class="app-shell">
     <header class="app-header">
-      <div class="brand">
-        <i data-lucide="message-square"></i>
-        <div>
-          <h1>Webot</h1>
-          <span>Personal Assistant</span>
+      <div class="header-left">
+        <div class="brand">
+          <span class="brand-mark"><i data-lucide="message-square"></i></span>
+          <div>
+            <h1>Webot</h1>
+            <span>AI 客服</span>
+          </div>
         </div>
+        <div id="header-account-switcher" class="header-account-switcher" aria-label="切换账号"></div>
+        <nav class="primary-nav" aria-label="管理视图">
+          <button class="nav-item active" data-view="chat"><i data-lucide="message-square"></i><span>聊天</span></button>
+          <button class="nav-item" data-view="captured"><i data-lucide="activity"></i><span>All Captured</span></button>
+          <button class="nav-item" data-view="knowledge"><i data-lucide="book-open"></i><span>知识库</span></button>
+        </nav>
       </div>
       <div class="header-actions">
-        <label id="worker-control" class="switch-control" title="开启或暂停 Case Worker">
+        <label id="worker-control" class="switch-control" title="开启或暂停本机所有账号的 Worker">
           <input id="worker-toggle" type="checkbox" data-action="workers-toggle">
           <span class="switch-track"><span class="switch-knob"></span></span>
           <span id="worker-label" class="switch-text">Workers</span>
         </label>
+        <details id="header-settings" class="header-settings">
+          <summary class="button secondary compact-button"><i data-lucide="settings"></i><span>设置</span></summary>
+          <div class="header-settings-menu">
+            <button type="button" class="nav-item" data-view="settings">管理账号</button>
+            <button type="button" class="nav-item" data-chat-open="conversation-settings">当前账号会话设置</button>
+          </div>
+        </details>
         <button class="button danger compact-button" id="discard-worker-queue" data-action="discard-queue" disabled title="关闭 Workers 后可丢弃全部排队任务">Discard (0)</button>
-        <label class="header-toggle" title="生成 Draft 后是否自动回复微信">
-          <input id="auto-reply-toggle" type="checkbox" data-action="auto-reply-toggle">
-          <span id="auto-reply-label">Auto reply</span>
-        </label>
         <div class="service-state">
           <span id="service-dot" class="status-dot"></span>
           <span id="service-label">正在连接</span>
@@ -37,25 +48,20 @@
           <button class="button secondary compact-button" id="auto-update-button" title="任务空闲后自动更新并重启 Webot">
             <i data-lucide="refresh-cw"></i><span>自动更新重启</span>
           </button>
+          <button class="button secondary icon-only compact-button" id="restart-button" title="Restart：停止运行任务并立即重启 Webot" aria-label="Restart Webot">
+            <i data-lucide="power"></i>
+          </button>
         </div>
       </div>
     </header>
     <div class="toolbar app-toolbar">
-      <nav aria-label="管理视图">
-        <button class="nav-item active" data-view="cases"><i data-lucide="inbox"></i><span>Case</span></button>
-        <button class="nav-item" data-view="captured"><i data-lucide="activity"></i><span>All Captured</span></button>
-        <button class="nav-item" data-view="directory"><i data-lucide="contact-round"></i><span>ID 目录</span></button>
-        <button class="nav-item" data-view="knowledge"><i data-lucide="book-open"></i><span>知识库</span></button>
-        <button class="nav-item" data-view="settings"><i data-lucide="settings"></i><span>设置</span></button>
-      </nav>
       <div class="view-context">
-        <span id="view-eyebrow">CASES</span>
-        <strong id="view-title">微信 Case</strong>
+        <span id="view-eyebrow">CHAT</span>
+        <strong id="view-title">聊天</strong>
       </div>
       <div class="top-actions">
         <span class="save-state" id="save-state"></span>
         <button class="button secondary" id="refresh-button" title="刷新状态"><i data-lucide="refresh-cw"></i><span>刷新</span></button>
-        <button class="button secondary icon-only" id="restart-button" title="Restart：停止运行任务并立即重启 Webot" aria-label="Restart Webot"><i data-lucide="power"></i></button>
         <button class="button primary" id="save-button"><i data-lucide="save"></i><span>保存配置</span></button>
       </div>
     </div>

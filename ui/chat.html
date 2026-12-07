@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Webot · AI 客服与消息工作台</title>
+  <link rel="stylesheet" href="./style">
+</head>
+<body>
+  <div id="chat-workspace" class="chat-app">
+    <header id="account-bar" class="account-bar" aria-label="账号实例切换" hidden>
+      <span class="account-bar-label">AI 客服</span>
+      <div id="account-list" class="account-bar-list"></div>
+    </header>
+
+    <div class="chat-shell">
+      <nav id="nav-rail" class="nav-rail" aria-label="工作台导航">
+        <div class="nav-tabs">
+          <button type="button" class="nav-tab is-active" data-tab="messages" title="消息">
+            <i class="ico" data-lucide="message-circle"></i>
+            <span>消息</span>
+            <em id="draft-badge" class="nav-badge" hidden></em>
+          </button>
+          <button type="button" class="nav-tab" data-tab="ai-sessions" title="AI 会话">
+            <i class="ico" data-lucide="cpu"></i>
+            <span>AI 会话</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="contacts" title="通讯录">
+            <i class="ico" data-lucide="users"></i>
+            <span>通讯录</span>
+          </button>
+        </div>
+        <button type="button" class="nav-tab nav-ai-settings" data-tab="ai-settings" title="账号 AI 设置">
+          <i class="ico" data-lucide="settings"></i>
+          <span>AI 设置</span>
+        </button>
+      </nav>
+
+      <aside id="list-pane" class="list-pane" aria-label="列表区">
+        <div class="list-header">
+          <div class="list-header-top">
+            <div class="list-account-meta">
+              <strong id="list-heading" class="ellipsis">消息</strong>
+              <span id="list-account-sub" class="list-account-sub ellipsis"></span>
+            </div>
+            <div class="list-header-actions">
+              <button type="button" id="new-chat-btn" class="icon-btn" title="从通讯录发起聊天" aria-label="发起聊天">
+                <i class="ico" data-lucide="square-pen"></i>
+              </button>
+              <button type="button" id="sync-contacts-btn" class="btn btn-secondary btn-sm" hidden>
+                <i class="ico" data-lucide="refresh-cw"></i>
+                <span>同步</span>
+              </button>
+            </div>
+          </div>
+          <div class="search-box">
+            <i class="ico search-ico" data-lucide="search"></i>
+            <input id="search-input" type="search" placeholder="搜索会话、联系人或消息" aria-label="搜索">
+          </div>
+          <div id="filter-bar" class="filter-bar" role="tablist"></div>
+        </div>
+        <div id="list-scroll" class="list-scroll"></div>
+      </aside>
+
+      <main id="main-pane" class="main-pane" aria-label="主工作区">
+        <section id="chat-stage" class="chat-stage">
+          <header id="chat-header" class="chat-header" hidden>
+            <div class="chat-header-left">
+              <button type="button" id="back-btn" class="icon-btn mobile-only" aria-label="返回列表">
+                <i class="ico" data-lucide="chevron-left"></i>
+              </button>
+              <div id="chat-header-avatar"></div>
+              <div class="chat-header-info">
+                <div class="chat-header-title-row">
+                  <h1 id="chat-title" class="ellipsis">选择一个会话</h1>
+                  <span id="chat-type-tag" class="pill muted" hidden></span>
+                </div>
+                <small id="chat-peer" class="ellipsis"></small>
+              </div>
+            </div>
+            <div class="chat-header-right">
+              <button type="button" id="drawer-toggle" class="icon-btn" title="会话设置" aria-label="会话设置">
+                <i class="ico" data-lucide="more-horizontal"></i>
+              </button>
+            </div>
+          </header>
+
+          <div id="chat-body" class="chat-body">
+            <div id="chat-empty" class="pane-empty">
+              <div class="pane-empty-icon"><i class="ico" data-lucide="message-circle"></i></div>
+              <h2>开始沟通与 AI 协作</h2>
+              <p>在左侧选择任意微信 / 企微 / Telegram 会话查看聊天记录与 AI 回复，或前往通讯录主动发起新对话。</p>
+              <div class="pane-empty-actions">
+                <button type="button" id="empty-go-contacts" class="btn btn-primary">
+                  <i class="ico" data-lucide="users"></i><span>打开通讯录</span>
+                </button>
+                <button type="button" id="empty-go-ai" class="btn btn-secondary">
+                  <i class="ico" data-lucide="sparkles"></i><span>配置 AI 客服</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="timeline" class="timeline" tabindex="0" aria-label="消息记录" hidden>
+              <div class="timeline-inner">
+                <button type="button" id="older-btn" class="btn btn-secondary btn-sm older-btn" hidden>加载更早消息</button>
+                <div id="messages" class="messages"></div>
+              </div>
+            </div>
+
+            <div id="case-live-bar" class="case-live-bar" hidden></div>
+
+            <form id="composer" class="composer" hidden>
+              <div id="draft-banner" class="draft-banner" hidden>
+                <div class="draft-banner-head">
+                  <span class="draft-tag"><i class="ico" data-lucide="sparkles"></i><span id="draft-status" role="status"></span></span>
+                  <div id="draft-actions" class="draft-actions">
+                    <button type="button" id="draft-send" class="btn btn-primary btn-xs">直接发送</button>
+                    <button type="button" id="draft-edit" class="btn btn-secondary btn-xs">填入编辑</button>
+                    <button type="button" id="draft-discard" class="btn btn-ghost btn-xs">忽略</button>
+                  </div>
+                </div>
+                <p id="draft-text" class="draft-text"></p>
+              </div>
+              <div class="composer-box">
+                <label class="sr-only" for="message-input">输入消息</label>
+                <textarea id="message-input" rows="3" placeholder="输入消息，Enter 发送，Shift + Enter 换行" disabled></textarea>
+                <div class="composer-foot">
+                  <span id="composer-status" class="composer-status" role="status"></span>
+                  <div class="composer-buttons">
+                    <span class="composer-shortcut">Enter 发送</span>
+                    <button type="submit" id="send-btn" class="btn btn-primary" disabled>
+                      <i class="ico" data-lucide="send"></i><span>发送</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <aside id="conv-drawer" class="conv-drawer" aria-label="会话详情" hidden></aside>
+        <section id="contacts-stage" class="detail-stage" hidden></section>
+        <section id="ai-sessions-stage" class="detail-stage" aria-label="AI 会话详情" hidden></section>
+        <section id="settings-stage" class="detail-stage" hidden></section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+  <script type="module" src="./script"></script>
+</body>
+</html>

@@ -64,6 +64,12 @@ Source mode does not select the Webot source repository as the assistant's
 working directory. Configure the instance's usual business project in Settings;
 enter another repository only for work on that project.
 
+Webot's bounded Case history uses `caseManagement.sessionDirectory`, then
+`WEBOT_STATE_DIR`, then `sessions` under the Webot data directory. This is
+independent of the assistant working directory and the native Codex home.
+Path changes wait for workers to be idle before copying current Case histories
+and replacing the SessionStore; source files remain available for rollback.
+
 The private instance `workspace/AGENTS.md`, edited in Webot Settings, defines
 instance identity, requester permissions, credential delivery, and default
 business directories. It is read at the start of each worker run and injected
@@ -170,9 +176,11 @@ the Codex session and account for the extra model requests.
 - Telegram runs as a supervised Telethon subprocess. JSON-lines commands carry
   normalized inbound events and outbound text/file requests; API credentials
   and session data remain outside Git.
-- Agent-initiated WeChat business API requests are serialized per source with
-  at least 10 seconds between request starts. Bulk lookups must use bounded
-  batches without parallel calls; persisted local data is preferred.
+- WeChat business API requests are serialized per source. GW Pad text sends
+  follow the Runtime's interval and retry once with the same request ID after
+  a confirmed text rate-limit rejection. Other paced requests use Webot's
+  10-second interval. Bulk lookups use bounded batches without parallel calls
+  and prefer persisted local data.
 - Self-account pairs have explicit per-direction ingress permission.
 - Pad outbound events never trigger workers outside exact same-account private
   self chat. Regular text, media, contact-card, location, friend-request and
@@ -212,3 +220,40 @@ Telegram bridge probes are deferred while a business request is pending,
 because the Python command loop is serial. This avoids killing a legitimate
 upload/send on the probe's shorter timeout. Existing business timeouts and
 uncertain-write handling remain unchanged.
+
+## Sharing Codex threads with the desktop
+
+By default each Webot run owns a private stdio App Server. Desktop and Webot
+cannot independently load the same thread while either server retains its
+writer lock. A matching Codex home and an idle desktop turn do not release that
+lock. Moving Case history does not change native Codex writer ownership.
+
+Set `assistant.codexAppServerUrl` (or `WEBOT_CODEX_APP_SERVER_URL`) to a local
+`ws://127.0.0.1:PORT` endpoint to use a shared server. The desktop must connect to
+the exact same endpoint. Webot preserves the original thread ID and sends
+current trusted application context for every turn. It waits for a desktop
+turn to become idle, filters results by thread and turn, and closes only its
+connection. Other desktop turns and the persistent server remain running.
+A failed configured connection never falls back to a private server or fork.
+A connection loss after submission is an unknown outcome and cannot be retried
+automatically. Desktop-originated output is not automatically forwarded to
+WeChat: only the turn admitted for the Webot request becomes its draft.
+
+On macOS, `sh scripts/install-codex-shared-server.sh` installs the independent
+`com.webot.codex-shared` launchd service, using Webot's configured Codex home and
+credentials. `WEBOT_CODEX_SERVER_BIN` selects its executable when the desktop's
+bundled CLI is needed for protocol compatibility; `WEBOT_CODEX_SERVER_PORT`
+defaults to `18121`. This installer does not restart existing services or the
+desktop. Existing accounts, auth files, business workdirs and histories stay
+in place. The server listens only on loopback and Webot accepts only loopback
+WebSocket endpoints without URL credentials.
+
+The inspected desktop build supports `CODEX_APP_SERVER_WS_URL` to select its
+backend. Set this environment variable for the desktop launcher to the same
+endpoint, then fully quit and relaunch the desktop when its tasks are idle.
+This is a desktop-build-specific integration, not a guarantee for every Codex
+release. Confirm the desktop actually connects and run a same-thread roundtrip
+before declaring desktop interoperability complete. To roll back, unset the
+desktop launch variable, clear Webot's endpoint setting, and relaunch the
+desktop after shared turns finish. Do not run two backends on the same thread
+or stop the shared service while desktop work still uses it.

@@ -147,6 +147,39 @@ test("Pad group replies quote the exact original message through the confirmed g
   assert.equal(attempts, 1); // Never send a duplicate plain reply after an ambiguous quote failure.
 });
 
+test("GW Pad text follows Runtime admission and retries only confirmed rate limits", async () => {
+  const bodies = [];
+  const pacing = [];
+  const rateLimit = { category: "text", retry_after_ms: 1, Message: "text rate limited" };
+  const replies = [
+    Response.json(rateLimit, { status: 429 }),
+    Response.json({ Code: 0 }),
+    Response.json({ Message: "send outcome unknown" }, { status: 502 }),
+    Response.json(rateLimit, { status: 429 }),
+  ];
+  const transport = new PadTransport({ id: "test", apiUrl: "http://pad.local" }, "live", console,
+    async (_url, options) => {
+      bodies.push(options.body);
+      assert.ok(replies.length, "unexpected gateway retry");
+      return replies.shift();
+    }, {
+      scheduleBusinessRequest: (_source, operation, { paced }) => {
+        pacing.push(paced);
+        return operation();
+      },
+    });
+  const target = { chatType: "private", chatId: "wxid_peer" };
+
+  assert.equal((await transport.send(target, "text")).ok, true);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0], bodies[1]);
+  await assert.rejects(transport.send(target, "uncertain"), /send outcome unknown/);
+  assert.equal(bodies.length, 3);
+  await assert.rejects(transport.send({ ...target, protocol: "qw_pad" }, "QW text"), /text rate limited/);
+  assert.equal(bodies.length, 4);
+  assert.deepEqual(pacing, [false, false, true]);
+});
+
 test("Pad transport mentions the triggering sender in group replies", async (context) => {
   const calls = [];
   context.mock.method(globalThis, "fetch", async (url, options) => {
@@ -525,6 +558,8 @@ test("Pad transport replies through the originating source account", async (cont
   assert.equal(call.headers["X-Access-Token"], "small-token");
   assert.equal(call.body.to, "owner_wxid");
   assert.equal(call.body.content, "收到");
+  assert.match(call.body.request_id, /^[0-9a-f-]{36}$/);
+  assert.equal(Object.hasOwn(call.body, "confirm"), false);
 });
 
 test("Pad transport keeps the AI marker only for same-account self replies", () => {

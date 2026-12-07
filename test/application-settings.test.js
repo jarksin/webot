@@ -162,6 +162,45 @@ test("manual Access Code replaces an old source token file and is shown as confi
   application.caseStore.close();
 });
 
+test("Case history relocation waits for idle and retains the worker's latest history", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-session-path-"));
+  const target = path.join(directory, "separate-sessions");
+  const business = path.join(directory, "business");
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({ assistant: { workingDirectory: business } });
+  const application = new WebotApplication({ settingsStore,
+    env: { WEBOT_DATA_DIR: directory, WEBOT_RUNTIME_MODE: "test" },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  await application.initialize();
+  t.after(async () => {
+    await application.stopConnectors();
+    application.caseStore.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const previous = application.caseManager.sessionStore;
+  const previousFile = previous.fileFor("case");
+  await previous.append("case", "user", "original question", 1);
+  await fs.writeFile(path.join(previous.directory, "unrelated.txt"), "leave in place");
+  application.caseManager.active = 1;
+  const result = await application.updateSettings({ caseManagement: { sessionDirectory: target } });
+  assert.equal(result.apply.mode, "controlled-idle");
+  assert.equal(application.config.stateDir, previous.directory);
+  await previous.append("case", "assistant", "answer completed before migration");
+  application.caseManager.active = 0;
+  await waitFor(() => application.config.stateDir === target && !application.pendingSettings);
+  const current = application.caseManager.sessionStore;
+  assert.deepEqual((await current.history("case")).map((entry) => entry.content),
+    ["original question", "answer completed before migration"]);
+  await current.append("case", "user", "continue here", 2);
+  assert.equal(JSON.parse(await fs.readFile(current.fileFor("case"))).history.length, 3);
+  assert.equal(JSON.parse(await fs.readFile(previousFile)).history.length, 2);
+  assert.equal(application.config.assistant.workingDirectory, business);
+  assert.equal(application.settings().caseManagement.sessionDirectory, target);
+  assert.equal(application.status().stateDir, target);
+  await assert.rejects(fs.stat(path.join(target, "unrelated.txt")), { code: "ENOENT" });
+});
+
 test("connector reloads wait for idle without preventing new tasks from running", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-settings-drain-"));
   const settingsStore = new SettingsStore(path.join(directory, "settings.json"));

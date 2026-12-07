@@ -67,4 +67,74 @@ export class WorkspacePolicy {
     await fs.chmod(this.file, 0o600);
     return this.read();
   }
+
+  accountFile(sourceId) {
+    const id = String(sourceId || "").trim();
+    if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+      throw new Error(`invalid account id for AGENTS.md: ${id || "<empty>"}`);
+    }
+    return path.join(this.directory, "accounts", id, "AGENTS.md");
+  }
+
+  async readAccount(sourceId) {
+    const file = this.accountFile(sourceId);
+    try {
+      const content = await fs.readFile(file, "utf8");
+      return {
+        sourceId,
+        path: file,
+        content,
+        hash: hash(content),
+        bytes: Buffer.byteLength(content),
+        custom: true,
+        inherited: false,
+      };
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return {
+        sourceId,
+        path: file,
+        content: "",
+        hash: "",
+        bytes: 0,
+        custom: false,
+        inherited: true,
+      };
+    }
+  }
+
+  async readEffective(sourceId) {
+    if (sourceId && /^[A-Za-z0-9._-]+$/.test(String(sourceId).trim())) {
+      const accountDoc = await this.readAccount(String(sourceId).trim());
+      if (accountDoc.custom && accountDoc.content.trim()) return accountDoc;
+    }
+    return this.read();
+  }
+
+  async writeAccount(sourceId, content, baseHash = "") {
+    const file = this.accountFile(sourceId);
+    const value = String(content ?? "");
+    const current = await this.readAccount(sourceId);
+    if (baseHash && current.hash && baseHash !== current.hash) {
+      const error = new Error("AGENTS.md changed on disk");
+      error.code = "FILE_CONFLICT";
+      error.current = current;
+      throw error;
+    }
+    if (!value.trim()) {
+      await fs.rm(file, { force: true });
+      return this.readAccount(sourceId);
+    }
+    if (Buffer.byteLength(value) > MAX_AGENT_BYTES) {
+      throw new Error("AGENTS.md is too large");
+    }
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(temporary, value.endsWith("\n") ? value : `${value}\n`, {
+      mode: 0o600,
+    });
+    await fs.rename(temporary, file);
+    await fs.chmod(file, 0o600);
+    return this.readAccount(sourceId);
+  }
 }
