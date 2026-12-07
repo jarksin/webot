@@ -291,6 +291,10 @@ export class CaseManager {
     return result;
   }
 
+  codexConfigForMessage(message) {
+    return assistantConfigForMessage(this.config.assistant, message, this.chatSettingsForMessage(message));
+  }
+
   async receive(message) {
     const decision = acceptedMessage(message, this.config);
     if (decision.retainGroupContext || (
@@ -322,6 +326,7 @@ export class CaseManager {
       return { accepted: false, reason: "duplicate", caseId: ingested.caseId };
     }
     if (command) {
+      const config = this.codexConfigForMessage(clean);
       let stopped = false;
       if (command.type === "stop") stopped = this.stop(ingested.caseId);
       if (commandNeedsIdleWorker(command)) {
@@ -334,7 +339,7 @@ export class CaseManager {
         scopeCaseId: ingested.scopeCaseId,
         caseStore: this.caseStore,
         sessionStore: this.sessionStore,
-        config: assistantConfigForMessage(this.config.assistant, clean),
+        config,
         stopped,
         quotaQuery: this.quotaQuery,
       });
@@ -358,7 +363,7 @@ export class CaseManager {
             this.caseStore,
             ingested.caseId,
           ).model ||
-            assistantConfigForMessage(this.config.assistant, clean).codexModel,
+            config.codexModel,
           {
             triggerMessageId: ingested.messageRow,
             inputCutoffMessageId: this.caseStore.workerSession(
@@ -885,10 +890,7 @@ export class CaseManager {
           caseId,
           reply,
           result.model ||
-            assistantConfigForMessage(
-              this.config.assistant,
-              currentMessage,
-            ).codexModel ||
+            this.codexConfigForMessage(currentMessage).codexModel ||
             this.config.assistant.llmModel ||
             this.config.assistant.mode,
           {
@@ -1121,8 +1123,7 @@ export class CaseManager {
     const result = await applyControlCommand({
       command: { type: "clear", action: "reset" },
       caseId, caseStore: this.caseStore, sessionStore: this.sessionStore,
-      config: assistantConfigForMessage(
-        this.config.assistant,
+      config: this.codexConfigForMessage(
         this.caseStore.latestMessage(caseId)?.message || {},
       ),
     });

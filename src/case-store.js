@@ -1307,12 +1307,15 @@ export class CaseStore {
         const key = `${entityType}:${String(entry.entity_id).toLowerCase()}`;
         const existing = byKey.get(key);
         const conv = convByPeer.get(String(entry.entity_id).toLowerCase());
+        const ownAccount = entityType === "user" && account.selfId &&
+          entry.entity_id.toLowerCase() === account.selfId.toLowerCase();
         byKey.set(key, {
           id: entry.entity_id,
           name: entry.display_name || existing?.name || entry.entity_id,
           type: entityType,
           chatType: entityType === "group" ? "group" : "private",
-          conversationId: conv?.id || `${entityType === "group" ? "group" : "private"}:${entry.entity_id}`,
+          conversationId: conv?.id || (ownAccount ? `self:${account.selfId}` :
+            `${entityType === "group" ? "group" : "private"}:${entry.entity_id}`),
           origin: entry.origin || existing?.origin || "contacts",
           lastSeen: Math.max(Number(entry.last_seen || 0), Number(existing?.lastSeen || 0)),
           messageCount: Number(entry.message_count || 0),

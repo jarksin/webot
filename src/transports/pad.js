@@ -49,6 +49,16 @@ function tokenHeaders(token) {
   };
 }
 
+function parsePadJSON(raw) {
+  return JSON.parse(raw, (key, value, context) => {
+    if (["new_message_id", "NewMsgId", "new_msg_id", "newMsgId"].includes(key) &&
+        typeof value === "number" && !Number.isSafeInteger(value) && /^\d+$/.test(context.source)) {
+      return context.source;
+    }
+    return value;
+  });
+}
+
 function padSucceeded(response, body) {
   if (!response.ok) return false;
   if (body.Success === false || body.success === false) return false;
@@ -462,7 +472,7 @@ export class PadTransport {
     const raw = await response.text();
     let result = {};
     try {
-      result = JSON.parse(raw);
+      result = parsePadJSON(raw);
     } catch {
       result = {};
     }
@@ -983,7 +993,7 @@ export class PadWebSocketClient {
               ? await event.data.text()
               : Buffer.from(event.data).toString("utf8");
         if (this.socket !== socket) return;
-        const envelope = JSON.parse(raw);
+        const envelope = parsePadJSON(raw);
         if (envelope.type === "connected") {
           this.state.healthSupported = Array.isArray(envelope.capabilities) &&
             envelope.capabilities.includes("health-v1");

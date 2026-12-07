@@ -49,22 +49,27 @@ function validHttpUrl(value) {
   }
 }
 
-export function recordChatOutbound(store, target, text, delivery, origin, retention) {
+function chatOutboundMessage(target, text, delivery, origin) {
   if (!["pad", "telegram"].includes(target.transport) || !text || delivery?.dryRun) return;
   const result = delivery?.result;
   const data = result?.data || result?.Data || result || {};
   const nativeId = target.transport === "telegram" && data.message_id
     ? `telegram:${target.chatId.replace(/^tg:/, "")}:${data.message_id}`
-    : data.new_msg_id || data.newMsgId || data.NewMsgId ||
+    : data.new_message_id || data.new_msg_id || data.newMsgId || data.NewMsgId ||
       (target.protocol === "qw_pad" ? data.message_id || data.msg_id : null);
-  store.ingestSyncedMessage({
+  return {
     transport: target.transport, protocol: target.protocol, sourceId: target.sourceId,
     selfId: target.selfId, senderId: target.selfId, sourceName: target.sourceName,
     chatId: target.chatId, chatName: target.chatName, chatType: target.chatType,
     conversationId: messageConversation(target), direction: "outgoing", text,
     messageId: nativeId ? String(nativeId) : `webot:${randomUUID()}`,
     timestamp: Date.now(), outboundOrigin: origin,
-  }, retention);
+  };
+}
+
+export function recordChatOutbound(store, target, text, delivery, origin, retention) {
+  const message = chatOutboundMessage(target, text, delivery, origin);
+  if (message) store.ingestSyncedMessage(message, retention);
 }
 
 export class ChatWorkspace {
@@ -466,6 +471,10 @@ export class ChatWorkspace {
           manual: true,
         };
       }
+      const exactPadSelfChat = !scopedAccount && account.transport === "pad" &&
+        target.chatType === "private" && account.selfId &&
+        target.chatId.toLowerCase() === account.selfId.toLowerCase();
+      if (exactPadSelfChat) target.conversationId = `self:${account.selfId}`;
       let delivery;
       try {
         delivery = await this.app.transports[account.transport].send(target, value);
@@ -473,8 +482,24 @@ export class ChatWorkspace {
         throw chatError(502, "发送未获确认，请查看账号状态和会话记录");
       }
       try {
-        recordChatOutbound(this.app.caseStore, target, value, delivery, "manual",
-          this.app.caseManager.groupContextSettings());
+        const message = chatOutboundMessage(target, value, delivery, "manual");
+        if (message && exactPadSelfChat && this.account("pad", account.id)?.selfId === account.selfId) {
+          void this.app.receive({
+            ...message,
+            chatId: account.selfId,
+            replyTarget: account.selfId,
+            sourceName: account.name,
+            messageType: 1,
+            messageKind: "text",
+            mentions: [],
+            exactSelfChat: true,
+            selfConversation: true,
+          }).catch((error) => {
+            this.app.logger.error("manual self-chat message could not be processed", { error: error.message });
+          });
+        } else if (message) {
+          this.app.caseStore.ingestSyncedMessage(message, this.app.caseManager.groupContextSettings());
+        }
       } catch (error) {
         this.app.logger.error("manual chat delivery could not be added to history", { error: error.message });
       }

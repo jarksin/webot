@@ -584,9 +584,10 @@ export function createCodexProvider(config, options = {}) {
       signal,
       onItem,
       runtimeOverrides = {},
+      chatModel,
       chatSystemPrompt,
     }) {
-      const routedConfig = assistantConfigForMessage(config, message);
+      const routedConfig = assistantConfigForMessage(config, message, { mode: "codex", model: chatModel });
       const effectiveConfig = {
         ...routedConfig,
         workingDirectory:

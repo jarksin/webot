@@ -703,7 +703,7 @@ function normalizePadMessage(message, sourceValue, protocol = "") {
         : `private:${source.id}:${peerId}`;
 
   const nativeServerId = message.NewMsgId ?? message.new_msg_id ?? message.newMsgId ??
-    message.reply_context?.new_msg_id;
+    message.new_message_id ?? message.reply_context?.new_msg_id;
   const quoteId = qw ? "" : scalar(nativeServerId);
   const replyContext = quoteId && /^[1-9]\d{0,19}$/.test(quoteId) &&
     BigInt(quoteId) <= 18446744073709551615n &&
@@ -731,6 +731,7 @@ function normalizePadMessage(message, sourceValue, protocol = "") {
         message.NewMsgId ??
           message.new_msg_id ??
           message.newMsgId ??
+          message.new_message_id ??
           message.MsgId ??
           message.message_id ??
           message.id,

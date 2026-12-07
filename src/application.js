@@ -533,9 +533,9 @@ export class WebotApplication {
         const result = await provider.reply(mode === "codex" ? {
           ...request,
           codexSessionId: lastMode === "codex" ? request.codexSessionId : "",
+          chatModel: chat.model,
           chatSystemPrompt: chat.systemPrompt,
           runtimeOverrides: {
-            model: chat.model,
             ...(workingDirectory !== settings.workingDirectory ? { workingDirectory } : {}),
             ...Object.fromEntries(
               Object.entries(request.runtimeOverrides || {}).filter(([, value]) => value),
@@ -972,8 +972,9 @@ export class WebotApplication {
     if (!detail) return null;
     detail.scheduledRunAt = Number(this.caseStore.runtimeSetting(`group_worker_due:${caseId}`, "0"));
     try {
+      const message = this.caseStore.latestMessage(caseId)?.message || {};
       detail.nextRuntime = effectiveRuntime(this.caseStore, caseId,
-        assistantConfigForMessage(this.config.assistant, this.caseStore.latestMessage(caseId)?.message || {}), this.env);
+        assistantConfigForMessage(this.config.assistant, message, this.chats.forMessage(message)), this.env);
     } catch (error) {
       detail.runtimeError = error.message;
     }

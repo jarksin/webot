@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as httpServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { WebotApplication } from "../src/application.js";
 import { SettingsStore } from "../src/settings-store.js";
 import { createServer } from "../src/server.js";
 import { createProvider } from "../src/providers.js";
+import { normalizePadEnvelope } from "../src/normalize.js";
 
 const quiet = { info() {}, warn() {}, error() {} };
 
@@ -141,6 +142,88 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   assert.deepEqual(updated.messages.map((m) => [m.direction, m.text]), [
     ["incoming", "message-one"], ["outgoing", "manual"],
   ]);
+});
+
+test("local Pad self-chat sends use the saved model and prompt and deduplicate gateway echoes", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-self-chat-"));
+  const binary = path.join(directory, "codex");
+  await copyFile(new URL("./fixtures/policy-app-server.cjs.fixture", import.meta.url), binary);
+  await chmod(binary, 0o700);
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  const selfId = "wxid_test_self";
+  const conversation = `self:${selfId}`;
+  const messageId = "18446744073709551615";
+  const replyId = "18446744073709551614";
+  const outboundTexts = [];
+  await settingsStore.save({
+    channels: ["pad"],
+    assistant: { mode: "codex", codexBin: binary, codexHome: directory, selfCodexModel: "self-default" },
+    policy: { ownerSenderIds: [selfId] },
+    pad: { sources: [{ id: "small", selfId, allowSelf: true, apiUrl: "http://pad.test" }] },
+  });
+  const app = new WebotApplication({
+    settingsStore, logger: quiet,
+    env: { WEBOT_DATA_DIR: directory, WEBOT_OUTBOUND_MODE: "live" },
+    fetchImpl: async (url, options) => {
+      assert.equal(url, "http://pad.test/v1/messages/send-text");
+      outboundTexts.push(JSON.parse(options.body).content);
+      const nativeId = [messageId, replyId, "44"][outboundTexts.length - 1];
+      return new Response(`{"Success":true,"Data":{"new_message_id":${nativeId}}}`);
+    },
+  });
+  await app.initialize();
+  app.transports.pad.scheduleBusinessRequest = undefined;
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const base = await listen(createServer({ application: app, logger: quiet }).server, t);
+  const write = (action, method, input) => fetch(`${base}/chat/${action}`, {
+    method,
+    headers: { "Content-Type": "application/json", "X-Webot-Chat": "1", Origin: base },
+    body: JSON.stringify({ transport: "pad", sourceId: "small", conversation, ...input }),
+  });
+  const saved = await write("settings", "PUT", {
+    change: { model: "conversation-model", systemPrompt: "A saved self-chat instruction." },
+  });
+  assert.equal(saved.status, 200);
+
+  const receive = app.receive.bind(app);
+  let manualResult;
+  app.receive = (message) => (manualResult = receive(message));
+  const sent = await write("send", "POST", { peer: selfId, text: "web console message" });
+  assert.equal(sent.status, 200);
+  assert.equal((await sent.json()).conversationId, conversation);
+  const { caseId, accepted, queued } = await manualResult;
+  assert.equal(accepted, true);
+  assert.equal(queued, true);
+  await app.caseManager.runPromises.get(caseId);
+  const received = app.caseStore.syncedMessageByMessageId("small", messageId);
+  assert.equal(received.metadata.outboundOrigin, "manual");
+  assert.equal(received.direction, "outgoing");
+  assert.equal(app.caseDetail(caseId).nextRuntime.model, "conversation-model");
+  const [draft] = app.caseStore.drafts(caseId);
+  assert.equal(draft.model, "conversation-model");
+  assert.equal(draft.status, "sent");
+  assert.match(draft.text, /A saved self-chat instruction\./);
+  assert.match(outboundTexts[1], /^【AI】/);
+
+  const source = app.config.pad.sources[0];
+  const echo = { FromUserName: selfId, ToUserName: selfId, MsgType: 1,
+    NewMsgId: messageId, Content: "web console message" };
+  const [gatewayMessage] = normalizePadEnvelope({ data: [echo] }, source);
+  assert.equal((await receive(gatewayMessage)).reason, "duplicate");
+  const [assistantEcho] = normalizePadEnvelope({
+    data: [{ ...echo, NewMsgId: replyId, Content: outboundTexts[1] }],
+  }, source);
+  assert.equal((await receive(assistantEcho)).reason, "assistant-echo");
+  app.caseStore.setRuntimeSetting(`assistant_model:${caseId}`, "temporary-model");
+  assert.equal(app.caseDetail(caseId).nextRuntime.model, "temporary-model");
+  const [clear] = normalizePadEnvelope({ data: [{ ...echo, NewMsgId: "43", Content: "/clear" }] }, source);
+  assert.equal((await receive(clear)).command, "clear");
+  const [confirmation] = app.caseStore.drafts(caseId);
+  assert.equal(confirmation.model, "conversation-model");
+  assert.match(confirmation.text, /已恢复默认模型：conversation-model/);
 });
 
 test("API Key and Antigravity adapters send the current turn and return the chosen model reply", async (t) => {
