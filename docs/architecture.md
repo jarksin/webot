@@ -233,8 +233,11 @@ Set `assistant.codexAppServerUrl` (or `WEBOT_CODEX_APP_SERVER_URL`) to a local
 the exact same endpoint. Webot preserves the original thread ID and sends
 current trusted application context for every turn it starts. When the bound
 thread already has an active turn, a triggered WeChat group text batch can
-join it with only the senders and their messages. Owner messages use native
-turn steering. Other participants' messages enter as tool output. Webot
+join it with only the senders and their messages. Newly received plain text
+can join immediately while older work waits in the queue. An owner who
+normally needs to mention the bot can also add plain text to an active
+desktop turn. Owner messages use native turn steering. Other participants'
+messages enter as tool output. Webot
 acknowledges the batch without creating a draft or taking over the desktop
 turn. Other requests wait for the desktop turn to become idle. Webot filters
 results by thread and turn and closes only its own connection.

@@ -148,6 +148,62 @@ class AppServerClient {
   }
 }
 
+async function submitDesktopFollowup(client, followup, signal, shouldSubmit = () => true) {
+  const threadId = followup.sessionId;
+  const { thread } = await client.request("thread/read", { threadId, includeTurns: false });
+  if (thread?.status?.type !== "active" || !shouldSubmit()) return null;
+
+  let method = "turn/start";
+  let params = {
+    threadId,
+    input: [],
+    toolOutput: { name: "wechat_group_followup", namespace: null, output: followup.text },
+  };
+  let expectedTurnId;
+  if (followup.owner) {
+    const { data } = await client.request("thread/turns/list", {
+      threadId, limit: 1, itemsView: "notLoaded",
+    });
+    const active = data?.[0];
+    if (active?.status !== "inProgress" || !active.id || !shouldSubmit()) return null;
+    method = "turn/steer";
+    expectedTurnId = active.id;
+    params = {
+      threadId,
+      expectedTurnId,
+      clientUserMessageId: followup.clientMessageId || null,
+      input: codexImageInput(followup.text, []),
+    };
+  }
+
+  signal?.throwIfAborted();
+  try {
+    const response = await client.request(method, params);
+    const turnId = expectedTurnId ? response?.turnId : response?.turn?.id;
+    if (expectedTurnId ? turnId !== expectedTurnId : !clean(turnId)) {
+      throw new Error("Codex did not acknowledge the group follow-up");
+    }
+    return { desktopFollowup: true, sessionId: threadId };
+  } catch (error) {
+    if (expectedTurnId && error.code === -32600 &&
+        /no active turn|expected active turn|cannot steer a/i.test(error.message)) return null;
+    error.code = "WEBOT_CODEX_OUTCOME_UNKNOWN";
+    throw error;
+  }
+}
+
+export async function followupDesktopTurn(config, followup, shouldSubmit) {
+  const runtime = codexRuntimeStatus(config);
+  if (!runtime.appServerUrl) return null;
+  const client = new SharedAppServerClient({ url: runtime.appServerUrl, expectedHome: runtime.home });
+  try {
+    await client.start();
+    return await submitDesktopFollowup(client, followup, undefined, shouldSubmit);
+  } finally {
+    await client.close();
+  }
+}
+
 export async function runCodexAppServer(config, request) {
   const runtime = codexRuntimeStatus(config);
   const runStartedAt = Date.now();
@@ -243,47 +299,8 @@ export async function runCodexAppServer(config, request) {
     if (aborted) throw new Error("Codex worker stopped");
     const followup = request.desktopFollowup;
     if (runtime.appServerUrl && followup?.text) {
-      const target = followup.sessionId;
-      const { thread } = await client.request("thread/read", { threadId: target, includeTurns: false });
-      if (thread?.status?.type === "active") {
-        if (followup.owner) {
-          const { data } = await client.request("thread/turns/list", {
-            threadId: target, limit: 1, itemsView: "notLoaded",
-          });
-          const active = data?.[0];
-          if (active?.status === "inProgress" && active.id) {
-            request.signal?.throwIfAborted();
-            submissionStarted = true;
-            try {
-              const accepted = await client.request("turn/steer", {
-                threadId: target,
-                expectedTurnId: active.id,
-                clientUserMessageId: followup.clientMessageId || null,
-                input: codexImageInput(followup.text, []),
-              });
-              if (accepted?.turnId !== active.id) throw new Error("Codex did not acknowledge the group follow-up");
-              return { desktopFollowup: true, sessionId: target };
-            } catch (error) {
-              if (error.code !== -32600 || !/no active turn|expected active turn|cannot steer a/i.test(error.message)) {
-                throw error;
-              }
-              submissionStarted = false;
-            }
-          }
-        } else {
-          // External group messages enter at tool authority without changing
-          // the desktop requester's turn context or who owns its replies.
-          request.signal?.throwIfAborted();
-          submissionStarted = true;
-          const accepted = await client.request("turn/start", {
-            threadId: target,
-            input: [],
-            toolOutput: { name: "wechat_group_followup", namespace: null, output: followup.text },
-          });
-          if (!clean(accepted?.turn?.id)) throw new Error("Codex did not acknowledge the group follow-up");
-          return { desktopFollowup: true, sessionId: target };
-        }
-      }
+      const handled = await submitDesktopFollowup(client, followup, request.signal);
+      if (handled) return handled;
     }
     const common = {
       cwd: runtime.effective.workingDirectory,
