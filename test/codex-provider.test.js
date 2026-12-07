@@ -39,6 +39,61 @@ test("ordinary Codex conversations preserve natural replies without attachment i
   }
 });
 
+test("private WeChat continuations append plain text with trusted sender context", async (t) => {
+  const ready = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.after(() => finish.resolve());
+  const requests = [];
+  const steers = [];
+  const provider = createCodexProvider({ codexBin: process.execPath }, {
+    requesterAccess: () => "owner",
+    async runCodex(_config, request) {
+      requests.push(request);
+      request.onActiveTurn({
+        async steer(text, messageId, _images, instancePolicy) {
+          steers.push({ text, messageId, instancePolicy });
+          return { accepted: true };
+        },
+      });
+      ready.resolve();
+      await finish.promise;
+      return { text: "done", sessionId: "existing" };
+    },
+  });
+  const message = {
+    transport: "pad", chatType: "private", sourceId: "small", chatId: "peer",
+    senderId: "first", text: "hi2",
+  };
+  const request = {
+    caseId: "self-chat", codexSessionId: "existing", message, history: [],
+    chatSystemPrompt: "Use the saved reply style.",
+  };
+  const running = provider.reply(request);
+  await ready.promise;
+  assert.equal(requests[0].prompt, "hi2");
+  assert.match(requests[0].instancePolicy, /Use the saved reply style\.[\s\S]*Sender ID: first/);
+
+  await provider.steer({ caseId: request.caseId, text: "keep going", message, messageId: "2" });
+  assert.deepEqual(steers[0], { text: "keep going", messageId: "2", instancePolicy: undefined });
+  const otherSender = { ...message, senderId: "second" };
+  await provider.steer({ caseId: request.caseId, text: "focus on this", message: otherSender, messageId: "3" });
+  assert.equal(steers[1].text, "focus on this");
+  assert.equal(steers[1].messageId, "3");
+  assert.match(steers[1].instancePolicy, /Sender ID: second/);
+  finish.resolve();
+  await running;
+
+  await provider.reply({ ...request, message: { ...message, reference: { text: "quoted text" } } });
+  assert.match(requests[1].prompt, /Current requester message:[\s\S]*hi2[\s\S]*quoted text/);
+  await provider.reply({ ...request, codexSessionId: "" });
+  assert.match(requests[2].prompt, /Start a persistent conversation[\s\S]*hi2/);
+
+  await provider.reply({ ...request, message: { ...message, selfId: "first", exactSelfChat: true } });
+  assert.equal(requests[3].prompt, "hi2");
+  assert.match(requests[3].instancePolicy, /Access level: owner/);
+  assert.doesNotMatch(requests[3].instancePolicy, /Sender ID:/);
+});
+
 test("disabled knowledge is neither searched nor advertised, including stale session requests", async () => {
   const requests = [];
   let searches = 0;
