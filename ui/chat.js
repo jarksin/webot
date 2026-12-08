@@ -126,8 +126,6 @@ const chatHeaderAvatar = $("chat-header-avatar");
 const chatTitle = $("chat-title");
 const chatTypeTag = $("chat-type-tag");
 const chatPeer = $("chat-peer");
-const chatAiChip = $("chat-ai-chip");
-const chatAiChipLabel = $("chat-ai-chip-label");
 const drawerToggle = $("drawer-toggle");
 const convDrawer = $("conv-drawer");
 const chatEmpty = $("chat-empty");
@@ -676,11 +674,11 @@ function renderAiSessions() {
           }, icon("message-circle"), el("span", { text: "查看消息" })),
           el("button", {
             type: "button",
-            className: `icon-btn${state.drawerOpen ? " is-active" : ""}`,
-            title: "会话配置与覆盖策略",
-            "aria-label": "AI 配置",
+            className: `btn btn-secondary btn-sm session-settings-btn${state.drawerOpen ? " is-active" : ""}`,
+            title: "会话设置",
+            "aria-label": "会话设置",
             onClick: () => { void toggleDrawer(); },
-          }, icon("more-horizontal")),
+          }, icon("settings"), el("span", { text: "会话设置" })),
         ),
       ),
       el("div", { className: "ai-session-scroll" },
@@ -831,7 +829,6 @@ function renderTimeline(scrollToEnd = false) {
   composer.hidden = !hasConv || isOfficial;
   chatEmpty.hidden = hasConv;
   drawerToggle.hidden = isOfficial;
-  chatAiChip.hidden = isOfficial;
 
   if (!conv) {
     caseLiveBar.hidden = true;
@@ -856,9 +853,7 @@ function renderTimeline(scrollToEnd = false) {
     chatTypeTag.className = `pill ${isGroup ? "indigo" : "blue"}`;
     chatPeer.textContent = conv.displayTitle !== conv.peer ? conv.peer : "";
     const aiMeta = aiStateMeta(conv.aiState);
-    chatAiChip.className = `ai-status-chip tone-${aiMeta.tone}${conv.hasOverride ? " has-override" : ""}`;
-    chatAiChipLabel.textContent = conv.hasOverride ? `${aiMeta.label} · 独立覆盖` : aiMeta.label;
-    drawerToggle.title = `会话设置 · 当前：${aiMeta.label}`;
+    drawerToggle.title = conv.hasOverride ? `会话设置 · ${aiMeta.label}（独立覆盖）` : `会话设置 · ${aiMeta.label}`;
     drawerToggle.classList.toggle("is-active", state.drawerOpen);
   }
 
@@ -1036,6 +1031,7 @@ function renderDrawer() {
     onClose: () => {
       state.drawerOpen = false;
       drawerToggle.classList.remove("is-active");
+      if (state.activeTab === "ai-sessions") renderAiSessions();
       renderDrawer();
     },
     onSave: async (change) => {
@@ -1590,7 +1586,6 @@ const toggleDrawer = async () => {
   }
 };
 drawerToggle.addEventListener("click", () => { void toggleDrawer(); });
-chatAiChip.addEventListener("click", () => { void toggleDrawer(); });
 
 messageInput.addEventListener("input", () => {
   state.drafts.set(composeDraftKey(), messageInput.value);

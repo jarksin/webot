@@ -1447,6 +1447,7 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 .btn-primary:hover:enabled { background: var(--brand-hover); }
 .btn-secondary { background: #ffffff; color: var(--ink); border: 1px solid var(--line); }
 .btn-secondary:hover:enabled { background: var(--bg-hover); border-color: #d0d4dc; }
+.btn-secondary.is-active { background: var(--brand-soft); border-color: var(--brand-border); color: var(--brand); }
 .btn-ghost { background: transparent; color: var(--ink-2); }
 .btn-ghost:hover:enabled { background: var(--bg-hover); color: var(--ink); }
 .btn-danger-soft { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
