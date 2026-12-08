@@ -44,8 +44,8 @@ export function renderConversationDrawer(container, {
   const triggerModeSelect = el(
     "select",
     { name: "triggerMode", className: "input" },
-    el("option", { value: "", text: `继承账号默认（${eff.accountTriggerLabel || "账号默认规则"}）` }),
-    el("option", { value: "all", text: isGroup ? "全部消息触发（群内任意消息）" : "全部消息触发（无需触发词）" }),
+    el("option", { value: "", text: `继承默认（${eff.accountTriggerLabel || "账号默认规则"}）` }),
+    el("option", { value: "all", text: "全部消息触发（无需触发词）" }),
     el("option", { value: "mention", text: "仅 @ 或机器人称呼触发" }),
     el("option", { value: "keyword", text: "仅触发词触发" }),
   );
@@ -158,7 +158,15 @@ export function renderConversationDrawer(container, {
       { className: "drawer-group" },
       el("div", { className: "drawer-group-title", text: "响应与触发策略" }),
       el("div", { className: "drawer-field" }, el("label", { text: "AI 接管方式" }), replyModeSelect),
-      el("div", { className: "drawer-field" }, el("label", { text: "触发方式覆盖" }), triggerModeSelect),
+      el(
+        "div",
+        { className: "drawer-field" },
+        el("label", { text: "触发方式" }),
+        triggerModeSelect,
+        isGroup && eff.groupHasMentionOnlySenders
+          ? el("span", { className: "drawer-field-note", text: "群里指定的发送人仍需 @ 机器人才能发起新任务。" })
+          : null,
+      ),
       triggerKeywordsField,
       redPacketSelect
         ? el("div", { className: "drawer-field" }, el("label", { text: "自动抢红包" }), redPacketSelect)

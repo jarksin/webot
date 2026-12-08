@@ -739,12 +739,28 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   const kbBody = await saveKb.json();
   assert.equal(kbBody.notes.length, 1);
 
+  const source = app.config.pad.sources.find((entry) => entry.selfId === "wxid_alpha");
+  source.keywordOnly = true;
+  source.groupPolicies["vip@chatroom"] = {
+    listenAll: true,
+    mentionOnlySenderIds: ["owner"],
+  };
+  const conversation = `group:${source.id}:vip@chatroom`;
+  const settingsUrl = `${base}/api/portal-chat/settings`;
+  for (const groupId of [conversation, "group:vip@chatroom"]) {
+    const inherited = await (await fetch(`${settingsUrl}?conversation=${encodeURIComponent(groupId)}`, { headers: scope })).json();
+    assert.equal(inherited.overrides.triggerMode, undefined);
+    assert.equal(inherited.effective.triggerMode, "all");
+    assert.equal(inherited.effective.accountTriggerLabel, "全部消息");
+    assert.equal(inherited.effective.groupHasMentionOnlySenders, true);
+  }
+
   // Conversation-level triggerMode, triggerKeywords & autoReceiveRedPackets overrides
   const putConv = await fetch(`${base}/api/portal-chat/settings`, {
     method: "PUT",
     headers: { ...scope, "Content-Type": "application/json" },
     body: JSON.stringify({
-      conversation: "group:vip@chatroom",
+      conversation,
       change: {
         triggerMode: "keyword",
         triggerKeywords: "报价, 续费",
@@ -755,6 +771,7 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   assert.equal(putConv.status, 200);
   const convData = await putConv.json();
   assert.equal(convData.overrides.triggerMode, "keyword");
+  assert.equal(convData.effective.triggerMode, "keyword");
   assert.deepEqual(convData.overrides.triggerKeywords, ["报价", "续费"]);
   assert.equal(convData.overrides.autoReceiveRedPackets, true);
   assert.equal(convData.effective.autoReceiveRedPackets, true);
@@ -765,7 +782,7 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
     method: "PUT",
     headers: { ...scope, "Content-Type": "application/json" },
     body: JSON.stringify({
-      conversation: "group:vip@chatroom",
+      conversation,
       change: {
         triggerMode: "all",
         triggerKeywords: "报价",
@@ -778,6 +795,16 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   assert.equal(convAllData.overrides.triggerMode, "all");
   assert.equal(convAllData.overrides.triggerKeywords, undefined);
   assert.equal(convAllData.overrides.autoReceiveRedPackets, false);
+
+  const resetTrigger = await fetch(settingsUrl, {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation, change: { triggerMode: null } }),
+  });
+  assert.equal(resetTrigger.status, 200);
+  const reset = await resetTrigger.json();
+  assert.equal(reset.overrides.triggerMode, undefined);
+  assert.equal(reset.effective.triggerMode, "all");
 
   // Remove binding disables the source
   const rem = await fetch(`${base}/api/portal-admin/bindings/remove`, {

@@ -831,15 +831,23 @@ export class ChatWorkspace {
         agentPolicy = doc?.content || "";
       }
       const isGroupConv = conversation.startsWith("group:");
-      const accountTriggerLabel = source?.keywordOnly
-        ? "仅触发词"
-        : isGroupConv
-          ? (source?.groupPolicies?.[conversation.slice(6)]?.listenAll ? "全部消息" : "@ 或触发词")
-          : source?.allowlistOnly
-            ? "仅白名单私聊"
-            : source?.ignoreAllowlist
-              ? "全部私聊消息"
-              : "账号默认规则";
+      const groupPrefix = `group:${account.id}:`;
+      const groupId = conversation.startsWith(groupPrefix)
+        ? conversation.slice(groupPrefix.length)
+        : conversation.slice("group:".length);
+      const groupPolicy = isGroupConv ? source?.groupPolicies?.[groupId] : undefined;
+      const defaultTriggerMode = groupPolicy?.listenAll ? "all" : source?.keywordOnly ? "keyword" : "";
+      const accountTriggerLabel = defaultTriggerMode === "all"
+        ? "全部消息"
+        : defaultTriggerMode === "keyword"
+          ? "仅触发词"
+          : isGroupConv
+            ? "@ 或触发词"
+            : source?.allowlistOnly
+              ? "仅白名单私聊"
+              : source?.ignoreAllowlist
+                ? "全部私聊消息"
+                : "账号默认规则";
       const accountTriggerKeywords = [
         ...(source?.triggerKeywords?.size ? source.triggerKeywords : this.app.config.policy.groupTriggers),
       ];
@@ -856,10 +864,11 @@ export class ChatWorkspace {
           llmApiKeySource: eff.llmApiKey ? "account" : assistant.llmApiKey ? "global" : "none",
           llmApiKeyMask: eff.llmApiKey ? maskSecret(eff.llmApiKey) : "",
           ...(conversation ? {
-            triggerMode: eff.triggerMode || "",
+            triggerMode: eff.triggerMode || defaultTriggerMode,
             triggerKeywords: eff.triggerKeywords || accountTriggerKeywords,
             accountTriggerLabel,
             accountTriggerKeywords,
+            groupHasMentionOnlySenders: Boolean(groupPolicy?.mentionOnlySenderIds?.length),
             supportsRedPackets,
             accountAutoReceiveRedPackets: Boolean(source?.autoReceiveRedPackets),
             autoReceiveRedPackets: typeof eff.autoReceiveRedPackets === "boolean"
