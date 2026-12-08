@@ -10,6 +10,37 @@ import {
 } from "../src/codex-provider.js";
 import { loadConfig } from "../src/config.js";
 
+test("configured media instructions are read on demand from the effective private policy's skill", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-media-skill-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const prompts = { delivery: "Configured attachment protocol", files: "Configured file protocol", audio: "" };
+  const file = path.join(directory, "skills", "webot-media", "SKILL.md");
+  let runs = 0;
+  const provider = createCodexProvider({ codexBin: process.execPath, prompts }, {
+    readAgentPolicy: async () => ({ path: path.join(directory, "AGENTS.md"), content: "Private policy" }),
+    runCodex: async (_config, request) => {
+      runs++;
+      assert.equal(request.prompt, "hello");
+      assert.match(request.instancePolicy, /Private policy/);
+      assert.doesNotMatch(request.instancePolicy, /Configured attachment protocol|Configured file protocol|reply_text|read_files/);
+      const content = await fs.readFile(file, "utf8");
+      if (runs === 1) {
+        assert.ok(request.instancePolicy.includes(file));
+        assert.match(content, /Configured attachment protocol/);
+        assert.match(content, /Configured file protocol/);
+      } else {
+        assert.ok(!request.instancePolicy.includes(file));
+        assert.doesNotMatch(content, /Configured attachment protocol|Configured file protocol/);
+      }
+      return "hello back";
+    },
+  });
+  await provider.reply({ caseId: "case", message: { text: "hello" }, history: [] });
+  prompts.delivery = "";
+  prompts.files = "";
+  await provider.reply({ caseId: "case", codexSessionId: "existing", message: { text: "hello" }, history: [] });
+});
+
 test("configured channel prompts replace defaults and empty values stay disabled on new and resumed chats", async () => {
   const config = loadConfig({ WEBOT_CODEX_BIN: process.execPath }, {
     assistant: { prompts: {

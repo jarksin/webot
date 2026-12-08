@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { assistantPrompts } from "./assistant-prompts.js";
+import { assistantPrompts, MEDIA_SKILL_DESCRIPTION } from "./assistant-prompts.js";
 import os from "node:os";
 import path from "node:path";
 import { assistantConfigForMessage } from "./assistant-routing.js";
@@ -280,7 +280,7 @@ export function codexRuntimeStatus(config = {}, env = process.env) {
   };
 }
 
-function turnContext(config, policy, scope, knowledgeEnabled) {
+function turnContext(config, policy, scope, knowledgeEnabled, mediaSkill) {
   const prompts = assistantPrompts(config.prompts);
   return [
     nonEmpty(config.systemPrompt),
@@ -290,9 +290,9 @@ function turnContext(config, policy, scope, knowledgeEnabled) {
       ? `Additional working directories: ${JSON.stringify(config.additionalWorkingDirectories)}.`
       : "",
     prompts.requester,
-    prompts.delivery,
-    scope.files?.length ? prompts.files : "",
-    scope.files?.some((file) => file.convertibleToMp3) ? prompts.audio : "",
+    mediaSkill ?? prompts.delivery,
+    mediaSkill === undefined && scope.files?.length ? prompts.files : "",
+    mediaSkill === undefined && scope.files?.some((file) => file.convertibleToMp3) ? prompts.audio : "",
     knowledgeEnabled ? prompts.knowledge : "",
     scope.message?.transport === "xianyu" ? prompts.xianyu : "",
   ].filter(Boolean).join("\n\n");
@@ -620,12 +620,26 @@ export function createCodexProvider(config, options = {}) {
         : message.text;
       const knowledge = knowledgeText(await searchKnowledge(query, { access, message }));
       const policyDocument = await readAgentPolicy(message);
+      let mediaSkill;
+      if (policyDocument?.path) {
+        const prompts = assistantPrompts(effectiveConfig.prompts);
+        const sections = [prompts.delivery, prompts.files, prompts.audio].filter(Boolean);
+        const file = path.join(path.dirname(policyDocument.path), "skills", "webot-media", "SKILL.md");
+        const content = `---\nname: webot-media\ndescription: ${MEDIA_SKILL_DESCRIPTION}\n---\n\n# Webot media\n\n${sections.join("\n\n")}\n`;
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== content) {
+          fs.writeFileSync(file, content, { mode: 0o600 });
+        }
+        mediaSkill = sections.length
+          ? `Available skill: [webot-media](${file}) — ${MEDIA_SKILL_DESCRIPTION}` : "";
+      }
       const knowledgeOn = knowledgeEnabledFor(message);
       const policyFor = (scope) => turnContext(
         effectiveConfig,
         typeof policyDocument === "string" ? policyDocument : policyDocument?.content,
         scope,
         knowledgeOn,
+        mediaSkill,
       );
       let resolveReady;
       const token = {};

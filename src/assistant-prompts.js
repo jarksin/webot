@@ -1,4 +1,6 @@
 // Shared by configuration and the settings UI so defaults are never hidden.
+export const MEDIA_SKILL_DESCRIPTION = "Deliver attachments, read or process conversation files, convert audio, or intentionally send no reply through Webot.";
+
 export const ASSISTANT_PROMPTS = {
   requester: {
     label: "请求者与资料",
@@ -7,17 +9,17 @@ export const ASSISTANT_PROMPTS = {
   },
   delivery: {
     label: "回复与附件协议",
-    note: "Codex。普通回复直接输出文本；附件和主动静默使用下面的 JSON 协议。",
+    note: "Codex 媒体技能，按需读取。普通文本回复无需加载。",
     default: 'To deliver files, return {"reply_text":"reply","attachments":[{"path":"/absolute/path","kind":"file"}]}; kind can also be image, audio or video. For intentional silence, return {"reply_text":"","attachments":[]}.',
   },
   files: {
     label: "文件读取与处理协议",
-    note: "Codex。仅在会话有可用文件时加入。文件 ID 和处理能力由程序提供。",
+    note: "Codex 媒体技能，处理会话文件时按需读取。文件 ID 和能力由程序提供。",
     default: 'For listed files, return {"read_files":["file-1"]} to read text, or {"process_files":[{"id":"file-1","operation":"decode_base64","field":"Data.data"}]} to process the full file. Choose from processingOperations; field is optional for Base64 in JSON. Processed outputs are attached automatically. Cache paths are internal. Truncated previews are not the full file.',
   },
   audio: {
     label: "音频转换协议",
-    note: "Codex。仅在文件支持 SILK 转 MP3 时加入。",
+    note: "Codex 媒体技能，转换 SILK 文件时按需读取。",
     default: 'For files marked convertibleToMp3, return {"convert_audio":["file-1"]} to decode and deliver MP3.',
   },
   knowledge: {
