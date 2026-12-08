@@ -756,6 +756,44 @@ export class CaseManager {
     return null;
   }
 
+  addressedGroupIntermediate(caseId, message, text) {
+    if (message.transport !== "pad" || message.protocol === "qw_pad" ||
+        message.chatType !== "group" || !text.startsWith("@")) return null;
+    const source = sourceForMessage(this.config, message);
+    const members = [
+      message,
+      ...this.caseStore.groupContextBefore(message, {
+        ...this.groupContextSettings(), caseId, includeLaterObserved: true,
+      }).map((entry) => entry.message),
+    ];
+    const matches = new Map();
+    for (const member of members) {
+      const id = member.senderId;
+      if (!id || id === message.selfId || id === source?.selfId || /@chatroom$/i.test(id)) continue;
+      const names = [
+        member.senderName,
+        this.caseStore.directoryDisplayName(message.sourceId, id),
+        source?.mentionDisplayNames?.[id],
+      ];
+      for (const name of names) {
+        if (!name || !text.startsWith(`@${name}`)) continue;
+        const rest = text.slice(name.length + 1);
+        if (rest && !/^[\s，。！？、；：,.!?;:()（）]/u.test(rest)) continue;
+        matches.set(id, { name, text: rest.trimStart() });
+      }
+    }
+    if (matches.size !== 1) return null;
+    const [senderId, match] = [...matches][0];
+    if (!match.text) return null;
+    return {
+      message: {
+        ...message, senderId, senderName: match.name, replyContext: undefined,
+        replyTarget: message.chatId,
+      },
+      text: match.text,
+    };
+  }
+
   async run(caseId) {
     if (this.running.has(caseId)) return;
     const previousSession = this.caseStore.workerSession(caseId);
@@ -830,18 +868,27 @@ export class CaseManager {
       if (item.displayOnly) return;
       const recipient = groupPolicyForMessage(this.config, trigger.message)?.intermediateRecipientId;
       let target = trigger.message;
-      const output = this.sessionOutputText(caseId, text);
+      let output = this.sessionOutputText(caseId, text);
       if (recipient) {
         if (!this.config.policy.ownerSenderIds.has(recipient)) return;
-        target = {
-          transport: trigger.message.transport,
-          sourceId: trigger.message.sourceId,
-          protocol: trigger.message.protocol,
-          selfId: trigger.message.selfId,
-          chatType: "private",
-          chatId: recipient,
-          replyTarget: recipient,
-        };
+        const autoSend = this.chatSettingsForMessage(trigger.message).autoSend
+          ?? (this.caseSettings().autoSend !== false);
+        const addressed = autoSend && this.addressedGroupIntermediate(caseId, trigger.message, text);
+        if (addressed) {
+          target = addressed.message;
+          // The transport adds the native mention, including its resolved display name.
+          output = this.sessionOutputText(caseId, addressed.text);
+        } else {
+          target = {
+            transport: trigger.message.transport,
+            sourceId: trigger.message.sourceId,
+            protocol: trigger.message.protocol,
+            selfId: trigger.message.selfId,
+            chatType: "private",
+            chatId: recipient,
+            replyTarget: recipient,
+          };
+        }
       } else {
         if (this.caseSettings().ownerIntermediateItems !== true) return;
         if (this.requesterAccess(trigger.message) !== "owner") return;
@@ -854,6 +901,14 @@ export class CaseManager {
           target,
           output,
         );
+        if (target.chatType === "group") {
+          try {
+            recordChatOutbound(this.caseStore, target, this.sessionOutputText(caseId, text),
+              outbound, "ai", this.groupContextSettings());
+          } catch (error) {
+            this.logger.error("AI reply could not be added to chat history", { error: error.message });
+          }
+        }
         this.caseStore.addProgress(
           caseId,
           session.run_count,

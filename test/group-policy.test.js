@@ -11,6 +11,7 @@ import { CaseManager } from "../src/case-manager.js";
 import { SessionStore } from "../src/session-store.js";
 import { createCodexProvider } from "../src/codex-provider.js";
 import { markHydratedImage, modelImages } from "../src/inbound-images.js";
+import { PadTransport } from "../src/transports/pad.js";
 
 function config(groupOverrides = {}) {
   return loadConfig({}, {
@@ -85,6 +86,115 @@ test("group intermediate items go privately to the configured owner while final 
       assert.equal(store.caseRow(caseId).status, "replied");
     });
   }
+});
+
+test("addressed group updates use native mentions while ordinary progress stays private", async (t) => {
+  for (const scenario of [
+    { name: "addressed member", addressed: true },
+    { name: "conversation review", autoSend: false },
+    { name: "ambiguous member", ambiguous: true },
+    { name: "send failure", addressed: true, sendFails: true },
+  ]) {
+    await t.test(scenario.name, async (t) => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-addressed-items-"));
+      const store = new CaseStore(path.join(directory, "case.sqlite"));
+      const c = config({ intermediateRecipientId: "owner", batchWindowMs: 0 });
+      c.caseManagement.autoSend = true;
+      const sent = [];
+      const logger = { info() {}, warn() {}, error() {} };
+      const transport = new PadTransport(c.pad, "live", logger);
+      transport.request = async (endpoint, body) => {
+        sent.push({ endpoint, body });
+        if (scenario.sendFails && body.to === "room") throw new Error("group outcome unknown");
+        return { ok: true, messageId: `sent-${sent.length}` };
+      };
+      const manager = new CaseManager({
+        config: c, caseStore: store, logger,
+        sessionStore: new SessionStore(path.join(directory, "sessions")),
+        requesterAccess: msg => requesterAccess(msg, c.policy.ownerSenderIds, c),
+        chatSettingsForMessage: () => ({ autoSend: scenario.autoSend ?? true }),
+        provider: { async reply({ onItem }) {
+          // A member can join the conversation after the run's initiating message.
+          store.ingestGroupContext(message("followup", "the field is room_id", {
+            senderId: "member", senderName: "Jason Chen",
+          }));
+          if (scenario.ambiguous) {
+            store.ingestGroupContext(message("same-name", "another member", {
+              senderId: "other", senderName: "Jason Chen",
+            }));
+          }
+          for (const text of [
+            "Checking the field",
+            "@Jason Chen，received",
+            "@Jason Chen，received",
+            "The log mentions @Jason Chen",
+            "@Unknown，received",
+            "@Jason ChenExtra，received",
+          ]) await onItem({ type: "agent_message", text });
+          await onItem({ type: "agent_message", text: "@Jason Chen，display only", displayOnly: true });
+          return { noReply: true };
+        } },
+        transports: { pad: transport },
+      });
+      t.after(async () => {
+        manager.stopAll(); store.close();
+        await fs.rm(directory, { recursive: true, force: true });
+      });
+      await manager.receive(message("question", "@bot check this", {
+        senderId: "owner", senderName: "Owner", mentions: ["bot"],
+        replyContext: { to_wxid: "room", chat_user_id: "room", from_user_id: "owner", new_msg_id: "original" },
+      }));
+      await Promise.all(manager.runPromises.values());
+      const group = sent.filter(item => item.body.to === "room");
+      assert.equal(group.length, scenario.addressed ? 1 : 0);
+      if (group.length) {
+        assert.equal(group[0].endpoint, "/v1/messages/send-text");
+        assert.equal(group[0].body.at, "member");
+        assert.match(group[0].body.content, /^@Jason Chen\u2005/);
+        assert.equal(group[0].body.content.split("@Jason Chen").length, 2);
+        assert.equal(group[0].body.content.includes("@Owner"), false);
+      }
+      const privateItems = sent.filter(item => item.body.to === "owner");
+      assert.equal(privateItems.length, scenario.addressed ? 4 : 5);
+      assert.ok(privateItems.every(item => item.body.at === ""));
+      const history = store.syncedMessages({ sourceId: "small", conversationId: "group:small:room" });
+      assert.equal(history.filter(item => item.direction === "outgoing").length,
+        scenario.addressed && !scenario.sendFails ? 1 : 0);
+    });
+  }
+});
+
+test("addressed updates only resolve unambiguous members from the same source group", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-addressed-scope-"));
+  const store = new CaseStore(path.join(directory, "case.sqlite"));
+  const c = config({ intermediateRecipientId: "owner" });
+  const manager = new CaseManager({ config: c, caseStore: store });
+  t.after(async () => { store.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const trigger = message("question", "check this", { senderId: "owner", senderName: "Owner" });
+  store.ingestGroupContext(message("other-group", "hello", {
+    senderId: "outsider", senderName: "Other Group", chatId: "other",
+    conversationId: "group:small:other",
+  }));
+  store.ingestGroupContext(message("other-source", "hello", {
+    senderId: "outsider", senderName: "Other Account", sourceId: "other",
+  }));
+  store.ingestGroupContext(message("member", "hello", { senderId: "member", senderName: "Old Name" }));
+  store.upsertIdentity({
+    sourceId: "small", entityType: "contact", entityId: "member", displayName: "Current Name",
+  });
+  c.pad.sources[0].mentionDisplayNames.member = "Alias";
+  for (const name of ["Other Group", "Other Account", "Unknown"]) {
+    assert.equal(manager.addressedGroupIntermediate(undefined, trigger, `@${name} hello`), null);
+  }
+  for (const name of ["Old Name", "Current Name", "Alias"]) {
+    const target = manager.addressedGroupIntermediate(undefined, trigger, `@${name} hello`);
+    assert.equal(target.message.senderId, "member");
+    assert.equal(target.message.sourceId, "small");
+    assert.equal(target.message.replyTarget, "room");
+    assert.equal(target.text, "hello");
+  }
+  assert.equal(manager.addressedGroupIntermediate(undefined, trigger, "@Owner"), null);
+  assert.equal(manager.addressedGroupIntermediate(undefined, { ...trigger, chatType: "private" }, "@Owner hello"), null);
 });
 
 test("support group accepts user questions, requires owner mention, and suppresses self and acknowledgements", () => {

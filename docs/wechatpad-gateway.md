@@ -151,9 +151,13 @@ The ordinary source allowlist and blocklist still apply. Each policy supports:
   then process all pending messages after the case cursor in one run. Messages
   arriving during a run form the next batch. The deadline survives reloads.
 - `intermediateRecipientId`: privately send intermediate agent messages to this
-  configured owner sender ID through the same source. Final replies still go to
-  the group. This group route is independent of private-chat intermediate output;
-  recipients outside `policy.ownerSenderIds` receive nothing.
+  configured owner sender ID through the same source. In personal WeChat groups,
+  an update beginning with an unambiguous `@name` of an observed group member goes
+  to the source group with a native mention when automatic sending is enabled.
+  Ordinary progress, unknown/ambiguous names, and review-only conversations stay
+  private. Final replies retain their existing group route. This is independent
+  of private-chat intermediate output; recipients outside `policy.ownerSenderIds`
+  receive nothing.
 - `supportInstructions`: an owner-authored, limited support delegation. In that
   group Codex receives `support` access, without owner commands, private knowledge
   or local artifact delivery. State exact source/log/account boundaries in the
