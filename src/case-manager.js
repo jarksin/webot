@@ -328,15 +328,23 @@ export class CaseManager {
         (settings.mode || this.config.assistant.mode) !== "codex") return null;
     const caseId = owner || policy?.supportInstructions
       ? this.caseStore.sessionCaseIdFor(clean) : caseIdFor(clean);
-    const sessionId = this.caseStore.workerSession(caseId)?.codex_session_id;
+    if (this.running.has(caseId)) return null;
+    const session = this.caseStore.workerSession(caseId);
+    const sessionId = session?.codex_session_id;
     if (!sessionId) return null;
+    const previous = this.caseStore.messageByRowId(caseId, session.last_processed_message_id);
+    const conversationContext = await this.hydrateConversationImages(this.caseStore.groupContextBefore(clean, {
+      ...this.groupContextSettings(), caseId, sessionId, afterMessageId: previous?.message_id,
+    }), clean);
     try {
-      if (!(await this.provider.steerDesktop({ caseId, sessionId, message: clean }))) return null;
+      if (!(await this.provider.steerDesktop({ caseId, sessionId, message: clean, conversationContext }))) return null;
+      for (const entry of conversationContext) this.caseStore.markGroupContextSteered(entry.message, sessionId);
       this.caseStore.markGroupContextSteered(clean, sessionId);
       this.caseStore.addProgress(caseId, 0, "群消息已补充到当前 Codex 桌面轮次");
       return { accepted: true, caseId, queued: false, steered: true };
     } catch (error) {
       if (error.code !== "WEBOT_CODEX_OUTCOME_UNKNOWN") return null;
+      for (const entry of conversationContext) this.caseStore.markGroupContextSteered(entry.message, sessionId);
       this.caseStore.markGroupContextSteered(clean, sessionId);
       this.caseStore.addProgress(caseId, 0, "Codex 桌面轮次补充结果未确认", "warn");
       return { accepted: false, caseId, reason: "desktop-followup-outcome-unknown" };
@@ -490,6 +498,7 @@ export class CaseManager {
               : this.caseStore.privateContextBefore.bind(this.caseStore);
             const conversationContext = await this.hydrateConversationImages(contextBefore(message, {
               ...this.groupContextSettings(), caseId: ingested.caseId,
+              sessionId: this.caseStore.workerSession(ingested.caseId)?.codex_session_id,
               afterMessageId: priorInput?.message_id,
             }), message);
             const result = await this.provider.steer({
@@ -866,6 +875,7 @@ export class CaseManager {
         {
           ...this.groupContextSettings(),
           caseId,
+          sessionId: session.codex_session_id,
           afterMessageId: previousMessage?.message_id || "",
           excludeMessageIds: pending.map((item) => item.message_id),
           includeLaterObserved,
@@ -944,6 +954,9 @@ export class CaseManager {
       currentRun.acceptingFollowups = false;
       await currentRun.followups;
       if (providerResult?.desktopFollowup) {
+        for (const entry of [...providerRequest.conversationContext, ...pending]) {
+          this.caseStore.markGroupContextSteered(entry.message, providerResult.sessionId);
+        }
         this.caseStore.finishRun(caseId, "replied", "", cutoffMessageId);
         this.caseStore.addProgress(caseId, session.run_count, "群消息已补充到当前 Codex 桌面轮次");
         return;

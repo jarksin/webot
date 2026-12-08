@@ -682,7 +682,9 @@ export function createCodexProvider(config, options = {}) {
               desktopFollowup: sessionId && !continuation && desktopSessionId
                 ? {
                     sessionId: desktopSessionId,
-                    text: currentGroupMessages.map((entry) => groupMessageText(entry)).join("\n"),
+                    text: [...conversationContext.map((entry) => groupMessageText(entry.message, entry.text)),
+                      ...currentGroupMessages.map((entry) => groupMessageText(entry))].join("\n"),
+                    images,
                     owner: access === "owner",
                     clientMessageId: String(currentMessageRowIds?.at(-1) || ""),
                   }
@@ -818,12 +820,14 @@ export function createCodexProvider(config, options = {}) {
           : assistant.artifacts), ...conversionArtifacts],
       };
     },
-    async steerDesktop({ caseId, sessionId, message }) {
+    async steerDesktop({ caseId, sessionId, message, conversationContext = [] }) {
       const shouldSubmit = () => !activeRuns.get(caseId)?.handle;
       if (!shouldSubmit()) return null;
       return followupDesktopTurn(config, {
         sessionId,
-        text: groupMessageText(message),
+        text: [...conversationContext.map((entry) => groupMessageText(entry.message, entry.text)),
+          groupMessageText(message)].join("\n"),
+        images: modelImages(message, conversationContext),
         owner: messageAccess(message) === "owner",
         clientMessageId: `wechat:${message.sourceId}:${message.messageId}`,
       }, shouldSubmit);

@@ -298,11 +298,16 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
     } }] },
     caseManagement: { autoRun: false, autoSend: false },
   });
+  const imagePath = path.join(directory, "screenshot.png");
+  const imageData = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3ioAAAAASUVORK5CYII=", "base64");
+  await fs.writeFile(imagePath, imageData);
   const access = ({ senderId }) => ["large", "small"].includes(senderId) ? "owner" : "support";
   const manager = new CaseManager({
     config, caseStore: store,
     sessionStore: new SessionStore(path.join(directory, "sessions")),
     requesterAccess: access,
+    hydratePadMedia: async message => ({ ...message, attachments: (message.attachments || []).map(attachment =>
+      markHydratedImage(attachment, { localPath: imagePath })) }),
     provider: createCodexProvider({ ...assistant, codexBin: process.execPath, codexModel: "new-model" }, {
       requesterAccess: access,
       supportInstructionsForMessage: () => "Group support context.",
@@ -315,7 +320,7 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
     await fs.rm(directory, { recursive: true, force: true });
   });
   const receive = (messageId, senderId, senderName, text, fields = {}) => manager.receive({
-    sourceId: "pad", transport: "pad", chatType: "group", chatId: "room", direction: "incoming",
+    sourceId: "pad", transport: "pad", selfId: "bot", chatType: "group", chatId: "room", direction: "incoming",
     conversationId: "group:pad:room", messageId, senderId, senderName, text,
     mentions: [], timestamp: Date.now(), ...fields,
   });
@@ -344,7 +349,7 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
     threadId: "group-thread",
     input: [],
     toolOutput: {
-      name: "wechat_group_followup", namespace: null,
+      name: "wechat_group_followup", namespace: null, retain: true,
       output: '["Alice" (alice)] error details\n["Bob" (bob)] confirmed',
     },
   });
@@ -359,11 +364,18 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
   config.caseManagement.autoRun = true;
   config.pad.sources[0].groupPolicies.room.mentionOnlySenderIds = ["large"];
 
-  assert.equal((await receive("7", "alice", "Alice", "works now")).steered, true);
+  config.pad.sources[0].groupPolicies.room.listenAll = false;
+  config.pad.sources[0].allowedChatIds.clear();
+  config.pad.sources[0].groupMentionAnywhere = true;
+  assert.equal((await receive("background", "alice", "Alice", "new failure details")).contextStored, true);
+  assert.equal((await receive("7", "alice", "Alice", "@bot", { mentions: ["bot"] })).steered, true);
   assert.equal((await receive("8", "large", "Large", "please double-check")).steered, true);
-  assert.equal((await receive("7", "alice", "Alice", "works now")).reason, "duplicate");
-  assert.deepEqual(store.pendingMessages(caseId, 5).map((entry) => entry.message_id), ["6"]);
-  assert.equal(submissions.at(-1).toolOutput.output, '["Alice" (alice)] works now');
+  assert.equal((await receive("7", "alice", "Alice", "@bot", { mentions: ["bot"] })).reason, "duplicate");
+  assert.deepEqual(store.pendingMessages(caseId, 5).map((entry) => entry.message_id), []);
+  assert.deepEqual(submissions.at(-1).toolOutput.output, [
+    { type: "input_text", text: '["Alice" (alice)] [image]\n["Alice" (alice)] new failure details\n["Alice" (alice)] @bot' },
+    { type: "input_image", image_url: `data:image/png;base64,${imageData.toString("base64")}` },
+  ]);
   assert.equal(submissions.length, 3);
   assert.deepEqual(nativeFollowups.at(-1).input,
     [{ type: "text", text: '["Large" (large)] please double-check' }]);
@@ -373,7 +385,7 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
     conversationId: "group:pad:room", messageId: "next", timestamp: Date.now() + 1,
   }, { caseId, limit: 10 });
   assert.deepEqual(history.filter((entry) => entry.message.desktopFollowupSessionId)
-    .map((entry) => entry.message_id), ["7", "8"]);
+    .map((entry) => entry.message_id), ["2", "3", "4", "5", "6", "background", "7", "8"]);
 
 });
 

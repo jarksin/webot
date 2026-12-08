@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { SharedAppServerClient } from "./codex-shared-server.js";
 import { codexImageInput } from "./inbound-images.js";
@@ -157,7 +158,15 @@ async function submitDesktopFollowup(client, followup, signal, shouldSubmit = ()
   let params = {
     threadId,
     input: [],
-    toolOutput: { name: "wechat_group_followup", namespace: null, output: followup.text },
+    toolOutput: {
+      name: "wechat_group_followup", namespace: null, retain: true,
+      output: followup.images?.length && !followup.owner ? [
+        { type: "input_text", text: followup.text },
+        ...followup.images.map((image) => ({ type: "input_image",
+          image_url: `data:image/${/\.png$/i.test(image.path) ? "png" : /\.webp$/i.test(image.path) ? "webp" : /\.gif$/i.test(image.path) ? "gif" : "jpeg"};base64,${fs.readFileSync(image.path).toString("base64")}`,
+        })),
+      ] : followup.text,
+    },
   };
   let expectedTurnId;
   if (followup.owner) {
@@ -172,7 +181,7 @@ async function submitDesktopFollowup(client, followup, signal, shouldSubmit = ()
       threadId,
       expectedTurnId,
       clientUserMessageId: followup.clientMessageId || null,
-      input: codexImageInput(followup.text, []),
+      input: codexImageInput(followup.text, followup.images),
     };
   }
 
