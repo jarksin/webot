@@ -12,7 +12,7 @@ import {
 } from "./control-commands.js";
 import { assistantConfigForMessage } from "./assistant-routing.js";
 import { parseAssistantResult } from "./codex-provider.js";
-import { groupPolicyForMessage } from "./group-policy.js";
+import { groupBatchWindowMs, groupPolicyForMessage } from "./group-policy.js";
 import { MAIN_SESSION_NAME } from "./named-sessions.js";
 
 function acceptsOwnerIntermediateItems(message) {
@@ -368,7 +368,7 @@ export class CaseManager {
         return { accepted: false, reason: "duplicate" };
       }
       const policy = groupPolicyForMessage(this.config, message);
-      if (context.inserted) {
+      if (context.inserted && (!decision.accepted || groupBatchWindowMs(this.config, message) === 0)) {
         const operation = this.tryDesktopGroupFollowup(message, decision, policy);
         this.desktopFollowups.set(key, operation);
         try {
@@ -467,88 +467,11 @@ export class CaseManager {
     const autoRun = this.chatSettingsForMessage(clean).autoRun ?? (this.caseSettings().autoRun !== false);
     if (autoRun) {
       const activeRun = this.running.get(ingested.caseId);
-      let steered = false;
-      if (
-        activeRun &&
-        activeRun.acceptingFollowups &&
-        !activeRun.controller.signal.aborted &&
-        !this.rerun.has(ingested.caseId) &&
-        !clean.deferToNextRun &&
-        ((!clean.attachments?.length && !clean.reference) ||
-          this.provider.supportsMediaSteering === true) &&
-        typeof this.provider.steer === "function"
-      ) {
-        const operation = activeRun.followups.then(async () => {
-          if (
-            !activeRun.acceptingFollowups ||
-            activeRun.controller.signal.aborted ||
-            this.rerun.has(ingested.caseId)
-          ) return { accepted: false };
-          try {
-            const message = this.provider.supportsMediaSteering === true
-              ? await this.hydrateTelegramMedia(clean)
-              : clean;
-            if (
-              !activeRun.acceptingFollowups ||
-              activeRun.controller.signal.aborted ||
-              this.running.get(ingested.caseId) !== activeRun
-            ) return { accepted: false, reason: "turn-ended" };
-            const priorInput = this.caseStore.messageByRowId(ingested.caseId, activeRun.inputCutoffMessageId());
-            const contextBefore = message.chatType === "group"
-              ? this.caseStore.groupContextBefore.bind(this.caseStore)
-              : this.caseStore.privateContextBefore.bind(this.caseStore);
-            const conversationContext = await this.hydrateConversationImages(contextBefore(message, {
-              ...this.groupContextSettings(), caseId: ingested.caseId,
-              sessionId: this.caseStore.workerSession(ingested.caseId)?.codex_session_id,
-              afterMessageId: priorInput?.message_id,
-            }), message);
-            const result = await this.provider.steer({
-              caseId: ingested.caseId,
-              text: clean.text,
-              message,
-              conversationContext,
-              messageId: String(ingested.messageRow),
-            });
-            if (result?.accepted && !activeRun.controller.signal.aborted) {
-              activeRun.includeMessage(ingested.messageRow);
-              if (this.requesterAccess(message) === "owner") {
-                activeRun.ownerMessage = {
-                  ...message,
-                  text: [activeRun.ownerMessage?.text, message.text].filter(Boolean).join("\n"),
-                };
-              }
-            } else {
-              this.rerun.add(ingested.caseId);
-            }
-            return result;
-          } catch (error) {
-            this.rerun.add(ingested.caseId);
-            return { accepted: false, error: error.message };
-          }
-        });
-        activeRun.followups = operation;
-        const result = await operation;
-        if (result?.accepted && !activeRun.controller.signal.aborted) {
-          steered = true;
-          this.caseStore.addProgress(
-            ingested.caseId,
-            0,
-            "新消息已补充到当前 Codex turn",
-          );
-        } else if (result?.error) {
-          this.caseStore.addProgress(
-            ingested.caseId,
-            0,
-            `当前 Codex turn 未接受补充，改为后续处理：${result.error}`,
-            "warn",
-          );
-        }
-      }
-      // Batch idle or unaccepted group input only after trying the active turn.
-      if (!steered && groupPolicyForMessage(this.config, clean)?.batchWindowMs > 0) {
+      if (groupBatchWindowMs(this.config, clean) > 0) {
         this.enqueue(ingested.caseId);
         return { accepted: true, caseId: ingested.caseId, queued: true, batched: true };
       }
+      const steered = await this.steerFollowup(ingested, clean);
       if (activeRun && !steered) {
         if (this.running.get(ingested.caseId) === activeRun) {
           this.rerun.add(ingested.caseId);
@@ -579,6 +502,99 @@ export class CaseManager {
     };
   }
 
+  async steerFollowup(ingested, clean, { batched = false } = {}) {
+    const activeRun = this.running.get(ingested.caseId);
+    let steered = false;
+    if (
+      activeRun &&
+      activeRun.acceptingFollowups &&
+      !activeRun.controller.signal.aborted &&
+      !this.rerun.has(ingested.caseId) &&
+      !clean.deferToNextRun &&
+      ((!clean.attachments?.length && !clean.reference) ||
+        this.provider.supportsMediaSteering === true) &&
+      typeof this.provider.steer === "function"
+    ) {
+      const operation = activeRun.followups.then(async () => {
+        if (
+          !activeRun.acceptingFollowups ||
+          activeRun.controller.signal.aborted ||
+          this.rerun.has(ingested.caseId)
+        ) return { accepted: false };
+        if (activeRun.inputCutoffMessageId() >= ingested.messageRow) return { accepted: true };
+        try {
+          const message = this.provider.supportsMediaSteering === true
+            ? await this.hydrateTelegramMedia(clean)
+            : clean;
+          if (
+            !activeRun.acceptingFollowups ||
+            activeRun.controller.signal.aborted ||
+            this.running.get(ingested.caseId) !== activeRun
+          ) return { accepted: false, reason: "turn-ended" };
+          const priorInput = this.caseStore.messageByRowId(ingested.caseId, activeRun.inputCutoffMessageId());
+          const contextBefore = message.chatType === "group"
+            ? this.caseStore.groupContextBefore.bind(this.caseStore)
+            : this.caseStore.privateContextBefore.bind(this.caseStore);
+          const conversationContext = await this.hydrateConversationImages(contextBefore(message, {
+            ...this.groupContextSettings(), caseId: ingested.caseId,
+            sessionId: this.caseStore.workerSession(ingested.caseId)?.codex_session_id,
+            afterMessageId: priorInput?.message_id,
+            excludeMessageIds: batched ? [] : [clean.messageId],
+            includeLaterObserved: batched,
+            observedThrough: batched ? Date.now() : undefined,
+          }), message);
+          const result = await this.provider.steer({
+            caseId: ingested.caseId,
+            text: clean.text,
+            message,
+            conversationContext,
+            messageId: String(ingested.messageRow),
+          });
+          if (result?.accepted && !activeRun.controller.signal.aborted) {
+            activeRun.includeMessage(ingested.messageRow);
+            const sessionId = this.caseStore.workerSession(ingested.caseId)?.codex_session_id;
+            if (sessionId) {
+              for (const entry of conversationContext) this.caseStore.markGroupContextSteered(entry.message, sessionId);
+              if (message.chatType === "group") this.caseStore.markGroupContextSteered(message, sessionId);
+            }
+            if (this.requesterAccess(message) === "owner") {
+              activeRun.ownerMessage = {
+                ...message,
+                text: [activeRun.ownerMessage?.text,
+                  ...conversationContext.filter((entry) => entry.message_id !== message.messageId && this.requesterAccess(entry.message) === "owner").map((entry) => entry.text),
+                  message.text].filter(Boolean).join("\n"),
+              };
+            }
+          } else {
+            this.rerun.add(ingested.caseId);
+          }
+          return result;
+        } catch (error) {
+          this.rerun.add(ingested.caseId);
+          return { accepted: false, error: error.message };
+        }
+      });
+      activeRun.followups = operation;
+      const result = await operation;
+      if (result?.accepted && !activeRun.controller.signal.aborted) {
+        steered = true;
+        this.caseStore.addProgress(
+          ingested.caseId,
+          0,
+          "新消息已补充到当前 Codex turn",
+        );
+      } else if (result?.error) {
+        this.caseStore.addProgress(
+          ingested.caseId,
+          0,
+          `当前 Codex turn 未接受补充，改为后续处理：${result.error}`,
+          "warn",
+        );
+      }
+    }
+    return steered;
+  }
+
   skipAnsweredGroup(caseId) {
     if (this.running.has(caseId) || this.forced.has(caseId)) return false;
     const policy = groupPolicyForMessage(this.config, this.caseStore.latestMessage?.(caseId)?.message);
@@ -600,12 +616,31 @@ export class CaseManager {
     return true;
   }
 
+  async steerGroupBatch(caseId) {
+    const activeRun = this.running.get(caseId);
+    while (this.running.get(caseId) === activeRun) {
+      const pending = this.caseStore.pendingMessages(caseId, activeRun.inputCutoffMessageId());
+      if (!pending.length) break;
+      const access = this.requesterAccess(pending[0].message);
+      const boundary = pending.findIndex((entry) => this.requesterAccess(entry.message) !== access);
+      const entry = pending.at(boundary > 0 ? boundary - 1 : -1);
+      const steered = await this.steerFollowup({ caseId, messageRow: entry.id }, entry.message, { batched: boundary < 0 });
+      if (!steered) {
+        if (this.running.has(caseId)) this.rerun.add(caseId);
+        else this.enqueue(caseId);
+        return;
+      }
+    }
+    this.caseStore.setRuntimeSetting(`group_batch_due:${caseId}`, "0");
+    this.caseStore.setRuntimeSetting(`group_worker_due:${caseId}`, "0");
+  }
+
   enqueue(caseId, force = false) {
     if (!this.caseStore.caseRow(caseId)) throw new Error("case not found");
     if (!force && this.skipAnsweredGroup(caseId)) return { queued: false, reason: "human-replied" };
     const latest = this.caseStore.latestMessage?.(caseId);
     const policy = groupPolicyForMessage(this.config, latest?.message);
-    const windowMs = policy?.batchWindowMs || 0;
+    const windowMs = groupBatchWindowMs(this.config, latest?.message);
     const key = `group_batch_due:${caseId}`;
     if (!force && windowMs > 0) {
       let due = Number(this.caseStore.runtimeSetting(key, "0"));
@@ -615,7 +650,7 @@ export class CaseManager {
       }
       const workerKey = `group_worker_due:${caseId}`;
       let workerDue = Number(this.caseStore.runtimeSetting(workerKey, "0"));
-      if (!workerDue && policy.workerDelayMs > 0) {
+      if (!workerDue && policy?.workerDelayMs > 0) {
         workerDue = due - windowMs + Math.max(windowMs, policy.workerDelayMs);
         this.caseStore.setRuntimeSetting(workerKey, String(workerDue));
       }
@@ -627,6 +662,12 @@ export class CaseManager {
           }, due - Date.now()));
           this.caseStore.addProgress(caseId, 0, `等待 ${windowMs / 1000} 秒合并群消息`);
         }
+        return { queued: true, batched: true };
+      }
+      if (this.running.has(caseId) && !this.paused() && !this.draining) {
+        clearTimeout(this.batchTimers.get(caseId));
+        this.batchTimers.delete(caseId);
+        void this.steerGroupBatch(caseId);
         return { queued: true, batched: true };
       }
       if (workerDue > Date.now()) {
@@ -842,7 +883,7 @@ export class CaseManager {
         .filter(Boolean)
         .join("\n");
       const includeLaterObserved =
-        boundary < 0 && groupPolicyForMessage(this.config, trigger.message)?.batchWindowMs > 0;
+        boundary < 0 && groupBatchWindowMs(this.config, trigger.message) > 0;
       // Freeze one cutoff before hydration so text and media see the same batch.
       const observedThrough = includeLaterObserved ? Date.now() : undefined;
       const mediaContext = await this.hydrateTelegramMediaContext(
@@ -898,10 +939,16 @@ export class CaseManager {
           : [],
         currentMessageCount: pending.length,
         currentMessageRowIds: pending.map((item) => item.id),
+        // The native follow-up keeps trigger and background messages in arrival order.
+        followupMessages: includeLaterObserved ? this.caseStore.groupContextBefore(trigger.message, {
+          ...this.groupContextSettings(), caseId, sessionId: session.codex_session_id,
+          afterMessageId: previousMessage?.message_id || "", includeLaterObserved, observedThrough,
+        }).map((entry) => ({ ...entry.message,
+          text: pending.find((item) => item.message_id === entry.message_id)?.text || entry.text,
+        })) : null,
         desktopSessionId: !force && pending.every(({ message, text }) =>
           message.transport === "pad" && message.chatType === "group" &&
-          String(text || message.text || "").trim() &&
-          !message.attachments?.length && !message.reference
+          (String(text || message.text || "").trim() || message.attachments?.length)
         ) ? session.codex_session_id : "",
         ...(currentMessage.chatType === "group" ? {
           currentGroupMessages: pending.map(({ message, text }) => ({
@@ -914,6 +961,9 @@ export class CaseManager {
         onItem,
         onRuntime: (runtime) => {
           this.caseStore.recordProviderRuntime(caseId, session.run_count, runtime);
+          if (runtime.sessionId && currentMessage.chatType === "group") {
+            for (const entry of conversationContext) this.caseStore.markGroupContextSteered(entry.message, runtime.sessionId);
+          }
           if (runtime.archivedSessionId) this.caseStore.addProgress(
             caseId, session.run_count, "原 Codex 会话已归档，已自动建立新会话并补入本地历史", "warn",
           );

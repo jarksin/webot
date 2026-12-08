@@ -20,6 +20,7 @@ async function fixture(t, overrides = {}) {
         selfId: "bot",
         allowedChatIds: [],
         botNames: ["Webot"],
+        groupPolicies: { "room@chatroom": { batchWindowMs: 0 } },
       }],
     },
   });

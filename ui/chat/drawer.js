@@ -90,8 +90,17 @@ export function renderConversationDrawer(container, {
       type: "checkbox", checked: groupRules.ignoreAcknowledgements, disabled: !groupRules.editable,
     });
     groupInputs.ignoreAcknowledgements = ignoreAcknowledgements;
+    groupInputs.batchWindowMs = el("input", {
+      id: "group-batch-window", className: "input", type: "number", min: 0, max: 60, step: 0.1,
+      value: (groupRules.batchWindowMs ?? 10000) / 1000, disabled: !groupRules.editable,
+    });
     groupRulesSection = el("div", { className: "drawer-group" },
-      el("div", { className: "drawer-group-title", text: "群消息过滤" }),
+      el("div", { className: "drawer-group-title", text: "群消息处理" }),
+      el("div", { className: "drawer-field" },
+        el("label", { htmlFor: "group-batch-window", text: "消息合并间隔（秒）" }),
+        groupInputs.batchWindowMs,
+        el("span", { className: "drawer-field-note", text: "默认 10 秒，0 表示立即处理。从首条触发消息计时，合并窗口内的补充；正在处理时追加到当前轮次。" }),
+      ),
       !editingGroupRules ? el("span", { className: "drawer-field-note", text: "过滤规则由外部配置管理。" }) : null,
       el("div", { className: "drawer-field" },
         el("label", {}, ignoreAcknowledgements, " 忽略单独的「收到」「谢谢」等确认消息"),
@@ -182,6 +191,7 @@ export function renderConversationDrawer(container, {
         groupTriggerRules.triggerKeywords = chosenTriggerMode === "keyword" ? triggerKeywords : "";
       }
       const values = {
+        batchWindowMs: Math.round(Number(groupInputs.batchWindowMs.value) * 1000),
         ignoreAcknowledgements: groupInputs.ignoreAcknowledgements.checked,
         mentionOnlySenderIds: groupInputs.mentionOnlySenderIds.value.trim(),
         ignoredSenderIds: groupInputs.ignoredSenderIds.value.trim(),

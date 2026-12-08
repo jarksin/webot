@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { SharedAppServerClient } from "./codex-shared-server.js";
 import { codexImageInput } from "./inbound-images.js";
@@ -154,47 +153,29 @@ async function submitDesktopFollowup(client, followup, signal, shouldSubmit = ()
   const { thread } = await client.request("thread/read", { threadId, includeTurns: false });
   if (thread?.status?.type !== "active" || !shouldSubmit()) return null;
 
-  let method = "turn/start";
-  let params = {
+  const { data } = await client.request("thread/turns/list", {
+    threadId, limit: 1, itemsView: "notLoaded",
+  });
+  const active = data?.[0];
+  if (active?.status !== "inProgress" || !active.id || !shouldSubmit()) return null;
+  const expectedTurnId = active.id;
+  const params = {
     threadId,
-    input: [],
-    toolOutput: {
-      name: "wechat_group_followup", namespace: null, retain: true,
-      output: followup.images?.length && !followup.owner ? [
-        { type: "input_text", text: followup.text },
-        ...followup.images.map((image) => ({ type: "input_image",
-          image_url: `data:image/${/\.png$/i.test(image.path) ? "png" : /\.webp$/i.test(image.path) ? "webp" : /\.gif$/i.test(image.path) ? "gif" : "jpeg"};base64,${fs.readFileSync(image.path).toString("base64")}`,
-        })),
-      ] : followup.text,
-    },
+    expectedTurnId,
+    clientUserMessageId: followup.clientMessageId || null,
+    input: codexImageInput(followup.text, followup.images),
   };
-  let expectedTurnId;
-  if (followup.owner) {
-    const { data } = await client.request("thread/turns/list", {
-      threadId, limit: 1, itemsView: "notLoaded",
-    });
-    const active = data?.[0];
-    if (active?.status !== "inProgress" || !active.id || !shouldSubmit()) return null;
-    method = "turn/steer";
-    expectedTurnId = active.id;
-    params = {
-      threadId,
-      expectedTurnId,
-      clientUserMessageId: followup.clientMessageId || null,
-      input: codexImageInput(followup.text, followup.images),
-    };
-  }
 
   signal?.throwIfAborted();
   try {
-    const response = await client.request(method, params);
-    const turnId = expectedTurnId ? response?.turnId : response?.turn?.id;
-    if (expectedTurnId ? turnId !== expectedTurnId : !clean(turnId)) {
+    const response = await client.request("turn/steer", params);
+    const turnId = response?.turnId;
+    if (turnId !== expectedTurnId) {
       throw new Error("Codex did not acknowledge the group follow-up");
     }
     return { desktopFollowup: true, sessionId: threadId };
   } catch (error) {
-    if (expectedTurnId && error.code === -32600 &&
+    if (error.code === -32600 &&
         /no active turn|expected active turn|cannot steer a/i.test(error.message)) return null;
     error.code = "WEBOT_CODEX_OUTCOME_UNKNOWN";
     throw error;

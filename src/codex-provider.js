@@ -582,6 +582,7 @@ export function createCodexProvider(config, options = {}) {
       currentMessageCount,
       currentMessageRowIds,
       currentGroupMessages,
+      followupMessages,
       desktopSessionId = "",
       signal,
       onItem,
@@ -682,10 +683,11 @@ export function createCodexProvider(config, options = {}) {
               desktopFollowup: sessionId && !continuation && desktopSessionId
                 ? {
                     sessionId: desktopSessionId,
-                    text: [...conversationContext.map((entry) => groupMessageText(entry.message, entry.text)),
-                      ...currentGroupMessages.map((entry) => groupMessageText(entry))].join("\n"),
+                    text: (followupMessages || [
+                      ...conversationContext.map((entry) => ({ ...entry.message, text: entry.text })),
+                      ...currentGroupMessages,
+                    ]).map((entry) => groupMessageText(entry)).join("\n"),
                     images,
-                    owner: access === "owner",
                     clientMessageId: String(currentMessageRowIds?.at(-1) || ""),
                   }
                 : undefined,
@@ -828,7 +830,6 @@ export function createCodexProvider(config, options = {}) {
         text: [...conversationContext.map((entry) => groupMessageText(entry.message, entry.text)),
           groupMessageText(message)].join("\n"),
         images: modelImages(message, conversationContext),
-        owner: messageAccess(message) === "owner",
         clientMessageId: `wechat:${message.sourceId}:${message.messageId}`,
       }, shouldSubmit);
     },
@@ -861,11 +862,12 @@ export function createCodexProvider(config, options = {}) {
         const quoteSuffix = message?.reference?.text ? `\n引用：${message.reference.text}` : "";
         if (quoteSuffix && current.endsWith(quoteSuffix)) current = current.slice(0, -quoteSuffix.length);
         const media = requesterMediaBlock(message, access === "owner");
-        const input = [requesterMessageText(message, current, access)];
+        const currentInContext = message?.chatType === "group" && conversationContext.some((entry) => entry.message_id === message.messageId);
+        const input = currentInContext ? [] : [requesterMessageText(message, current, access)];
         if (conversationContext.length) {
           input.unshift(...conversationContext
             .filter((entry) => !message?.reference?.messageId || entry.message_id !== message.reference.messageId)
-            .map((entry) => groupMessageText(entry.message, entry.text)));
+            .map((entry) => groupMessageText(entry.message, entry.message_id === message?.messageId ? current : entry.text)));
         }
         if (media) input.push("Message metadata:", media);
         input.push(...fileMetadata(additions));

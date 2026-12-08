@@ -186,6 +186,7 @@ test("local group settings edit the stored trigger and filters without bypassing
   const before = await (await read(conversation)).json();
   assert.equal(before.groupTriggerRules.editable, true);
   assert.equal(before.groupTriggerRules.triggerMode, "all");
+  assert.equal(before.groupTriggerRules.batchWindowMs, 1500);
   assert.deepEqual(before.groupTriggerRules.mentionOnlySenderIds, ["owner"]);
   assert.equal((await (await read("private:peer")).json()).groupTriggerRules, undefined);
 
@@ -195,10 +196,12 @@ test("local group settings edit the stored trigger and filters without bypassing
   assert.deepEqual(filtered.overrides, { model: "fixture-model", triggerMode: "all" });
   const result = await save(conversation, { groupTriggerRules: {
     triggerMode: "keyword", triggerKeywords: "price, renewal", ignoreAcknowledgements: true,
-    ignoredSenderIds: "ignored\nignored",
+    ignoredSenderIds: "ignored\nignored", batchWindowMs: 10000,
   } });
   assert.equal(result.status, 200);
   const saved = await result.json();
+  assert.equal(saved.groupTriggerRules.batchWindowMs, 10000);
+  assert.equal((await save(conversation, { groupTriggerRules: { batchWindowMs: -1 } })).status, 400);
   assert.equal(saved.effective.triggerMode, "keyword");
   assert.deepEqual(saved.effective.triggerKeywords, ["price", "renewal"]);
   const legacy = await (await read(legacyConversation)).json();
@@ -206,7 +209,7 @@ test("local group settings edit the stored trigger and filters without bypassing
   assert.equal(legacy.effective.triggerMode, "keyword");
 
   const persisted = await new SettingsStore(settingsStore.file).load();
-  assert.equal(persisted.pad.sources[0].groupPolicies[groupId].batchWindowMs, 1500);
+  assert.equal(persisted.pad.sources[0].groupPolicies[groupId].batchWindowMs, 10000);
   assert.deepEqual(persisted.pad.sources[0].groupPolicies[groupId].ignoredSenderIds, ["ignored"]);
   assert.deepEqual(persisted.pad.sources[1].groupPolicies[groupId], oldRule);
   const message = { transport: "pad", sourceId: "one", selfId: "one", chatType: "group", chatId: groupId, senderId: "member", mentions: [] };

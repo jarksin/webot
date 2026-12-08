@@ -416,7 +416,7 @@ test("fixed ten second batches retain all pending messages and advance the curso
 });
 
 for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected"]) {
-  test(`batched support group tries active steering before queuing: ${scenario}`, async (t) => {
+  test(`group window aggregates supplements into the active turn: ${scenario}`, async (t) => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-steer-"));
     const store = new CaseStore(path.join(directory, "case.sqlite"));
     const c = config();
@@ -471,28 +471,25 @@ for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected
     const followup = await manager.receive(message("followup", "additional requirement", {
       senderId: scenario.startsWith("owner-") ? "owner" : "bob", mentions: ["bot"],
     }));
-    if (scenario === "accepted" || scenario === "owner-upgrade") {
-      assert.equal(followup.steered, true);
+    assert.equal(followup.batched, true);
+    assert.equal(steered.length, 0);
+    t.mock.timers.tick(5_000);
+    if (scenario !== "owner-rejected") {
       assert.equal((await manager.receive(message("third", "another supplement", {
         senderId: scenario === "owner-upgrade" ? "owner" : "carol", mentions: ["bot"],
-      }))).steered, true);
-      assert.equal(steered.length, 2);
-      const sender = scenario === "owner-upgrade" ? "owner" : "bob";
-      assert.equal(steered[0].text, `[${sender}] additional requirement`);
-      assert.match(steered[0].instancePolicy, new RegExp(`Sender ID: ${sender}`));
-      if (scenario === "owner-upgrade") assert.match(steered[0].instancePolicy, /Access level: owner/);
-      assert.equal(manager.batchTimers.has(first.caseId), false);
-      assert.equal(store.runtimeSetting(`group_batch_due:${first.caseId}`, "0"), "0");
-    } else {
-      assert.equal(followup.batched, true);
-      assert.equal(steered.length, 1);
-      if (scenario === "rejected") {
-        await manager.receive(message("third", "later supplement", { senderId: "carol" }));
-        assert.equal(steered.length, 1); // Cannot bypass an earlier rejected input.
-      }
-      t.mock.timers.tick(10_000);
-      assert.equal(calls.length, 1); // The queued pass cannot overlap the active turn.
+      }))).batched, true);
     }
+    assert.equal(steered.length, 0);
+    t.mock.timers.tick(5_000);
+    await manager.running.get(first.caseId).followups;
+    await Promise.resolve();
+    assert.equal(steered.length, 1);
+    const sender = scenario.startsWith("owner-") ? "owner" : "bob";
+    assert.match(steered[0].text, new RegExp(`\\[${sender}\\] additional requirement`));
+    if (scenario !== "owner-rejected") assert.match(steered[0].text, /another supplement/);
+    if (scenario === "owner-upgrade") assert.match(steered[0].instancePolicy, /Access level: owner/);
+    assert.equal(manager.batchTimers.has(first.caseId), false);
+    assert.equal(calls.length, 1);
     completion.resolve();
     await Promise.all(manager.runPromises.values());
     await Promise.all(manager.runPromises.values());
@@ -500,7 +497,7 @@ for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected
     assert.equal(calls.length, accepted ? 1 : 2);
     if (scenario === "rejected") {
       assert.match(calls[1].prompt, /\[bob\] additional requirement/);
-      assert.match(calls[1].prompt, /\[carol\] later supplement/);
+      assert.match(calls[1].prompt, /\[carol\] another supplement/);
     }
     if (scenario === "owner-rejected") {
       assert.equal(calls[1].sessionId, "thread-1");
@@ -928,10 +925,11 @@ test("owner and support turns preserve the conversation while retaining separate
   assert.equal(manager.idle(), true);
 });
 
-test("standalone mentions steer unseen group context into the running Codex turn exactly once", async t => {
+for (const batchWindowMs of [0, 10_000]) {
+test(`standalone mentions steer unseen group context exactly once (window=${batchWindowMs})`, async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-steer-context-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));
-  const c = config({ listenAll: false, batchWindowMs: 0 });
+  const c = config({ listenAll: false, batchWindowMs });
   c.pad.sources[0].allowedChatIds.clear();
   c.pad.sources[0].groupMentionAnywhere = true;
   const started = Promise.withResolvers();
@@ -962,6 +960,7 @@ test("standalone mentions steer unseen group context into the running Codex turn
     await Promise.allSettled(manager.runPromises.values());
     store.close(); await fs.rm(directory, { recursive: true, force: true });
   });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const base = Date.now() - 1000;
   let sequence = 0;
   const receive = (id, text, extra = {}) => manager.receive(message(id, text, {
@@ -969,19 +968,35 @@ test("standalone mentions steer unseen group context into the running Codex turn
   }));
   await receive("initial-detail", "initial question");
   await receive("initial-at", "@webot", { mentions: ["bot"] });
+  if (batchWindowMs) t.mock.timers.tick(batchWindowMs);
   await started.promise;
   assert.match(inputs[0], /initial question/);
   assert.equal((await receive("detail-1", "four issues to investigate")).contextStored, true);
   await receive("other", "other room must stay out", { chatId: "other", conversationId: "group:small:other" });
   await receive("detail-2", "additional explanation", { senderId: "bob", senderName: "Bob" });
-  assert.equal((await receive("at-2", "@webot", { mentions: ["bot"] })).steered, true);
-  assert.equal(inputs[1], '["Alice" (user)] four issues to investigate\n\n["Bob" (bob)] additional explanation\n\n["Alice" (user)] @webot');
-  await receive("detail-3", "follow-up after the mention");
-  assert.equal((await receive("at-3", "@webot", { mentions: ["bot"] })).steered, true);
-  assert.equal(inputs[2], '["Alice" (user)] follow-up after the mention\n\n["Alice" (user)] @webot');
+  const second = await receive("at-2", "@webot", { mentions: ["bot"] });
+  if (batchWindowMs) {
+    assert.equal(second.batched, true);
+    t.mock.timers.tick(5_000);
+    await receive("detail-3", "follow-up after the mention");
+    assert.equal(inputs.length, 1);
+    t.mock.timers.tick(5_000);
+    await manager.running.values().next().value.followups;
+  } else assert.equal(second.steered, true);
+  assert.equal(inputs[1], '["Alice" (user)] four issues to investigate\n\n["Bob" (bob)] additional explanation\n\n["Alice" (user)] @webot'
+    + (batchWindowMs ? '\n\n["Alice" (user)] follow-up after the mention' : ''));
+  if (!batchWindowMs) await receive("detail-3", "follow-up after the mention");
+  const third = await receive("at-3", "@webot", { mentions: ["bot"] });
+  if (batchWindowMs) {
+    assert.equal(third.batched, true);
+    t.mock.timers.tick(batchWindowMs);
+    await manager.running.values().next().value.followups;
+  } else assert.equal(third.steered, true);
+  assert.equal(inputs[2], (batchWindowMs ? '' : '["Alice" (user)] follow-up after the mention\n\n') + '["Alice" (user)] @webot');
   assert.equal((await receive("at-3", "@webot", { mentions: ["bot"] })).reason, "duplicate");
   assert.equal(inputs.length, 3);
   completion.resolve();
   await Promise.all(manager.runPromises.values());
   assert.equal(runs, 1);
 });
+}
