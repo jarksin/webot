@@ -1734,7 +1734,8 @@ export class CaseStore {
       ...row,
       message: {
         transport: message.transport, sourceId: message.sourceId, chatType: "private",
-        chatId: message.chatId, senderId: row.sender_id, senderName: row.sender_name,
+        chatId: message.chatId, senderId: row.sender_id,
+        senderName: row.sender_name || this.directoryDisplayName(message.sourceId, row.sender_id),
         messageId: row.message_id, text: row.text, reference: row.metadata?.reference,
         attachments: row.attachments, protocol: row.metadata?.protocol, rawContent: row.metadata?.rawContent,
         selfId: row.metadata?.selfId, timestamp: row.timestamp, direction: row.direction,
@@ -1809,7 +1810,9 @@ export class CaseStore {
     );
     const contextCaseId = options.caseId || this.sessionCaseIdFor(message);
     return rows.reverse()
-      .map((row) => ({ ...row, message: json(row.message_json, {}) }))
+      .map((row) => ({ ...row, message: { ...json(row.message_json, {}),
+        senderName: row.sender_name || this.directoryDisplayName(sourceId, row.sender_id),
+      } }))
       .filter((row) => this.contextSessionCaseId(
         { ...message, messageId: row.message_id },
         row.message.sessionCaseId,

@@ -140,6 +140,9 @@ test("private customer and owner alternation starts one Codex thread and resumes
     }
     if (message.method === "turn/start") {
       policies.push(message.params.additionalContext["webot.instance-policy"].value);
+      if (policies.at(-1).includes("Access level: public")) {
+        assert.match(message.params.input[0].text, /^\["Customer name" \(customer\)\]/);
+      }
       const turnId = `turn-${policies.length}`;
       reply({ turn: { id: turnId } });
       setTimeout(() => completed(socket, "customer-thread", turnId, "reply"), 5);
@@ -153,6 +156,7 @@ test("private customer and owner alternation starts one Codex thread and resumes
     caseManagement: { autoRun: true, autoSend: false },
   });
   const access = ({ senderId }) => senderId === "bot" ? "owner" : "public";
+  store.upsertIdentity({ sourceId: "pad", entityId: "customer", entityType: "user", displayName: "Customer name", origin: "contacts" });
   const manager = new CaseManager({
     config, caseStore: store, requesterAccess: access,
     sessionStore: new SessionStore(path.join(assistant.codexHome, "sessions")),
