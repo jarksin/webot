@@ -752,8 +752,13 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
     assert.equal(inherited.overrides.triggerMode, undefined);
     assert.equal(inherited.effective.triggerMode, "all");
     assert.equal(inherited.effective.accountTriggerLabel, "全部消息");
+    assert.equal(inherited.effective.triggerDefaultSource, "group");
     assert.equal(inherited.effective.groupHasMentionOnlySenders, true);
   }
+
+  const ordinaryGroup = await (await fetch(`${settingsUrl}?conversation=group%3Aremainder%40chatroom`, { headers: scope })).json();
+  assert.equal(ordinaryGroup.effective.triggerDefaultSource, "account");
+  assert.equal(ordinaryGroup.effective.accountTriggerLabel, "仅触发词");
 
   // Conversation-level triggerMode, triggerKeywords & autoReceiveRedPackets overrides
   const putConv = await fetch(`${base}/api/portal-chat/settings`, {

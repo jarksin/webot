@@ -867,6 +867,7 @@ export class ChatWorkspace {
             triggerMode: eff.triggerMode || defaultTriggerMode,
             triggerKeywords: eff.triggerKeywords || accountTriggerKeywords,
             accountTriggerLabel,
+            triggerDefaultSource: groupPolicy?.listenAll ? "group" : "account",
             accountTriggerKeywords,
             groupHasMentionOnlySenders: Boolean(groupPolicy?.mentionOnlySenderIds?.length),
             supportsRedPackets,

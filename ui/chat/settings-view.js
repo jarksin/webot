@@ -416,8 +416,8 @@ export function renderAccountSettingsView(container, {
     rules ? Boolean(rules.ignoreAllowlist) : true,
   );
   const ruleGroupMention = makeSwitch(
-    "任意群聊 @ 自动触发",
-    "在未屏蔽的任意群聊中被 @ 或命中触发词时自动回复",
+    "允许任意群聊 @ 机器人",
+    "未屏蔽的群即使没加入白名单，@ 机器人也能进入触发判断。回复仍按该会话的触发规则执行。",
     rules ? Boolean(rules.groupMentionAnywhere) : true,
   );
   const ruleKeywordOnly = makeSwitch(
