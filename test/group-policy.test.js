@@ -896,7 +896,7 @@ test("a resumed support follow-up reuses the requester's evidence and sent reply
   assert.match(queries[2].query, /22:59:53[\s\S]*media\/download/);
   assert.doesNotMatch(queries[2].query, /nickname/);
   assert.match(requests[2].prompt, /Use the card cover context for old cards/);
-  assert.match(requests[2].prompt, /Recent messages from this requester[\s\S]*Got the 404 for variant cover/);
+  assert.doesNotMatch(requests[2].prompt, /Recent messages from this requester|Got the 404 for variant cover/);
 });
 
 test("mixed owner and support requests run separately and do not reuse privileged continuations", async (t) => {

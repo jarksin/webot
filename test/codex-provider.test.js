@@ -84,7 +84,8 @@ test("private WeChat continuations append plain text with trusted sender context
   await running;
 
   await provider.reply({ ...request, message: { ...message, reference: { text: "quoted text" } } });
-  assert.match(requests[1].prompt, /Current requester message:[\s\S]*hi2[\s\S]*quoted text/);
+  assert.match(requests[1].prompt, /hi2[\s\S]*quoted text/);
+  assert.doesNotMatch(requests[1].prompt, /Continue the existing|Case:|Current requester message/);
   await provider.reply({ ...request, codexSessionId: "" });
   assert.match(requests[2].prompt, /Start a persistent conversation[\s\S]*hi2/);
 
@@ -152,7 +153,7 @@ test("an explicit group quote keeps both senders and shows the original only onc
       caseId: "group-case", codexSessionId: "existing", history: [],
       message: {
         transport: "pad", chatType: "group", sourceId: "small", chatId: "room",
-        senderId: "requester", senderName: "小李", text: "这个要怎么查？",
+        senderId: "requester", senderName: "小李", text: `这个要怎么查？\n引用：${originalText}`,
         reference: { ...quoted, originalMessage: quoted },
         app: { category: "57", reference: quoted },
         rawContent: `<refermsg>${originalText}</refermsg>`,
@@ -161,6 +162,7 @@ test("an explicit group quote keeps both senders and shows the original only onc
       mediaContext: [duplicate],
     });
     assert.equal(prompt.split(originalText).length - 1, 1);
+    assert.doesNotMatch(prompt, /Continue the existing|Case:|Current requester message/);
     assert.match(prompt, /"senderName": "小王"/);
     assert.match(prompt, /"quotedBy": "requester"/);
     assert.match(prompt, /\["小李" \(requester\)\] 这个要怎么查？/);
