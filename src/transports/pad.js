@@ -102,6 +102,7 @@ function imageDownloadContextPayload(context = {}) {
   return Object.fromEntries(
     Object.entries({
       msg_id: Number(context.msgId || 0),
+      new_msg_id: String(context.newMsgId || ""),
       to_wxid: String(context.toWxid || ""),
       data_len: Number(context.dataLen || 0),
       compress_type: Number(context.compressType || 0),
