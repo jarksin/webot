@@ -1813,6 +1813,7 @@ export class CaseStore {
       .map((row) => ({ ...row, message: { ...json(row.message_json, {}),
         senderName: row.sender_name || this.directoryDisplayName(sourceId, row.sender_id),
       } }))
+      .filter((row) => !options.sessionId || row.message.desktopFollowupSessionId !== options.sessionId)
       .filter((row) => this.contextSessionCaseId(
         { ...message, messageId: row.message_id },
         row.message.sessionCaseId,
