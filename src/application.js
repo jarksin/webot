@@ -937,6 +937,7 @@ export class WebotApplication {
         ...message,
         messageId: reference.messageId || message.messageId,
         attachments: reference.attachments,
+        rawContent: reference.rawContent || "",
         reference: null,
       });
       reference = { ...reference, attachments: hydratedReference.attachments };

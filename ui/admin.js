@@ -1262,7 +1262,7 @@ function assistantMarkup() {
         <details class="settings-fold">
           <summary><span><strong>模型通道提示词</strong><small>全部内置默认值，可编辑或清空</small></span></summary>
           <div class="settings-card-body form-grid">
-            <p class="editor-note">这些协议说明放在模型指令层。新消息只追加正文、发送人、引用和附件数据；不会重复追加开场白、任务要求或历史警告。留空即不加入该项，文件和知识库功能依赖相应的 JSON 协议。</p>
+            <p class="editor-note">回复附件、文件处理和音频转换说明生成私有媒体技能，模型只收到入口，按需读取正文。文档位于当前实例或账号 AGENTS.md 旁的 skills/webot-media/SKILL.md，以下配置是内容来源。其余短协议按功能加入指令层。留空即移除对应说明。</p>
             ${Object.entries(ASSISTANT_PROMPTS).map(([key, spec]) => field(
               spec.label, `assistant-protocol-${key}`, assistantPrompts(assistant.prompts)[key],
               { textarea: true, full: true, note: spec.note },

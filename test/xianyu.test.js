@@ -384,7 +384,7 @@ test("Xianyu worker prompt identifies the channel and public text-only customer 
   const provider = createCodexProvider({ codexBin: binary, codexHome: directory }, {
     requesterAccess: (value) => requesterAccess(value, new Set([value.senderId]), config),
     runCodex: async (_config, request) => {
-      assert.equal(request.prompt, message.text);
+      assert.equal(request.prompt, `[${message.senderId}] ${message.text}`);
       assert.match(request.instancePolicy, /Access level: public/);
       assert.match(request.instancePolicy, /Xianyu supports text replies only/);
       assert.equal(request.prompt.includes("this WeChat case"), false);

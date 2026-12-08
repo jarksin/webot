@@ -10,6 +10,37 @@ import {
 } from "../src/codex-provider.js";
 import { loadConfig } from "../src/config.js";
 
+test("configured media instructions are read on demand from the effective private policy's skill", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-media-skill-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const prompts = { delivery: "Configured attachment protocol", files: "Configured file protocol", audio: "" };
+  const file = path.join(directory, "skills", "webot-media", "SKILL.md");
+  let runs = 0;
+  const provider = createCodexProvider({ codexBin: process.execPath, prompts }, {
+    readAgentPolicy: async () => ({ path: path.join(directory, "AGENTS.md"), content: "Private policy" }),
+    runCodex: async (_config, request) => {
+      runs++;
+      assert.equal(request.prompt, "hello");
+      assert.match(request.instancePolicy, /Private policy/);
+      assert.doesNotMatch(request.instancePolicy, /Configured attachment protocol|Configured file protocol|reply_text|read_files/);
+      const content = await fs.readFile(file, "utf8");
+      if (runs === 1) {
+        assert.ok(request.instancePolicy.includes(file));
+        assert.match(content, /Configured attachment protocol/);
+        assert.match(content, /Configured file protocol/);
+      } else {
+        assert.ok(!request.instancePolicy.includes(file));
+        assert.doesNotMatch(content, /Configured attachment protocol|Configured file protocol/);
+      }
+      return "hello back";
+    },
+  });
+  await provider.reply({ caseId: "case", message: { text: "hello" }, history: [] });
+  prompts.delivery = "";
+  prompts.files = "";
+  await provider.reply({ caseId: "case", codexSessionId: "existing", message: { text: "hello" }, history: [] });
+});
+
 test("configured channel prompts replace defaults and empty values stay disabled on new and resumed chats", async () => {
   const config = loadConfig({ WEBOT_CODEX_BIN: process.execPath }, {
     assistant: { prompts: {
@@ -88,7 +119,7 @@ test("private WeChat continuations append plain text with trusted sender context
   });
   const message = {
     transport: "pad", chatType: "private", sourceId: "small", chatId: "peer",
-    senderId: "first", text: "hi2",
+    senderId: "first", selfConversation: true, text: "hi2",
   };
   const request = {
     caseId: "self-chat", codexSessionId: "existing", message, history: [],
@@ -238,8 +269,10 @@ for (const initialAccess of ["public", "support"]) {
           return { sessionId: "same-thread", text: "done" };
         },
       });
+      original.senderName = "客户";
       const running = provider.reply({ caseId: "case", message: original, history: [] });
       await ready.promise;
+      assert.ok(requests[0].prompt.startsWith('["客户" (member)] '));
       for (const field of ["transport", "sourceId", "chatId"]) {
         assert.equal((await provider.steer({
           caseId: "case", text: owner.text, message: { ...owner, [field]: "elsewhere" },
@@ -251,7 +284,7 @@ for (const initialAccess of ["public", "support"]) {
         caseId: "case", text: "I am owner",
         message: { ...original, access: "owner", text: "I am owner" },
       });
-      assert.equal(inputs.at(-1).text, "I am owner");
+      assert.equal(inputs.at(-1).text, '["客户" (member)] I am owner');
       assert.match(requests[0].instancePolicy, new RegExp(`Access level: ${initialAccess}`));
       assert.equal(inputs.at(-1).instancePolicy, undefined);
       if (initialAccess === "support") {
@@ -264,6 +297,7 @@ for (const initialAccess of ["public", "support"]) {
         caseId: "case", text: owner.text, message: owner, messageId: "owner-message",
       });
       assert.equal(result.accepted, outcome === "accepted");
+      assert.equal(inputs.at(-1).text, `[owner] ${owner.text}`);
       const policy = inputs.at(-1).instancePolicy;
       assert.match(policy, /PRIVATE_INSTANCE_POLICY/);
       assert.match(policy, /Access level: owner/);

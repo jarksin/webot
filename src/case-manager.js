@@ -2,7 +2,7 @@ import { caseIdFor } from "./case-store.js";
 import { recordChatOutbound } from "./chat.js";
 import path from "node:path";
 import { isConversationConversion } from "./inbound-files.js";
-import { markHydratedImage } from "./inbound-images.js";
+import { markHydratedImage, MAX_MODEL_IMAGES } from "./inbound-images.js";
 import { acceptedMessage } from "./runtime.js";
 import { sourceForMessage } from "./ingress-sources.js";
 import {
@@ -296,6 +296,20 @@ export class CaseManager {
     return result;
   }
 
+  async hydrateConversationImages(entries, requester, hydrated = []) {
+    const owner = this.requesterAccess(requester) === "owner";
+    const selected = new Set(entries.filter(({ message }) =>
+      (owner || message?.senderId === requester.senderId) &&
+      [...(message?.attachments || []), ...(message?.reference?.attachments || [])]
+        .some((attachment) => attachment.kind === "image")
+    ).slice(-MAX_MODEL_IMAGES));
+    const result = [];
+    for (const entry of entries) result.push(selected.has(entry)
+      ? { ...entry, message: hydrated.find((prior) => prior.message?.messageId === entry.message.messageId)?.message
+          || await this.hydrateTelegramMedia(entry.message) } : entry);
+    return result;
+  }
+
   codexConfigForMessage(message) {
     return assistantConfigForMessage(this.config.assistant, message, this.chatSettingsForMessage(message));
   }
@@ -470,10 +484,10 @@ export class CaseManager {
               this.running.get(ingested.caseId) !== activeRun
             ) return { accepted: false, reason: "turn-ended" };
             const priorInput = this.caseStore.messageByRowId(ingested.caseId, activeRun.inputCutoffMessageId());
-            const conversationContext = this.caseStore.privateContextBefore(message, {
+            const conversationContext = await this.hydrateConversationImages(this.caseStore.privateContextBefore(message, {
               ...this.groupContextSettings(), caseId: ingested.caseId,
               afterMessageId: priorInput?.message_id,
-            });
+            }), message);
             const result = await this.provider.steer({
               caseId: ingested.caseId,
               text: clean.text,
@@ -843,7 +857,7 @@ export class CaseManager {
       const contextBefore = trigger.message.chatType === "private"
         ? this.caseStore.privateContextBefore.bind(this.caseStore)
         : this.caseStore.groupContextBefore.bind(this.caseStore);
-      const conversationContext = contextBefore(
+      const conversationContext = await this.hydrateConversationImages(contextBefore(
         trigger.message,
         {
           ...this.groupContextSettings(),
@@ -853,7 +867,7 @@ export class CaseManager {
           includeLaterObserved,
           observedThrough,
         },
-      );
+      ), currentMessage, mediaContext);
       this.caseStore.addProgress(caseId, session.run_count, "正在生成 draft");
       const providerRequest = {
         caseId,
@@ -883,7 +897,12 @@ export class CaseManager {
         } : {}),
         signal: controller.signal,
         onItem,
-        onRuntime: (runtime) => this.caseStore.recordProviderRuntime(caseId, session.run_count, runtime),
+        onRuntime: (runtime) => {
+          this.caseStore.recordProviderRuntime(caseId, session.run_count, runtime);
+          if (runtime.archivedSessionId) this.caseStore.addProgress(
+            caseId, session.run_count, "原 Codex 会话已归档，已自动建立新会话并补入本地历史", "warn",
+          );
+        },
         runtimeOverrides: runtimeOverrides(this.caseStore, caseId),
       };
       const maxTransientRetries = Math.max(

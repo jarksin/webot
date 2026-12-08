@@ -11,6 +11,7 @@ import { CaseStore } from "../src/case-store.js";
 import { createCodexProvider } from "../src/codex-provider.js";
 import { loadConfig } from "../src/config.js";
 import { SessionStore } from "../src/session-store.js";
+import { markHydratedImage } from "../src/inbound-images.js";
 
 async function fixture(t, handler) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -38,6 +39,89 @@ async function fixture(t, handler) {
 const send = (socket, method, params) => socket.send(JSON.stringify({ method, params }));
 const completed = (socket, threadId, turnId, text) => send(socket, "turn/completed", {
   threadId, turn: { id: turnId, status: "completed", items: [{ type: "agentMessage", text }] },
+});
+
+test("archived sessions recover once with local history and images from missed customer messages", async t => {
+  let starts = 0;
+  let resumes = 0;
+  const inputs = [];
+  const { config: assistant } = await fixture(t, (message, reply, socket) => {
+    if (message.method === "thread/resume") {
+      resumes++;
+      assert.equal(message.params.threadId, "archived-thread");
+      return socket.send(JSON.stringify({ id: message.id, error: {
+        code: -32600, message: "session archived-thread is archived. Run `codex unarchive` first.",
+      } }));
+    }
+    if (message.method === "thread/start") {
+      starts++;
+      return reply({ thread: { id: "replacement-thread" } });
+    }
+    if (message.method === "turn/start") {
+      inputs.push(message.params.input);
+      reply({ turn: { id: "replacement-turn" } });
+      setTimeout(() => completed(socket, "replacement-thread", "replacement-turn", "image read"), 10);
+      return;
+    }
+    reply({});
+  });
+  const store = new CaseStore(path.join(assistant.codexHome, "case.sqlite"));
+  t.after(() => store.close());
+  const config = loadConfig({ WEBOT_DATA_DIR: assistant.codexHome }, {
+    pad: { sources: [{ id: "pad", selfId: "bot", ignoreAllowlist: true, botNames: ["webot"] }] },
+    caseManagement: { autoRun: false, autoSend: false },
+  });
+  const sessions = new SessionStore(path.join(assistant.codexHome, "sessions"));
+  const downloaded = [];
+  const manager = new CaseManager({
+    config, caseStore: store, sessionStore: sessions,
+    requesterAccess: () => "owner",
+    provider: createCodexProvider({ ...assistant, codexBin: process.execPath }, { requesterAccess: () => "owner" }),
+    hydratePadMedia: async message => {
+      if (!message.attachments?.length) return message;
+      downloaded.push(message.messageId);
+      return { ...message, attachments: message.attachments.map(item => markHydratedImage(item, { localPath: "/cache/photo.png" })) };
+    },
+    transports: {}, logger: { info() {}, warn() {}, error() {} },
+  });
+  const base = { transport: "pad", sourceId: "pad", selfId: "bot", chatType: "private",
+    chatId: "customer", conversationId: "private:pad:customer", mentions: [] };
+  // Older than the recent-media window and from a different sender than the owner trigger.
+  store.ingestSyncedMessage({ ...base, messageId: "photo", senderId: "customer", direction: "incoming",
+    timestamp: Date.now() - 30 * 60_000, text: "[图片]", attachments: [{ kind: "image",
+      downloadContext: { endpoint: "/api/v1/media/download-img-binary", msgId: "photo" } }] });
+  const result = await manager.receive({ ...base, messageId: "trigger", senderId: "bot", direction: "outgoing",
+    timestamp: Date.now(), text: "@webot check the customer screenshot" });
+  assert.equal(result.accepted, true);
+  store.startRun(result.caseId);
+  store.recordProviderResult(result.caseId, { sessionId: "archived-thread" });
+  await sessions.append(result.caseId, "assistant", "Previous investigation");
+  await manager.run(result.caseId);
+  assert.equal(starts, 1);
+  assert.equal(resumes, 1);
+  assert.deepEqual(downloaded, ["photo"]);
+  assert.equal(inputs.length, 1);
+  assert.deepEqual(inputs[0].filter(item => item.type === "localImage"), [{ type: "localImage", path: "/cache/photo.png" }]);
+  assert.match(inputs[0][0].text, /Previous investigation/);
+  assert.equal(inputs[0][0].text.split("[图片]").length - 1, 1);
+  assert.equal(store.workerSession(result.caseId).codex_session_id, "replacement-thread");
+});
+
+test("resume errors and ambiguous turn failures never create replacement chats", async t => {
+  for (const phase of ["thread/resume", "turn/start"]) {
+    let starts = 0;
+    const { config } = await fixture(t, (message, reply, socket) => {
+      if (message.method === "thread/start") starts++;
+      if (message.method === phase) return socket.send(JSON.stringify({ id: message.id, error: {
+        code: -32600, message: phase === "thread/resume" ? "permission denied" : "session old is archived",
+      } }));
+      reply({ thread: { id: "old" } });
+    });
+    const provider = createCodexProvider({ ...config, codexBin: process.execPath });
+    await assert.rejects(provider.reply({ caseId: "case", codexSessionId: "old", message: { text: "task" }, history: [] }),
+      phase === "thread/resume" ? /permission denied/ : { code: "WEBOT_CODEX_OUTCOME_UNKNOWN" });
+    assert.equal(starts, 0);
+  }
 });
 
 test("private customer and owner alternation starts one Codex thread and resumes it for every subsequent turn", async t => {

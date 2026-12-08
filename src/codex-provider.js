@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { assistantPrompts } from "./assistant-prompts.js";
+import { assistantPrompts, MEDIA_SKILL_DESCRIPTION } from "./assistant-prompts.js";
 import os from "node:os";
 import path from "node:path";
 import { assistantConfigForMessage } from "./assistant-routing.js";
@@ -280,7 +280,7 @@ export function codexRuntimeStatus(config = {}, env = process.env) {
   };
 }
 
-function turnContext(config, policy, scope, knowledgeEnabled) {
+function turnContext(config, policy, scope, knowledgeEnabled, mediaSkill) {
   const prompts = assistantPrompts(config.prompts);
   return [
     nonEmpty(config.systemPrompt),
@@ -290,9 +290,9 @@ function turnContext(config, policy, scope, knowledgeEnabled) {
       ? `Additional working directories: ${JSON.stringify(config.additionalWorkingDirectories)}.`
       : "",
     prompts.requester,
-    prompts.delivery,
-    scope.files?.length ? prompts.files : "",
-    scope.files?.some((file) => file.convertibleToMp3) ? prompts.audio : "",
+    mediaSkill ?? prompts.delivery,
+    mediaSkill === undefined && scope.files?.length ? prompts.files : "",
+    mediaSkill === undefined && scope.files?.some((file) => file.convertibleToMp3) ? prompts.audio : "",
     knowledgeEnabled ? prompts.knowledge : "",
     scope.message?.transport === "xianyu" ? prompts.xianyu : "",
   ].filter(Boolean).join("\n\n");
@@ -414,6 +414,15 @@ function groupMessageText(message, text = message.text) {
   return `[${sender}] ${nonEmpty(text)}`;
 }
 
+function requesterMessageText(message, text, access) {
+  if (message?.chatType === "group") return groupMessageText(message, text);
+  if (access === "owner") {
+    if (message?.exactSelfChat || message?.selfConversation) return nonEmpty(text);
+    return message?.senderId ? `[owner] ${nonEmpty(text)}` : nonEmpty(text);
+  }
+  return message?.senderId ? groupMessageText(message, text) : nonEmpty(text);
+}
+
 function promptFor({
   message,
   history,
@@ -432,8 +441,7 @@ function promptFor({
   const group = message?.chatType === "group";
   let current = group
     ? (currentGroupMessages.length ? currentGroupMessages : [message]).map((entry) => groupMessageText(entry)).join("\n")
-    : access === "owner" && message?.direction === "outgoing"
-      ? `[owner] ${nonEmpty(message?.text)}` : nonEmpty(message?.text);
+    : requesterMessageText(message, message?.text, access);
   const media = requesterMediaBlock(message, access === "owner");
   const reference = message?.reference;
   const quotedId = nonEmpty(reference?.messageId);
@@ -447,8 +455,11 @@ function promptFor({
     (!sessionId || entry.message?.desktopFollowupSessionId !== sessionId) &&
     (!includeQuote || !isQuoted(entry))
   );
-  const priorMedia = reference?.attachments?.length
-    ? mediaContext.filter((entry) => !isQuoted(entry)) : mediaContext;
+  const backgroundIds = new Set(background.map((entry) => entry.message_id || entry.message?.messageId));
+  const priorMedia = mediaContext.filter((entry) =>
+    !backgroundIds.has(entry.message_id || entry.message?.messageId) &&
+    !(reference?.attachments?.length && isQuoted(entry))
+  );
   const blocks = [];
   if (!sessionId) {
     let currentUsers = Math.max(1, Number(currentMessageCount || 1));
@@ -565,8 +576,8 @@ export function createCodexProvider(config, options = {}) {
       codexSessionId,
       message,
       history,
-      conversationContext,
-      mediaContext,
+      conversationContext = [],
+      mediaContext = [],
       supportHistory = [],
       currentMessageCount,
       currentMessageRowIds,
@@ -597,7 +608,7 @@ export function createCodexProvider(config, options = {}) {
       }
       const access = messageAccess(message);
       const supportInstructions = access === "support" ? supportInstructionsForMessage(message) : "";
-      const images = modelImages(message, mediaContext);
+      const images = modelImages(message, [...mediaContext, ...conversationContext]);
       const files = modelFiles(message, mediaContext);
       const retainedSupportHistory = access === "support" ? supportHistory : [];
       const currentSearchText = nonEmpty(message.text);
@@ -609,12 +620,26 @@ export function createCodexProvider(config, options = {}) {
         : message.text;
       const knowledge = knowledgeText(await searchKnowledge(query, { access, message }));
       const policyDocument = await readAgentPolicy(message);
+      let mediaSkill;
+      if (policyDocument?.path) {
+        const prompts = assistantPrompts(effectiveConfig.prompts);
+        const sections = [prompts.delivery, prompts.files, prompts.audio].filter(Boolean);
+        const file = path.join(path.dirname(policyDocument.path), "skills", "webot-media", "SKILL.md");
+        const content = `---\nname: webot-media\ndescription: ${MEDIA_SKILL_DESCRIPTION}\n---\n\n# Webot media\n\n${sections.join("\n\n")}\n`;
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== content) {
+          fs.writeFileSync(file, content, { mode: 0o600 });
+        }
+        mediaSkill = sections.length
+          ? `Available skill: [webot-media](${file}) — ${MEDIA_SKILL_DESCRIPTION}` : "";
+      }
       const knowledgeOn = knowledgeEnabledFor(message);
       const policyFor = (scope) => turnContext(
         effectiveConfig,
         typeof policyDocument === "string" ? policyDocument : policyDocument?.content,
         scope,
         knowledgeOn,
+        mediaSkill,
       );
       let resolveReady;
       const token = {};
@@ -641,43 +666,54 @@ export function createCodexProvider(config, options = {}) {
       let remainingCharacters = MAX_FILE_CONTEXT_CHARACTERS;
       let sessionId = nonEmpty(codexSessionId);
       let continuation = "";
-      const initialPrompt = promptFor({
+      const promptOptions = {
         message, history, conversationContext, mediaContext,
         supportHistory: retainedSupportHistory,
         currentMessageCount, currentMessageRowIds, currentGroupMessages, sessionId, knowledge, access, images, files,
-      });
+      };
+      let initialPrompt = promptFor(promptOptions);
+      let archivedSessionId = "";
       try {
         for (;;) {
           if (signal?.aborted) throw new Error("Codex worker stopped");
-          result = await runner(effectiveConfig, {
-            sessionId,
-            desktopFollowup: !continuation && desktopSessionId
-              ? {
-                  sessionId: desktopSessionId,
-                  text: currentGroupMessages.map((entry) => groupMessageText(entry)).join("\n"),
-                  owner: access === "owner",
-                  clientMessageId: String(currentMessageRowIds?.at(-1) || ""),
+          try {
+            result = await runner(effectiveConfig, {
+              sessionId,
+              desktopFollowup: sessionId && !continuation && desktopSessionId
+                ? {
+                    sessionId: desktopSessionId,
+                    text: currentGroupMessages.map((entry) => groupMessageText(entry)).join("\n"),
+                    owner: access === "owner",
+                    clientMessageId: String(currentMessageRowIds?.at(-1) || ""),
+                  }
+                : undefined,
+              title: nonEmpty(conversationTitle) || nonEmpty(message.chatName) ||
+                (message.chatType === "private" ? nonEmpty(message.senderName) : "") ||
+                nonEmpty(message.chatId),
+              images: fileReads.length ? [] : images,
+              instancePolicy: policyFor(active),
+              prompt: continuation || initialPrompt,
+              signal,
+              onItem: onItem ? (item) => {
+                const parsedItem = parseAssistantResult(item?.text);
+                if (!parsedItem.fileReadRequests && !parsedItem.audioConversionRequests && !parsedItem.fileProcessingRequests && !parsedItem.knowledgeSearchRequest) {
+                  return onItem({ ...item, text: redactFilePaths(item?.text, files) });
                 }
-              : undefined,
-            title: nonEmpty(conversationTitle) || nonEmpty(message.chatName) ||
-              (message.chatType === "private" ? nonEmpty(message.senderName) : "") ||
-              nonEmpty(message.chatId),
-            images: fileReads.length ? [] : images,
-            instancePolicy: policyFor(active),
-            prompt: continuation || initialPrompt,
-            signal,
-            onItem: onItem ? (item) => {
-              const parsedItem = parseAssistantResult(item?.text);
-              if (!parsedItem.fileReadRequests && !parsedItem.audioConversionRequests && !parsedItem.fileProcessingRequests && !parsedItem.knowledgeSearchRequest) {
-                return onItem({ ...item, text: redactFilePaths(item?.text, files) });
-              }
-            } : undefined,
-            onActiveTurn(handle) {
-              active.handle = handle;
-              resolveReady(handle);
-              onRuntime?.(runtime.effective);
-            },
-          });
+              } : undefined,
+              onActiveTurn(handle) {
+                active.handle = handle;
+                resolveReady(handle);
+                onRuntime?.({ ...runtime.effective, sessionId: handle.threadId, archivedSessionId });
+                archivedSessionId = "";
+              },
+            });
+          } catch (error) {
+            if (continuation || !sessionId || error.code !== "WEBOT_CODEX_SESSION_ARCHIVED") throw error;
+            archivedSessionId = sessionId;
+            sessionId = "";
+            initialPrompt = promptFor({ ...promptOptions, sessionId: "" });
+            continue;
+          }
           active.handle = null;
           // A completed turn can arrive before an in-flight steering RPC's ack.
           await active.pendingSteer?.catch(() => {});
@@ -809,7 +845,7 @@ export function createCodexProvider(config, options = {}) {
       if (!handle || activeRuns.get(caseId)?.token !== active.token) {
         return { accepted: false, reason: "turn-ended" };
       }
-      const images = modelImages(message);
+      const images = modelImages(message, conversationContext);
       const files = modelFiles(message, [], active.files);
       if (modelFiles(message).some((file) =>
         !files.some((existing) => existing.localPath === file.localPath)
@@ -817,13 +853,11 @@ export function createCodexProvider(config, options = {}) {
       const additions = files.slice(active.files.length);
       active.files.push(...additions);
       try {
-        let current = access === "owner" && message?.direction === "outgoing"
-          ? `[owner] ${nonEmpty(text)}` : nonEmpty(text);
+        let current = nonEmpty(text);
         const quoteSuffix = message?.reference?.text ? `\n引用：${message.reference.text}` : "";
         if (quoteSuffix && current.endsWith(quoteSuffix)) current = current.slice(0, -quoteSuffix.length);
         const media = requesterMediaBlock(message, access === "owner");
-        const group = message?.chatType === "group";
-        const input = [group ? groupMessageText(message, current) : current];
+        const input = [requesterMessageText(message, current, access)];
         if (conversationContext.length) {
           input.unshift(...conversationContext
             .filter((entry) => !message?.reference?.messageId || entry.message_id !== message.reference.messageId)
