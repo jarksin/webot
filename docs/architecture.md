@@ -131,6 +131,8 @@ the Codex session and account for the extra model requests.
   and reasoning effort while keeping all metadata in local SQLite state.
 - Worker execution and draft sending are separate persisted stages.
 - Workers can be paused globally, rerun per Case, or stopped while active.
+  While paused, incoming owner slash commands are recorded but neither executed
+  nor replied to, and are not replayed on resume. Ordinary queued tasks remain intact.
 - Automatic source activation waits for running and queued work to finish
   without blocking new tasks. A short, expiring reservation protects the
   eventual idle handoff to the external controller.

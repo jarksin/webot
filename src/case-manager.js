@@ -321,6 +321,17 @@ export class CaseManager {
       return { accepted: false, reason: "duplicate", caseId: ingested.caseId };
     }
     if (command) {
+      if (this.paused()) {
+        // Consume paused commands without replaying them when workers resume.
+        this.caseStore.markControlHandled(ingested.caseId, ingested.messageRow);
+        return {
+          accepted: true,
+          caseId: ingested.caseId,
+          queued: false,
+          command: command.type,
+          reason: "workers-paused",
+        };
+      }
       let stopped = false;
       if (command.type === "stop") stopped = this.stop(ingested.caseId);
       if (commandNeedsIdleWorker(command)) {
