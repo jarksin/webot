@@ -927,3 +927,61 @@ test("owner and support turns preserve the conversation while retaining separate
   assert.equal(calls[2].message.attachments[0].name, "new.png");
   assert.equal(manager.idle(), true);
 });
+
+test("standalone mentions steer unseen group context into the running Codex turn exactly once", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-steer-context-"));
+  const store = new CaseStore(path.join(directory, "case.sqlite"));
+  const c = config({ listenAll: false, batchWindowMs: 0 });
+  c.pad.sources[0].allowedChatIds.clear();
+  c.pad.sources[0].groupMentionAnywhere = true;
+  const started = Promise.withResolvers();
+  const completion = Promise.withResolvers();
+  const inputs = [];
+  let runs = 0;
+  const access = msg => requesterAccess(msg, c.policy.ownerSenderIds, c);
+  const provider = createCodexProvider({ ...c.assistant, codexBin: process.execPath }, {
+    requesterAccess: access,
+    supportInstructionsForMessage: () => c.pad.sources[0].groupPolicies.room.supportInstructions,
+    async runCodex(_config, request) {
+      runs++;
+      inputs.push(request.prompt);
+      request.onActiveTurn({ threadId: "same-thread", async steer(text) {
+        inputs.push(text); return { accepted: true };
+      } });
+      started.resolve();
+      await completion.promise;
+      return { text: "done", sessionId: "same-thread" };
+    },
+  });
+  const manager = new CaseManager({ config: c, caseStore: store, provider, requesterAccess: access,
+    sessionStore: new SessionStore(path.join(directory, "sessions")),
+    transports: {}, logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => {
+    completion.resolve(); manager.stopAll();
+    await Promise.allSettled(manager.runPromises.values());
+    store.close(); await fs.rm(directory, { recursive: true, force: true });
+  });
+  const base = Date.now() - 1000;
+  let sequence = 0;
+  const receive = (id, text, extra = {}) => manager.receive(message(id, text, {
+    senderName: "Alice", timestamp: base + sequence++, ...extra,
+  }));
+  await receive("initial-detail", "initial question");
+  await receive("initial-at", "@webot", { mentions: ["bot"] });
+  await started.promise;
+  assert.match(inputs[0], /initial question/);
+  assert.equal((await receive("detail-1", "four issues to investigate")).contextStored, true);
+  await receive("other", "other room must stay out", { chatId: "other", conversationId: "group:small:other" });
+  await receive("detail-2", "additional explanation", { senderId: "bob", senderName: "Bob" });
+  assert.equal((await receive("at-2", "@webot", { mentions: ["bot"] })).steered, true);
+  assert.equal(inputs[1], '["Alice" (user)] four issues to investigate\n\n["Bob" (bob)] additional explanation\n\n["Alice" (user)] @webot');
+  await receive("detail-3", "follow-up after the mention");
+  assert.equal((await receive("at-3", "@webot", { mentions: ["bot"] })).steered, true);
+  assert.equal(inputs[2], '["Alice" (user)] follow-up after the mention\n\n["Alice" (user)] @webot');
+  assert.equal((await receive("at-3", "@webot", { mentions: ["bot"] })).reason, "duplicate");
+  assert.equal(inputs.length, 3);
+  completion.resolve();
+  await Promise.all(manager.runPromises.values());
+  assert.equal(runs, 1);
+});

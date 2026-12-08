@@ -486,7 +486,10 @@ export class CaseManager {
               this.running.get(ingested.caseId) !== activeRun
             ) return { accepted: false, reason: "turn-ended" };
             const priorInput = this.caseStore.messageByRowId(ingested.caseId, activeRun.inputCutoffMessageId());
-            const conversationContext = await this.hydrateConversationImages(this.caseStore.privateContextBefore(message, {
+            const contextBefore = message.chatType === "group"
+              ? this.caseStore.groupContextBefore.bind(this.caseStore)
+              : this.caseStore.privateContextBefore.bind(this.caseStore);
+            const conversationContext = await this.hydrateConversationImages(contextBefore(message, {
               ...this.groupContextSettings(), caseId: ingested.caseId,
               afterMessageId: priorInput?.message_id,
             }), message);
