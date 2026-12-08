@@ -515,13 +515,13 @@ test("returns structured Codex results through the provider", async () => {
           /Recent conversation messages/,
         );
         assert.match(request.prompt, /群成员: \[图片\]/);
-        assert.match(request.prompt, /Structured media metadata/);
+        assert.match(request.prompt, /Message metadata/);
         assert.match(request.prompt, /inbound-media\/image-1\.jpg/);
         assert.match(request.prompt, /message_id=quoted-image-1/);
         assert.match(request.prompt, /inbound-media\/quoted-image-1\.jpg/);
         assert.match(request.prompt, /referencedMessage/);
         assert.match(request.prompt, /appMessage/);
-        assert.match(request.prompt, /private-red-packet-xml/);
+        assert.doesNotMatch(request.prompt, /private-red-packet-xml|rawContent|downloadContext|download-secret|pay-id/);
         assert.match(
           request.instancePolicy,
           /Apply the instance policy to the trusted requester metadata/,
@@ -550,6 +550,7 @@ test("returns structured Codex results through the provider", async () => {
         kind: "image",
         size: 123,
         localPath: "/tmp/inbound-media/image-1.jpg",
+        downloadContext: { key: "download-secret" },
       }],
       reference: {
         messageType: 3,
