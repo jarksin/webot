@@ -1703,6 +1703,42 @@ export class CaseStore {
     `).run(sessionId, message.sourceId, message.messageId);
   }
 
+  privateContextBefore(message, options = {}) {
+    if (message?.transport !== "pad" || message.chatType !== "private") return [];
+    const limit = Math.min(Math.max(Number(options.limit) || 0, 0), 200);
+    if (!limit) return [];
+    const caseId = options.caseId || this.sessionCaseIdFor(message);
+    const upper = this.syncedMessageByMessageId(message.sourceId, message.messageId) || {
+      id: Number.MAX_SAFE_INTEGER, timestamp: Number(message.timestamp || now()),
+    };
+    const after = options.afterMessageId
+      ? this.syncedMessageByMessageId(message.sourceId, options.afterMessageId) ||
+        this.db.prepare("SELECT timestamp, 0 AS id FROM messages WHERE case_id=? AND message_id=?")
+          .get(caseId, options.afterMessageId)
+      : null;
+    const since = upper.timestamp - (Number(options.retentionHours) || 168) * 60 * 60_000;
+    const lower = after || { id: 0, timestamp: since };
+    const excluded = new Set(options.excludeMessageIds || []);
+    return this.syncedMessages({
+      sourceId: message.sourceId, conversationId: conversationIdFor(message), limit: 1000,
+    }).filter((row) =>
+      row.timestamp >= since &&
+      (row.timestamp > lower.timestamp || row.timestamp === lower.timestamp && row.id > lower.id) &&
+      (row.timestamp < upper.timestamp || row.timestamp === upper.timestamp && row.id < upper.id) &&
+      !excluded.has(row.message_id) &&
+      !["blocked", "sender-blocked", "chat-blocked", "assistant-echo"].includes(row.decision) &&
+      row.metadata?.outboundOrigin !== "ai" &&
+      this.contextSessionCaseId({ ...message, messageId: row.message_id }, row.metadata?.sessionCaseId) === caseId
+    ).slice(-limit).map((row) => ({
+      ...row,
+      message: {
+        transport: message.transport, sourceId: message.sourceId, chatType: "private",
+        chatId: message.chatId, senderId: row.sender_id, senderName: row.sender_name,
+        messageId: row.message_id, text: row.text, reference: row.metadata?.reference,
+      },
+    }));
+  }
+
   groupContextBefore(message, options = {}) {
     if (message?.chatType !== "group") return [];
     const limit = Math.min(

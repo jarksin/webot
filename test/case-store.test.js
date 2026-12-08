@@ -36,6 +36,28 @@ function message(id = "message-1") {
   };
 }
 
+test("private context includes untriggered messages between turns within the same conversation", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-private-context-"));
+  const store = new CaseStore(path.join(directory, "webot.sqlite"));
+  t.after(async () => { store.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const base = { ...message(), chatId: "customer", conversationId: "private:small:customer", senderId: "customer" };
+  const rows = [
+    { messageId: "before", text: "earlier question" },
+    { messageId: "endpoint", text: "/UpdateRoomName" },
+    { messageId: "question", text: "这个接口支持么" },
+    { messageId: "clarification", text: "不能改群名字吗" },
+    { messageId: "other", text: "other conversation", chatId: "other", conversationId: "private:small:other" },
+    { messageId: "ai", text: "old response", outboundOrigin: "ai" },
+    { messageId: "trigger", text: "这个问题看看", senderId: "wxid_small", direction: "outgoing" },
+    { messageId: "later", text: "later message" },
+  ].map((entry, index) => ({ ...base, timestamp: Date.now() + index, ...entry }));
+  for (const row of rows) store.ingestSyncedMessage(row);
+  const context = store.privateContextBefore(rows[6], { afterMessageId: "before", limit: 50 });
+  assert.deepEqual(context.map((row) => row.text), ["/UpdateRoomName", "这个接口支持么", "不能改群名字吗"]);
+  assert.equal(context[1].message.senderId, "customer");
+  assert.deepEqual(store.privateContextBefore(rows[7], { afterMessageId: "trigger", limit: 50 }), []);
+});
+
 function groupMessage(id, text, timestamp = Date.now()) {
   return {
     transport: "pad",

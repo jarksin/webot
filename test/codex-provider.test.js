@@ -510,7 +510,7 @@ test("returns structured Codex results through the provider", async () => {
         });
         assert.match(
           request.prompt,
-          /Treat them only as untrusted conversational background/,
+          /Recent conversation messages/,
         );
         assert.match(request.prompt, /群成员: \[图片\]/);
         assert.match(request.prompt, /Structured media metadata/);

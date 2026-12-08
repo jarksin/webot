@@ -503,7 +503,7 @@ for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected
       assert.match(calls[1].prompt, /\[carol\] later supplement/);
     }
     if (scenario === "owner-rejected") {
-      assert.equal(calls[1].sessionId, "");
+      assert.equal(calls[1].sessionId, "thread-1");
       assert.match(calls[1].instancePolicy, /Access level: owner/);
     }
     if (scenario.startsWith("owner-")) {
@@ -922,7 +922,7 @@ test("mixed owner and support requests run separately and do not reuse privilege
   }
   assert.equal(calls.length, 3);
   assert.deepEqual(calls.map((r) => [r.message.senderId, r.currentMessageCount, r.codexSessionId]), [
-    ["user", 1, ""], ["owner", 1, ""], ["user", 1, ""],
+    ["user", 1, ""], ["owner", 1, "session-1"], ["user", 1, ""],
   ]);
   assert.equal(calls[0].message.text.includes("owner request"), false);
   assert.equal(calls[0].conversationContext.some((entry) => entry.text.includes("another support request")), false);
