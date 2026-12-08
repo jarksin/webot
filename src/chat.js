@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { directoryEntriesFromContacts, isDirectoryContactId } from "./contact-directory.js";
 import { createProvider } from "./providers.js";
+import { groupTriggerMode, TRIGGER_MODES } from "./group-policy.js";
 
 const ALL_MODES = ["codex", "antigravity", "openai-compatible", "webhook", "echo"];
 const PORTAL_MODES = ["antigravity", "openai-compatible"];
-const TRIGGER_MODES = ["all", "mention", "keyword"];
+const TRIGGER_LABELS = { all: "全部消息", mention: "仅 @ 或机器人称呼", keyword: "仅触发词" };
 const NICKNAME_PROBE_COOLDOWN_MS = 10 * 60_000;
 
 export function parseArticleMessage(text, sourceLabel = "") {
@@ -665,20 +666,58 @@ export class ChatWorkspace {
       return { notes };
     }
 
+    const isGroupConv = conversation.startsWith("group:");
+    const groupPrefix = `group:${account.id}:`;
+    const groupId = isGroupConv
+      ? conversation.slice(conversation.startsWith(groupPrefix) ? groupPrefix.length : "group:".length)
+      : "";
+    const localPadGroup = !scopedAccount && account.transport === "pad" && groupId &&
+      !Object.hasOwn(Object.prototype, groupId);
+
     if (action === "settings" && input.change !== undefined) {
       const change = input.change;
       if (!change || typeof change !== "object" || Array.isArray(change)) {
         throw chatError(400, "聊天设置无效");
       }
       const existing = this.overrides(account, conversation);
-      const settings = {};
+      const groupOnly = Object.hasOwn(change, "groupTriggerRules") && Object.keys(change).length === 1;
+      const settings = groupOnly ? { ...existing } : {};
       const parseStringList = (val) => Array.isArray(val)
         ? [...new Set(val.map((item) => String(item || "").trim()).filter(Boolean))]
         : [...new Set(String(val || "").split(/[,;\n]+/).map((item) => item.trim()).filter(Boolean))];
+      const parseTriggerKeywords = (value) => {
+        const keywords = parseStringList(value);
+        if (keywords.length > 50 || keywords.some((item) => item.length > 100)) {
+          throw chatError(400, "触发词数量或长度超出限制");
+        }
+        return keywords;
+      };
       let sourcePatch = null;
+      let groupTriggerPatch = null;
       let agentPolicyUpdate;
       for (const [key, value] of Object.entries(change)) {
         if (key === "clearLlmApiKey") continue;
+        if (key === "groupTriggerRules") {
+          if (!localPadGroup) throw chatError(403, "请在本机微信会话设置中编辑群规则");
+          if (!value || typeof value !== "object" || Array.isArray(value)) {
+            throw chatError(400, "群触发规则无效");
+          }
+          groupTriggerPatch = {};
+          for (const [field, entry] of Object.entries(value)) {
+            if (field === "triggerMode" && (entry === "" || TRIGGER_MODES.includes(entry))) {
+              groupTriggerPatch.triggerMode = entry;
+              groupTriggerPatch.listenAll = false;
+            } else if (field === "ignoreAcknowledgements" && typeof entry === "boolean") {
+              groupTriggerPatch[field] = entry;
+            } else if (["triggerKeywords", "mentionOnlySenderIds", "ignoredSenderIds"].includes(field) &&
+                (typeof entry === "string" || Array.isArray(entry) && entry.every((id) => typeof id === "string"))) {
+              groupTriggerPatch[field] = field === "triggerKeywords" ? parseTriggerKeywords(entry) : parseStringList(entry);
+            } else {
+              throw chatError(400, "群触发规则无效");
+            }
+          }
+          continue;
+        }
         if (!conversation && key === "rules" && value && typeof value === "object" && !Array.isArray(value)) {
           sourcePatch ||= {};
           for (const boolKey of ["ignoreAllowlist", "groupMentionAnywhere", "keywordOnly", "allowlistOnly", "autoAcceptFriends", "autoReceiveRedPackets"]) {
@@ -708,10 +747,7 @@ export class ChatWorkspace {
         } else if (conversation && key === "triggerMode" && TRIGGER_MODES.includes(value)) {
           settings.triggerMode = value;
         } else if (conversation && key === "triggerKeywords" && (typeof value === "string" || Array.isArray(value))) {
-          const keywords = parseStringList(value);
-          if (keywords.length > 50 || keywords.some((item) => item.length > 100)) {
-            throw chatError(400, "触发词数量或长度超出限制");
-          }
+          const keywords = parseTriggerKeywords(value);
           if (keywords.length) settings.triggerKeywords = keywords;
         } else if (!conversation && key === "llmBaseUrl" && typeof value === "string" && value.length <= 1000) {
           const trimmed = value.trim();
@@ -722,6 +758,11 @@ export class ChatWorkspace {
         } else {
           throw chatError(400, "聊天设置无效");
         }
+      }
+      const editingGroupTrigger = Object.hasOwn(groupTriggerPatch || {}, "triggerMode");
+      if (editingGroupTrigger) {
+        delete settings.triggerMode;
+        if (groupTriggerPatch.triggerMode !== "keyword") groupTriggerPatch.triggerKeywords = [];
       }
       if (conversation && settings.triggerMode !== "keyword") {
         delete settings.triggerKeywords;
@@ -747,10 +788,13 @@ export class ChatWorkspace {
           throw chatError(409, "请配置 API Key 和模型名称");
         }
       }
-      if (sourcePatch && account.transport === "pad") {
+      if ((sourcePatch || groupTriggerPatch) && account.transport === "pad") {
         const current = this.app.settingsStore.current();
         const sources = Array.isArray(current.pad?.sources) ? current.pad.sources : [];
-        const { kbEnabled, ...ruleFields } = sourcePatch;
+        const { kbEnabled, ...ruleFields } = sourcePatch || {};
+        if (groupTriggerPatch && !sources.some((s) => s.id === account.id)) {
+          throw chatError(409, "此群规则由外部配置管理，无法在此处修改");
+        }
         if (sources.some((s) => s.id === account.id)) {
           await this.app.updateSettings({
             pad: {
@@ -760,6 +804,12 @@ export class ChatWorkspace {
                   ? {
                       ...s,
                       ...ruleFields,
+                      ...(groupTriggerPatch ? {
+                        groupPolicies: {
+                          ...s.groupPolicies,
+                          [groupId]: { ...s.groupPolicies?.[groupId], ...groupTriggerPatch },
+                        },
+                      } : {}),
                       ...(kbEnabled !== undefined
                         ? {
                             knowledgeBase: {
@@ -779,6 +829,13 @@ export class ChatWorkspace {
       }
       if (agentPolicyUpdate !== undefined && account.transport === "pad") {
         await this.app.saveAgentDocument(agentPolicyUpdate, "", account.id);
+      }
+      if (editingGroupTrigger) {
+        const alternateId = conversation.startsWith(groupPrefix) ? `group:${groupId}` : `${groupPrefix}${groupId}`;
+        const { triggerMode, triggerKeywords, ...otherSettings } = this.overrides(account, alternateId);
+        if (triggerMode || triggerKeywords) {
+          this.app.caseStore.setRuntimeSetting(chatSettingKey(account, alternateId), JSON.stringify(otherSettings));
+        }
       }
       this.app.caseStore.setRuntimeSetting(chatSettingKey(account, conversation), JSON.stringify(settings));
     }
@@ -830,24 +887,16 @@ export class ChatWorkspace {
         const doc = await this.app.agentDocument(account.id).catch(() => null);
         agentPolicy = doc?.content || "";
       }
-      const isGroupConv = conversation.startsWith("group:");
-      const groupPrefix = `group:${account.id}:`;
-      const groupId = conversation.startsWith(groupPrefix)
-        ? conversation.slice(groupPrefix.length)
-        : conversation.slice("group:".length);
       const groupPolicy = isGroupConv ? source?.groupPolicies?.[groupId] : undefined;
-      const defaultTriggerMode = groupPolicy?.listenAll ? "all" : source?.keywordOnly ? "keyword" : "";
-      const accountTriggerLabel = defaultTriggerMode === "all"
-        ? "全部消息"
-        : defaultTriggerMode === "keyword"
-          ? "仅触发词"
-          : isGroupConv
-            ? "@ 或触发词"
-            : source?.allowlistOnly
-              ? "仅白名单私聊"
-              : source?.ignoreAllowlist
-                ? "全部私聊消息"
-                : "账号默认规则";
+      const groupMode = groupTriggerMode(groupPolicy);
+      const defaultTriggerMode = groupMode || (source?.keywordOnly ? "keyword" : "");
+      const accountTriggerLabel = source?.keywordOnly
+        ? "仅触发词"
+        : isGroupConv
+          ? "@ 或触发词"
+          : source?.ignoreAllowlist
+            ? "全部私聊消息"
+            : account.transport === "pad" ? "普通消息（限准入私聊）" : "账号默认规则";
       const accountTriggerKeywords = [
         ...(source?.triggerKeywords?.size ? source.triggerKeywords : this.app.config.policy.groupTriggers),
       ];
@@ -865,9 +914,9 @@ export class ChatWorkspace {
           llmApiKeyMask: eff.llmApiKey ? maskSecret(eff.llmApiKey) : "",
           ...(conversation ? {
             triggerMode: eff.triggerMode || defaultTriggerMode,
-            triggerKeywords: eff.triggerKeywords || accountTriggerKeywords,
-            accountTriggerLabel,
-            triggerDefaultSource: groupPolicy?.listenAll ? "group" : "account",
+            triggerKeywords: (eff.triggerMode ? eff.triggerKeywords : groupPolicy?.triggerKeywords) || accountTriggerKeywords,
+            accountTriggerLabel: TRIGGER_LABELS[groupMode] || accountTriggerLabel,
+            triggerDefaultSource: groupMode ? "group" : "account",
             accountTriggerKeywords,
             groupHasMentionOnlySenders: Boolean(groupPolicy?.mentionOnlySenderIds?.length),
             supportsRedPackets,
@@ -885,6 +934,17 @@ export class ChatWorkspace {
           agyModel: binding ? trial.model : assistant.agyModel,
         },
         trial,
+        ...(localPadGroup && source ? {
+          groupTriggerRules: {
+            editable: this.app.settingsStore.current().pad?.sources?.some((s) => s.id === account.id) ?? false,
+            accountTriggerLabel,
+            triggerMode: groupMode,
+            triggerKeywords: groupPolicy?.triggerKeywords || [],
+            ignoreAcknowledgements: Boolean(groupPolicy?.ignoreAcknowledgements),
+            mentionOnlySenderIds: groupPolicy?.mentionOnlySenderIds || [],
+            ignoredSenderIds: groupPolicy?.ignoredSenderIds || [],
+          },
+        } : {}),
         ...(rules ? { rules } : {}),
         ...(knowledge ? { knowledge } : {}),
         ...(!conversation ? { agentPolicy } : {}),

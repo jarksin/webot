@@ -1,9 +1,19 @@
 // Group-specific behavior is installation configuration, never message metadata.
+export const TRIGGER_MODES = ["all", "mention", "keyword"];
+
+export function groupTriggerMode(policy) {
+  return policy?.triggerMode || (policy?.listenAll ? "all" : "");
+}
+
 export function normalizeGroupPolicies(value = {}) {
   return Object.fromEntries(Object.entries(value || {}).map(([chatId, policy]) => [
     chatId,
     {
       listenAll: policy.listenAll === true,
+      ...(TRIGGER_MODES.includes(policy.triggerMode) ? { triggerMode: policy.triggerMode } : {}),
+      ...(Array.isArray(policy.triggerKeywords) && policy.triggerKeywords.length
+        ? { triggerKeywords: policy.triggerKeywords.map((keyword) => String(keyword).trim()).filter(Boolean) }
+        : {}),
       ignoredSenderIds: Array.isArray(policy.ignoredSenderIds) ? policy.ignoredSenderIds : [],
       mentionOnlySenderIds: Array.isArray(policy.mentionOnlySenderIds) ? policy.mentionOnlySenderIds : [],
       batchWindowMs: Math.min(60_000, Math.max(0, Number(policy.batchWindowMs) || 0)),

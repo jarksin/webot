@@ -411,23 +411,23 @@ export function renderAccountSettingsView(container, {
     return { input, row };
   };
   const ruleIgnoreAllowlist = makeSwitch(
-    "全量私聊自动响应",
-    "允许回复所有个人私聊消息（公众号、系统消息与黑名单仍自动过滤）",
+    "跳过私聊和群聊白名单",
+    "消息可从白名单外进入触发判断，黑名单仍生效。",
     rules ? Boolean(rules.ignoreAllowlist) : true,
   );
   const ruleGroupMention = makeSwitch(
-    "允许任意群聊 @ 机器人",
-    "未屏蔽的群即使没加入白名单，@ 机器人也能进入触发判断。回复仍按该会话的触发规则执行。",
+    "允许白名单外的群 @ 机器人",
+    "未屏蔽的群可以通过 @ 机器人进入触发判断。",
     rules ? Boolean(rules.groupMentionAnywhere) : true,
   );
   const ruleKeywordOnly = makeSwitch(
-    "仅触发词唤醒",
-    "私聊与群聊均需包含下方触发词才触发 AI，不响应普通闲聊",
+    "账号默认仅触发词",
+    "开启后默认要求触发词。关闭时，准入的私聊默认接收普通消息，群聊默认需要 @ 或触发词。",
     rules ? Boolean(rules.keywordOnly) : false,
   );
   const ruleAllowlistOnly = makeSwitch(
-    "严格白名单模式",
-    "仅回复下方白名单中的私聊用户与群聊，未列入的会话保持静默",
+    "白名单外的私聊不可用机器人称呼唤起",
+    "启用白名单时，白名单外的私聊无法通过称呼或触发指令进入处理。",
     rules ? Boolean(rules.allowlistOnly) : false,
   );
   const ruleAutoFriends = makeSwitch(
@@ -457,7 +457,7 @@ export function renderAccountSettingsView(container, {
     className: "input textarea",
     rows: 2,
     value: (rules?.allowedSenderIds || []).join("\n"),
-    placeholder: "每行一个 wxid（留空表示不限制）",
+    placeholder: "每行一个 wxid",
   });
   const allowedGroupsInput = el("textarea", {
     className: "input textarea",
@@ -727,19 +727,19 @@ export function renderAccountSettingsView(container, {
         el(
           "div",
           { className: "settings-section-head" },
-          el("h2", { text: "3. 自动触发与过滤规则" }),
-          el("p", { text: "灵活控制私聊、群聊 @、触发词唤醒以及白名单/黑名单范围，支持不同角色实例独立生效。" }),
+          el("h2", { text: "3. 消息准入与默认触发" }),
+          el("p", { text: "白名单决定哪些消息进入触发判断。单个群的触发方式和成员过滤在群会话设置中配置。" }),
         ),
         el(
           "div",
           { className: "rules-switch-grid" },
           ruleIgnoreAllowlist.row,
           ruleGroupMention.row,
-          ruleKeywordOnly.row,
           ruleAllowlistOnly.row,
           ruleAutoFriends.row,
           ruleAutoRedPackets?.row || null,
         ),
+        el("div", { className: "rules-switch-grid" }, ruleKeywordOnly.row),
         el(
           "div",
           { className: "form-grid two" },
@@ -749,12 +749,12 @@ export function renderAccountSettingsView(container, {
         el(
           "details",
           { className: "rules-advanced-fold" },
-          el("summary", { text: "高级白名单与黑名单设置（按 wxid / 群聊 ID 精确控制）" }),
+          el("summary", { text: "白名单与黑名单" }),
           el(
             "div",
             { className: "form-grid two rules-advanced-body" },
             el("div", { className: "form-row" }, el("label", { text: "私聊白名单 wxid" }), allowedSendersInput),
-            el("div", { className: "form-row" }, el("label", { text: "指定监听群聊 ID" }), allowedGroupsInput),
+            el("div", { className: "form-row" }, el("label", { text: "群聊白名单 ID" }), allowedGroupsInput),
             el("div", { className: "form-row" }, el("label", { text: "屏蔽用户 wxid" }), blockedSendersInput),
             el("div", { className: "form-row" }, el("label", { text: "屏蔽群聊 ID" }), blockedGroupsInput),
           ),

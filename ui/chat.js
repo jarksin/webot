@@ -1059,6 +1059,9 @@ function renderDrawer() {
         showToast("当前会话 AI 策略已更新");
         await loadConversations();
         renderTimeline(false);
+      } catch (error) {
+        showToast(error.message, true);
+        throw error;
       } finally {
         state.savingConvSettings = false;
         renderDrawer();
@@ -1083,7 +1086,7 @@ function renderDrawer() {
           },
         }, "PUT");
         if (accountKey(account) === state.activeAccountKey && settingsConversation()?.id === conversation) state.convSettings = res;
-        showToast("已恢复继承账号默认 AI 策略");
+        showToast("已恢复沿用默认 AI 策略");
         await loadConversations();
         renderTimeline(false);
       } finally {

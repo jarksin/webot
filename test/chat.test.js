@@ -10,6 +10,7 @@ import { SettingsStore } from "../src/settings-store.js";
 import { createServer } from "../src/server.js";
 import { createProvider } from "../src/providers.js";
 import { normalizePadEnvelope } from "../src/normalize.js";
+import { acceptedMessage } from "../src/runtime.js";
 
 const quiet = { info() {}, warn() {}, error() {} };
 
@@ -153,6 +154,75 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   assert.deepEqual(updated.messages.map((m) => [m.direction, m.text]), [
     ["incoming", "message-one"], ["outgoing", "manual"],
   ]);
+});
+
+test("local group settings edit the stored trigger and filters without bypassing account admission", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-chat-group-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  const groupId = "room@chatroom";
+  const oldRule = { listenAll: true, batchWindowMs: 1500, mentionOnlySenderIds: ["owner"] };
+  await settingsStore.save({
+    channels: ["pad"],
+    pad: { sources: ["one", "two"].map((id) => ({
+      id, selfId: id, allowedChatIds: [groupId], groupPolicies: { [groupId]: oldRule },
+    })) },
+  });
+  const app = new WebotApplication({
+    settingsStore, logger: quiet, env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo" },
+  });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const base = await listen(createServer({ application: app, logger: quiet }).server, t);
+  const conversation = `group:one:${groupId}`;
+  const settingsUrl = `${base}/chat/settings`;
+  const read = (id) => fetch(`${settingsUrl}?${new URLSearchParams({ transport: "pad", sourceId: "one", conversation: id })}`);
+  const save = (id, change) => fetch(settingsUrl, {
+    method: "PUT", headers: { "Content-Type": "application/json", "X-Webot-Chat": "1", Origin: base },
+    body: JSON.stringify({ transport: "pad", sourceId: "one", conversation: id, change }),
+  });
+  const before = await (await read(conversation)).json();
+  assert.equal(before.groupTriggerRules.editable, true);
+  assert.equal(before.groupTriggerRules.triggerMode, "all");
+  assert.deepEqual(before.groupTriggerRules.mentionOnlySenderIds, ["owner"]);
+  assert.equal((await (await read("private:peer")).json()).groupTriggerRules, undefined);
+
+  const legacyConversation = `group:${groupId}`;
+  assert.equal((await save(legacyConversation, { triggerMode: "all", model: "fixture-model" })).status, 200);
+  const filtered = await (await save(legacyConversation, { groupTriggerRules: { ignoreAcknowledgements: true } })).json();
+  assert.deepEqual(filtered.overrides, { model: "fixture-model", triggerMode: "all" });
+  const result = await save(conversation, { groupTriggerRules: {
+    triggerMode: "keyword", triggerKeywords: "price, renewal", ignoreAcknowledgements: true,
+    ignoredSenderIds: "ignored\nignored",
+  } });
+  assert.equal(result.status, 200);
+  const saved = await result.json();
+  assert.equal(saved.effective.triggerMode, "keyword");
+  assert.deepEqual(saved.effective.triggerKeywords, ["price", "renewal"]);
+  const legacy = await (await read(legacyConversation)).json();
+  assert.deepEqual(legacy.overrides, { model: "fixture-model" });
+  assert.equal(legacy.effective.triggerMode, "keyword");
+
+  const persisted = await new SettingsStore(settingsStore.file).load();
+  assert.equal(persisted.pad.sources[0].groupPolicies[groupId].batchWindowMs, 1500);
+  assert.deepEqual(persisted.pad.sources[0].groupPolicies[groupId].ignoredSenderIds, ["ignored"]);
+  assert.deepEqual(persisted.pad.sources[1].groupPolicies[groupId], oldRule);
+  const message = { transport: "pad", sourceId: "one", selfId: "one", chatType: "group", chatId: groupId, senderId: "member", mentions: [] };
+  assert.equal(acceptedMessage({ ...message, text: "普通消息" }, app.config).accepted, false);
+  assert.equal(acceptedMessage({ ...message, text: "price details" }, app.config).accepted, true);
+  assert.equal(acceptedMessage({ ...message, text: "price 谢谢" }, app.config).reason, "group-acknowledgement");
+  assert.equal(acceptedMessage({ ...message, senderId: "ignored", text: "price details" }, app.config).reason, "group-sender-ignored");
+  assert.equal(acceptedMessage({ ...message, senderId: "owner", text: "price details" }, app.config).reason, "group-mention-required");
+
+  const outside = "outside@chatroom";
+  assert.equal((await save(`group:one:${outside}`, { groupTriggerRules: { triggerMode: "all" } })).status, 200);
+  assert.equal(acceptedMessage({ ...message, chatId: outside, text: "普通消息" }, app.config).reason, "chat-not-allowed");
+  const reset = await (await save(conversation, { groupTriggerRules: { triggerMode: "" } })).json();
+  assert.equal(reset.effective.triggerDefaultSource, "account");
+  assert.equal(reset.effective.accountTriggerLabel, "@ 或触发词");
+  assert.equal(reset.groupTriggerRules.ignoreAcknowledgements, true);
 });
 
 test("local Pad self-chat sends use the saved model and prompt and deduplicate gateway echoes", async (t) => {
@@ -747,6 +817,10 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   };
   const conversation = `group:${source.id}:vip@chatroom`;
   const settingsUrl = `${base}/api/portal-chat/settings`;
+  assert.equal((await fetch(settingsUrl, {
+    method: "PUT", headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation, change: { groupTriggerRules: { triggerMode: "keyword" } } }),
+  })).status, 403);
   for (const groupId of [conversation, "group:vip@chatroom"]) {
     const inherited = await (await fetch(`${settingsUrl}?conversation=${encodeURIComponent(groupId)}`, { headers: scope })).json();
     assert.equal(inherited.overrides.triggerMode, undefined);

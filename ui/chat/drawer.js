@@ -16,6 +16,8 @@ export function renderConversationDrawer(container, {
   const isGroup = conversation.type === "group";
   const eff = settingsState?.effective || {};
   const ov = settingsState?.overrides || {};
+  const groupRules = settingsState?.groupTriggerRules;
+  const editingGroupRules = Boolean(groupRules?.editable);
   const modes = settingsState?.modes || [];
   const scoped = Boolean(settingsState?.scoped);
   const supportsRedPackets = Boolean(eff.supportsRedPackets);
@@ -42,15 +44,23 @@ export function renderConversationDrawer(container, {
   replyModeSelect.value = currentReplyMode;
 
   const triggerDefault = eff.triggerDefaultSource === "group" ? "群规则" : "账号规则";
+  const inheritTriggerOption = el("option", {
+    value: "",
+    text: editingGroupRules
+      ? `沿用账号默认（${groupRules.accountTriggerLabel}）`
+      : `沿用${triggerDefault}（${eff.accountTriggerLabel || "默认"}）`,
+  });
   const triggerModeSelect = el(
     "select",
     { name: "triggerMode", className: "input" },
-    el("option", { value: "", text: `沿用${triggerDefault}（${eff.accountTriggerLabel || "默认"}）` }),
-    el("option", { value: "all", text: "全部消息" }),
-    el("option", { value: "mention", text: "仅 @ 或机器人称呼触发" }),
-    el("option", { value: "keyword", text: "仅触发词触发" }),
+    inheritTriggerOption,
+    el("option", { value: "all", text: "全部消息（无需 @ 或触发词）" }),
+    el("option", { value: "mention", text: "仅 @ 或机器人称呼" }),
+    el("option", { value: "keyword", text: "仅触发词" }),
   );
-  triggerModeSelect.value = ov.triggerMode || "";
+  const initialTriggerMode = ov.triggerMode || (editingGroupRules ? groupRules.triggerMode : "");
+  triggerModeSelect.value = initialTriggerMode;
+  const initialKeywords = (ov.triggerMode ? ov.triggerKeywords : editingGroupRules ? groupRules.triggerKeywords : [])?.join(", ") || "";
 
   const accountKwHint = Array.isArray(eff.accountTriggerKeywords) && eff.accountTriggerKeywords.length
     ? `留空继承账号触发词：${eff.accountTriggerKeywords.join(", ")}`
@@ -58,7 +68,7 @@ export function renderConversationDrawer(container, {
   const triggerKeywordsInput = el("input", {
     name: "triggerKeywords",
     className: "input",
-    value: Array.isArray(ov.triggerKeywords) ? ov.triggerKeywords.join(", ") : "",
+    value: initialKeywords,
     placeholder: accountKwHint,
     maxLength: 1000,
   });
@@ -72,6 +82,33 @@ export function renderConversationDrawer(container, {
   triggerModeSelect.addEventListener("change", () => {
     triggerKeywordsField.hidden = triggerModeSelect.value !== "keyword";
   });
+
+  let groupRulesSection = null;
+  const groupInputs = {};
+  if (groupRules) {
+    const ignoreAcknowledgements = el("input", {
+      type: "checkbox", checked: groupRules.ignoreAcknowledgements, disabled: !groupRules.editable,
+    });
+    groupInputs.ignoreAcknowledgements = ignoreAcknowledgements;
+    groupRulesSection = el("div", { className: "drawer-group" },
+      el("div", { className: "drawer-group-title", text: "群消息过滤" }),
+      !editingGroupRules ? el("span", { className: "drawer-field-note", text: "过滤规则由外部配置管理。" }) : null,
+      el("div", { className: "drawer-field" },
+        el("label", {}, ignoreAcknowledgements, " 忽略单独的「收到」「谢谢」等确认消息"),
+      ),
+      ...[
+        ["mentionOnlySenderIds", "必须 @ 机器人的成员"],
+        ["ignoredSenderIds", "忽略的成员"],
+      ].map(([key, label]) => {
+        const input = el("textarea", {
+          id: `group-${key}`, className: "input textarea", rows: 2, disabled: !groupRules.editable,
+          value: groupRules[key].join("\n"), placeholder: "填写成员 ID，每行一个",
+        });
+        groupInputs[key] = input;
+        return el("div", { className: "drawer-field" }, el("label", { htmlFor: input.id, text: label }), input);
+      }),
+    );
+  }
 
   const redPacketSelect = supportsRedPackets
     ? el(
@@ -122,7 +159,9 @@ export function renderConversationDrawer(container, {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const replyMode = replyModeSelect.value;
-    const triggerMode = triggerModeSelect.value || null;
+    const chosenTriggerMode = triggerModeSelect.value;
+    const triggerMode = editingGroupRules ? ov.triggerMode || null : chosenTriggerMode || null;
+    const triggerKeywords = triggerKeywordsInput.value.trim();
     const redPacket = redPacketSelect ? redPacketSelect.value : "";
     const change = {
       mode: modeSelect.value || null,
@@ -131,11 +170,28 @@ export function renderConversationDrawer(container, {
       autoRun: replyMode === "inherit" ? null : replyMode !== "manual",
       autoSend: replyMode === "inherit" || replyMode === "manual" ? null : replyMode === "auto",
       triggerMode,
-      triggerKeywords: triggerMode === "keyword" ? (triggerKeywordsInput.value.trim() || null) : null,
+      triggerKeywords: triggerMode === "keyword" ? (editingGroupRules ? ov.triggerKeywords || null : triggerKeywords || null) : null,
       ...(supportsRedPackets ? {
         autoReceiveRedPackets: redPacket === "on" ? true : redPacket === "off" ? false : null,
       } : {}),
     };
+    if (editingGroupRules) {
+      const groupTriggerRules = {};
+      if (chosenTriggerMode !== initialTriggerMode || chosenTriggerMode === "keyword" && triggerKeywords !== initialKeywords) {
+        groupTriggerRules.triggerMode = chosenTriggerMode;
+        groupTriggerRules.triggerKeywords = chosenTriggerMode === "keyword" ? triggerKeywords : "";
+      }
+      const values = {
+        ignoreAcknowledgements: groupInputs.ignoreAcknowledgements.checked,
+        mentionOnlySenderIds: groupInputs.mentionOnlySenderIds.value.trim(),
+        ignoredSenderIds: groupInputs.ignoredSenderIds.value.trim(),
+      };
+      for (const [key, value] of Object.entries(values)) {
+        const saved = groupRules[key];
+        if (value !== (Array.isArray(saved) ? saved.join("\n") : saved)) groupTriggerRules[key] = value;
+      }
+      if (Object.keys(groupTriggerRules).length) change.groupTriggerRules = groupTriggerRules;
+    }
     statusText.textContent = "保存中…";
     try {
       await onSave(change);
@@ -162,9 +218,15 @@ export function renderConversationDrawer(container, {
       el(
         "div",
         { className: "drawer-field" },
-        el("label", { text: "触发方式" }),
+        el("label", { text: isGroup ? "群聊触发方式" : "私聊触发方式" }),
         triggerModeSelect,
-        isGroup && eff.groupHasMentionOnlySenders
+        editingGroupRules ? el("span", {
+          className: "drawer-field-note",
+          text: ov.triggerMode
+            ? "此群已有旧版会话授权。修改触发方式后，将按账号的群白名单和 @ 准入设置执行。"
+            : "适用于通过账号准入的群消息。下方群消息过滤也会生效。",
+        }) : null,
+        !groupRules && isGroup && eff.groupHasMentionOnlySenders
           ? el("span", { className: "drawer-field-note", text: "群里指定的发送人仍需 @ 机器人才能发起新任务。" })
           : null,
       ),
@@ -173,6 +235,7 @@ export function renderConversationDrawer(container, {
         ? el("div", { className: "drawer-field" }, el("label", { text: "自动抢红包" }), redPacketSelect)
         : null,
     ),
+    ...(groupRulesSection ? [groupRulesSection] : []),
     el(
       "div",
       { className: "drawer-group" },

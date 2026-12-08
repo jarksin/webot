@@ -1,7 +1,7 @@
 import { sourceForMessage } from "./ingress-sources.js";
 import { telegramSourceForMessage } from "./telegram-sources.js";
 import { xianyuMessageDecision } from "./xianyu-sources.js";
-import { groupPolicyForMessage, isAcknowledgement } from "./group-policy.js";
+import { groupPolicyForMessage, groupTriggerMode, isAcknowledgement, TRIGGER_MODES } from "./group-policy.js";
 
 function has(set, value) {
   return value && set.has(String(value));
@@ -131,22 +131,24 @@ export function acceptedMessage(message, config, chatSettings = null) {
     : message.transport === "telegram"
       ? telegramSourceForMessage(config, message)
       : null;
-  const triggerOverride = ["all", "mention", "keyword"].includes(chatSettings?.triggerMode)
+  const triggerOverride = TRIGGER_MODES.includes(chatSettings?.triggerMode)
     ? chatSettings.triggerMode
     : "";
-  const overrideKeywords = Array.isArray(chatSettings?.triggerKeywords)
-    ? new Set(chatSettings.triggerKeywords.map((item) => String(item || "").trim()).filter(Boolean))
+  const groupPolicy = groupPolicyForMessage(config, message);
+  const triggerMode = triggerOverride || groupTriggerMode(groupPolicy);
+  const customKeywords = triggerOverride ? chatSettings.triggerKeywords : groupPolicy?.triggerKeywords;
+  const overrideKeywords = Array.isArray(customKeywords)
+    ? new Set(customKeywords.map((item) => String(item || "").trim()).filter(Boolean))
     : null;
   const botNames = source?.botNames?.size
     ? source.botNames
     : config.identity.botNames;
-  const triggerKeywords = triggerOverride === "keyword" && overrideKeywords?.size
+  const triggerKeywords = triggerMode === "keyword" && overrideKeywords?.size
     ? overrideKeywords
     : source?.triggerKeywords?.size
       ? source.triggerKeywords
       : config.policy.groupTriggers;
   const commandText = privateTriggerText(message);
-  const groupPolicy = groupPolicyForMessage(config, message);
   const mentioned = Boolean(
     (message.selfId && message.mentions?.includes(message.selfId)) ||
     [...botNames].some((name) => message.text.toLowerCase().includes(`@${name.toLowerCase()}`)),
@@ -342,7 +344,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
     message.exactSelfChat === true &&
     source?.allowSelf === true &&
     source?.selfChatWithoutPrefix === true;
-  if (triggerOverride === "mention") {
+  if (triggerMode === "mention") {
     const triggerText = message.chatType === "private" || outgoingPadGroupCommand
       ? commandText
       : message.text.trim();
@@ -353,7 +355,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
         ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
       };
     }
-  } else if (triggerOverride === "keyword") {
+  } else if (triggerMode === "keyword") {
     const triggerText = message.chatType === "private" || outgoingPadGroupCommand
       ? commandText
       : message.text.trim();
@@ -364,8 +366,8 @@ export function acceptedMessage(message, config, chatSettings = null) {
         ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
       };
     }
-  } else if (triggerOverride !== "all") {
-    if (source?.keywordOnly && !selfChatWithoutPrefix && !groupPolicy?.listenAll) {
+  } else if (triggerMode !== "all") {
+    if (source?.keywordOnly && !selfChatWithoutPrefix) {
       const triggerText = message.chatType === "private" || outgoingPadGroupCommand
         ? commandText
         : message.text.trim();
@@ -377,7 +379,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
           ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
         };
       }
-    } else if (message.chatType === "group" && !groupPolicy?.listenAll) {
+    } else if (message.chatType === "group") {
       const lowerText = message.text.toLowerCase();
       const groupTriggers = source?.triggerKeywords?.size
         ? source.triggerKeywords
