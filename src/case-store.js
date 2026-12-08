@@ -1216,6 +1216,7 @@ export class CaseStore {
     const item = this.caseRow(caseId);
     if (!item) return null;
     const session = this.workerSession(caseId);
+    const lastError = session?.status === "stopped" ? "" : item.last_error || session?.last_error || "";
     const turns = session ? this.db.prepare(`
       SELECT message, created_at AS at FROM progress
       WHERE case_id=? AND run_count=? AND (level='live_public' OR (?=0 AND level='live'))
@@ -1226,7 +1227,7 @@ export class CaseStore {
         status: item.status,
         updatedAt: item.updated_at,
         turns,
-        lastError: item.last_error || session?.last_error ? "本次回复处理失败" : "",
+        lastError: lastError ? "本次回复处理失败" : "",
         worker: session ? {
           status: session.status,
           model: session.model || "",
@@ -1241,7 +1242,7 @@ export class CaseStore {
       caseId: item.case_id,
       status: item.status,
       title: item.title,
-      lastError: item.last_error || session?.last_error || "",
+      lastError,
       updatedAt: item.updated_at,
       turns,
       worker: session

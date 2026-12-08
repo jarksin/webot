@@ -98,6 +98,17 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   const failedLocal = await (await fetch(`${base}/chat/case-detail?sourceId=one&transport=pad&conversation=private%3Apeer`)).json();
   assert.equal(failedLocal.caseDetail.lastError, "internal backend ownership failure");
   assert.equal(failedLocal.caseDetail.caseId, ownedCase.caseId);
+  app.caseStore.finishRun(ownedCase.caseId, "stopped", "The operation was aborted");
+  const stoppedLocal = app.caseStore.chatConversationCase(app.chats.account("pad", "one"), "private:peer", "");
+  assert.equal(stoppedLocal.worker.status, "stopped");
+  assert.equal(stoppedLocal.lastError, "");
+  app.caseStore.discardPending(ownedCase.caseId, app.caseStore.caseRow(ownedCase.caseId).last_message_id, "replied");
+  const handledLocal = app.caseStore.chatConversationCase(app.chats.account("pad", "one"), "private:peer", "");
+  assert.equal(handledLocal.status, "replied");
+  assert.equal(handledLocal.lastError, "");
+  const handledScoped = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.equal(handledScoped.caseDetail.lastError, "");
+
   assert.equal((await fetch(route("case-detail?conversation=private%3Aold"), { headers: scope })).status, 404);
   assert.equal((await fetch(route("case-list"), { headers: { ...scope, "x-webot-account": "two" } })).status, 409);
   const list = await (await fetch(route("conversations"), { headers: scope })).json();
