@@ -2222,6 +2222,13 @@ export class CaseStore {
       .get(caseId) || null;
   }
 
+  recordProviderRuntime(caseId, runCount, { model, reasoningEffort }) {
+    this.db.prepare(`
+      UPDATE worker_sessions SET model=?, reasoning_effort=?, updated_at=?
+      WHERE case_id=? AND run_count=? AND status='running'
+    `).run(model, reasoningEffort, now(), caseId, runCount);
+  }
+
   recordProviderResult(caseId, result = {}) {
     const current = this.workerSession(caseId);
     if (!current) return;

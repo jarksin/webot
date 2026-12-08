@@ -616,6 +616,7 @@ export function createCodexProvider(config, options = {}) {
       desktopSessionId = "",
       signal,
       onItem,
+      onRuntime,
       runtimeOverrides = {},
       chatModel,
       chatSystemPrompt,
@@ -717,6 +718,7 @@ export function createCodexProvider(config, options = {}) {
             onActiveTurn(handle) {
               active.handle = handle;
               resolveReady(handle);
+              onRuntime?.(runtime.effective);
             },
           });
           active.handle = null;

@@ -116,6 +116,8 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
   let desktopActive = false;
   const submissions = [];
   const nativeFollowups = [];
+  let finishFirstTurn;
+  const liveRuntime = Promise.withResolvers();
   const { config: assistant } = await fixture(t, (message, reply, socket) => {
     if (["thread/resume", "thread/start", "thread/read"].includes(message.method)) {
       return reply({ thread: { id: "group-thread", status: { type: desktopActive ? "active" : "idle" } } });
@@ -134,7 +136,7 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
         completed(socket, "group-thread", "desktop-turn", "desktop-only output");
       } else {
         reply({ turn: { id: "webot-turn" } });
-        setTimeout(() => completed(socket, "group-thread", "webot-turn", "initial reply"), 10);
+        finishFirstTurn = () => completed(socket, "group-thread", "webot-turn", "initial reply");
       }
       return;
     }
@@ -143,6 +145,11 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
   });
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-desktop-group-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));
+  const recordProviderRuntime = store.recordProviderRuntime.bind(store);
+  t.mock.method(store, "recordProviderRuntime", (...args) => {
+    recordProviderRuntime(...args);
+    liveRuntime.resolve();
+  });
   const config = loadConfig({ WEBOT_DATA_DIR: directory }, {
     pad: { sources: [{ id: "pad", selfId: "bot", ignoreAllowlist: true, groupPolicies: {
       room: { listenAll: true, supportInstructions: "Group support context." },
@@ -154,7 +161,7 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
     config, caseStore: store,
     sessionStore: new SessionStore(path.join(directory, "sessions")),
     requesterAccess: access,
-    provider: createCodexProvider({ ...assistant, codexBin: process.execPath }, {
+    provider: createCodexProvider({ ...assistant, codexBin: process.execPath, codexModel: "new-model" }, {
       requesterAccess: access,
       supportInstructionsForMessage: () => "Group support context.",
     }),
@@ -171,7 +178,16 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
     mentions: [], timestamp: Date.now(), ...fields,
   });
   const { caseId } = await receive("1", "alice", "Alice", "initial question");
-  await manager.run(caseId);
+  store.startRun(caseId);
+  store.recordProviderResult(caseId, { model: "old-model" });
+  store.finishRun(caseId, "failed");
+  const firstRun = manager.run(caseId);
+  await Promise.race([liveRuntime.promise, firstRun]);
+  assert.equal(store.workerSession(caseId).status, "running");
+  assert.equal(store.workerSession(caseId).model, "new-model");
+  assert.deepEqual(store.drafts(caseId), []);
+  finishFirstTurn();
+  await firstRun;
   desktopActive = true;
   await receive("2", "alice", "Alice", "error details");
   await receive("3", "bob", "Bob", "confirmed");

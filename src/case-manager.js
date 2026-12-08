@@ -874,6 +874,7 @@ export class CaseManager {
         } : {}),
         signal: controller.signal,
         onItem,
+        onRuntime: (runtime) => this.caseStore.recordProviderRuntime(caseId, session.run_count, runtime),
         runtimeOverrides: runtimeOverrides(this.caseStore, caseId),
       };
       const maxTransientRetries = Math.max(
