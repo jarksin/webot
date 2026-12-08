@@ -126,6 +126,7 @@ const chatHeaderAvatar = $("chat-header-avatar");
 const chatTitle = $("chat-title");
 const chatTypeTag = $("chat-type-tag");
 const chatPeer = $("chat-peer");
+const chatAiSessionBtn = $("chat-ai-session-btn");
 const drawerToggle = $("drawer-toggle");
 const convDrawer = $("conv-drawer");
 const chatEmpty = $("chat-empty");
@@ -610,8 +611,19 @@ function renderAiSessions() {
     el("p", { text: query ? "试试搜索会话名称、模型或运行状态" : "收到触发消息并启动 AI 推理后，会话轨迹与回复记录将自动呈现在这里" }),
   )]));
 
-  const selected = state.aiCases.find((item) => item.conversation === state.selectedCaseConversation);
+  const selectedItem = state.aiCases.find((item) => item.conversation === state.selectedCaseConversation);
+  const convFallback = state.selectedCaseConversation
+    ? state.conversations.find((item) => item.id === state.selectedCaseConversation)
+    : null;
   const detail = state.selectedCaseDetail;
+  const selected = selectedItem || (state.selectedCaseConversation ? {
+    conversation: state.selectedCaseConversation,
+    peer: convFallback?.peer || state.selectedCaseConversation.replace(/^(?:private|group|self):/, ""),
+    type: convFallback?.type || (state.selectedCaseConversation.startsWith("group:") ? "group" : "private"),
+    title: convFallback ? convDisplayName(convFallback) : state.selectedCaseConversation.replace(/^(?:private|group|self):/, ""),
+    status: detail?.status || "",
+    model: detail?.worker?.model || "",
+  } : null);
   if (!selected) {
     aiSessionsStage.replaceChildren(
       el(
@@ -751,13 +763,18 @@ async function selectCaseSession(conversation, showDetail = true) {
   }
 }
 
+async function openAiSession(conversation) {
+  if (!conversation) return;
+  state.aiSessionFilter = "all";
+  await switchTab("ai-sessions", { conversation });
+}
+
 function aiSessionLink(conversation) {
   return el("button", {
     type: "button", className: "btn btn-ghost btn-xs", text: "查看 AI 会话",
     onClick: async () => {
       try {
-        await switchTab("ai-sessions");
-        await selectCaseSession(conversation);
+        await openAiSession(conversation);
       } catch (error) {
         showToast(error.message, true);
       }
@@ -829,6 +846,7 @@ function renderTimeline(scrollToEnd = false) {
   composer.hidden = !hasConv || isOfficial;
   chatEmpty.hidden = hasConv;
   drawerToggle.hidden = isOfficial;
+  chatAiSessionBtn.hidden = isOfficial || !state.caseDetail;
 
   if (!conv) {
     caseLiveBar.hidden = true;
@@ -1203,8 +1221,13 @@ function applyTabLayout() {
   hydrateIcons();
 }
 
-async function switchTab(tab) {
+async function switchTab(tab, options = {}) {
+  const targetConversation = typeof options.conversation === "string" ? options.conversation : "";
   if (state.activeTab === tab) {
+    if (tab === "ai-sessions" && targetConversation) {
+      await selectCaseSession(targetConversation);
+      return;
+    }
     if (tab !== "ai-settings") workspace.classList.remove("show-detail");
     return;
   }
@@ -1213,7 +1236,12 @@ async function switchTab(tab) {
   state.convSettings = null;
   state.searchQuery = "";
   searchInput.value = "";
-  if (tab === "ai-settings") workspace.classList.add("show-detail");
+  if (tab === "ai-sessions" && targetConversation) {
+    state.selectedCaseConversation = targetConversation;
+    state.selectedCaseDetail = null;
+    state.sessionDraftOpen.clear();
+  }
+  if (tab === "ai-settings" || (tab === "ai-sessions" && targetConversation)) workspace.classList.add("show-detail");
   else workspace.classList.remove("show-detail");
   applyTabLayout();
   if (tab === "contacts") {
@@ -1232,7 +1260,9 @@ async function switchTab(tab) {
     }
   } else if (tab === "ai-sessions") {
     await loadAiSessions();
-    if (!state.selectedCaseConversation && state.aiCases.length && window.innerWidth > 720) {
+    if (targetConversation) {
+      await selectCaseSession(targetConversation);
+    } else if (!state.selectedCaseConversation && state.aiCases.length && window.innerWidth > 720) {
       await selectCaseSession(state.aiCases[0].conversation, false);
     } else if (state.selectedCaseConversation) {
       await selectCaseSession(state.selectedCaseConversation, false);
@@ -1586,6 +1616,10 @@ const toggleDrawer = async () => {
   }
 };
 drawerToggle.addEventListener("click", () => { void toggleDrawer(); });
+chatAiSessionBtn.addEventListener("click", () => {
+  if (!state.selectedConvId) return;
+  void openAiSession(state.selectedConvId).catch((error) => showToast(error.message, true));
+});
 
 messageInput.addEventListener("input", () => {
   state.drafts.set(composeDraftKey(), messageInput.value);
