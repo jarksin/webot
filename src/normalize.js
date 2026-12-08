@@ -49,6 +49,23 @@ export function padFileCDNDownloadContext(rawContent, context = {}) {
   return { ...context, cdnAttachFileNo, aesKey, md5 };
 }
 
+export function padImageCDNDownloadContext(rawContent, context = {}, chatType = "") {
+  // Older saved messages lost the CDN fields during normalization. Recover only
+  // the ordinary-image capability from this same message, never a thumbnail/original.
+  if (context.endpoint !== "/api/v1/media/download-img-binary" ||
+      context.cdnImageFileNo || context.imageType || context.compressType) return context;
+  const xml = String(rawContent || "");
+  if (xml.length > 128 * 1024) return context;
+  const tag = xml.match(/<img\b[^>]*>/i)?.[0] || "";
+  const attributes = Object.fromEntries([...tag.matchAll(/\b(\w+)\s*=\s*(["'])(.*?)\2/g)]
+    .map((match) => [match[1], decodeXmlText(match[3])]));
+  if (!attributes.cdnmidimgurl || !/^[a-f0-9]{32}$/i.test(attributes.aeskey || "") ||
+      Number(attributes.length) !== Number(context.dataLen) ||
+      (context.aesKey && context.aesKey !== attributes.aeskey)) return context;
+  return { ...context, cdnImageFileNo: attributes.cdnmidimgurl,
+    aesKey: attributes.aeskey, imageType: 2, chatType: chatType === "group" ? 1 : 0 };
+}
+
 function objectValue(value) {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value
@@ -107,6 +124,9 @@ function padDownloadContext(value) {
     cdnAttachFileNo: scalar(
       context.cdn_attach_file_no ?? context.CDNAttachFileNo ?? context.cdnAttachFileNo,
     ),
+    cdnImageFileNo: scalar(context.cdn_image_file_no ?? context.CDNImageFileNo ?? context.cdnImageFileNo),
+    imageType: numberValue(context.image_type ?? context.ImageType ?? context.imageType),
+    chatType: numberValue(context.chat_type ?? context.ChatType ?? context.chatType),
     aesKey: scalar(context.aes_key ?? context.AESKey ?? context.aesKey),
     md5: scalar(context.md5 ?? context.MD5),
     dataId: scalar(context.data_id ?? context.DataID ?? context.dataId),

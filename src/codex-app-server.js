@@ -422,6 +422,9 @@ export async function runCodexAppServer(config, request) {
       effort: runtime.effective.reasoningEffort,
     };
   } catch (error) {
+    if (!submissionStarted && request.sessionId && /\bsession \S+ is archived\b/i.test(error.message)) {
+      error.code = "WEBOT_CODEX_SESSION_ARCHIVED";
+    }
     if (/already has an active writer|already has a live local writer/i.test(error.message)) {
       error.message = "Codex 会话被另一个后端占用。桌面端和 Webot 必须连接同一个共享 App Server；未创建分支或重放任务。";
     }

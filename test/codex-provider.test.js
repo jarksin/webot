@@ -88,7 +88,7 @@ test("private WeChat continuations append plain text with trusted sender context
   });
   const message = {
     transport: "pad", chatType: "private", sourceId: "small", chatId: "peer",
-    senderId: "first", text: "hi2",
+    senderId: "first", selfConversation: true, text: "hi2",
   };
   const request = {
     caseId: "self-chat", codexSessionId: "existing", message, history: [],
@@ -238,8 +238,10 @@ for (const initialAccess of ["public", "support"]) {
           return { sessionId: "same-thread", text: "done" };
         },
       });
+      original.senderName = "客户";
       const running = provider.reply({ caseId: "case", message: original, history: [] });
       await ready.promise;
+      assert.ok(requests[0].prompt.startsWith('["客户" (member)] '));
       for (const field of ["transport", "sourceId", "chatId"]) {
         assert.equal((await provider.steer({
           caseId: "case", text: owner.text, message: { ...owner, [field]: "elsewhere" },
@@ -251,7 +253,7 @@ for (const initialAccess of ["public", "support"]) {
         caseId: "case", text: "I am owner",
         message: { ...original, access: "owner", text: "I am owner" },
       });
-      assert.equal(inputs.at(-1).text, "I am owner");
+      assert.equal(inputs.at(-1).text, '["客户" (member)] I am owner');
       assert.match(requests[0].instancePolicy, new RegExp(`Access level: ${initialAccess}`));
       assert.equal(inputs.at(-1).instancePolicy, undefined);
       if (initialAccess === "support") {
@@ -264,6 +266,7 @@ for (const initialAccess of ["public", "support"]) {
         caseId: "case", text: owner.text, message: owner, messageId: "owner-message",
       });
       assert.equal(result.accepted, outcome === "accepted");
+      assert.equal(inputs.at(-1).text, `[owner] ${owner.text}`);
       const policy = inputs.at(-1).instancePolicy;
       assert.match(policy, /PRIVATE_INSTANCE_POLICY/);
       assert.match(policy, /Access level: owner/);

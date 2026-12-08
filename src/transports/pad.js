@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { sourceForMessage } from "../ingress-sources.js";
-import { normalizePadEnvelope, padFileCDNDownloadContext, padRecordMessage } from "../normalize.js";
+import { normalizePadEnvelope, padFileCDNDownloadContext, padImageCDNDownloadContext, padRecordMessage } from "../normalize.js";
 import { QW_FILE_ENDPOINT, qwFileDownload } from "../qw-content.js";
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -106,6 +106,11 @@ function imageDownloadContextPayload(context = {}) {
       to_wxid: String(context.toWxid || ""),
       data_len: Number(context.dataLen || 0),
       compress_type: Number(context.compressType || 0),
+      cdn_image_file_no: context.cdnImageFileNo,
+      aes_key: context.cdnImageFileNo || context.imageType ? context.aesKey : undefined,
+      image_type: context.imageType,
+      chat_type: context.chatType,
+      md5: context.imageType === 1 ? context.md5 : undefined,
       section,
     }).filter(([, value]) => {
       if (value == null || value === "" || value === 0) return false;
@@ -522,7 +527,9 @@ export class PadTransport {
     const source = this.source(message);
     const context = attachment?.kind === "file"
       ? padFileCDNDownloadContext(message.rawContent, attachment?.downloadContext)
-      : attachment?.downloadContext;
+      : attachment?.kind === "image"
+        ? padImageCDNDownloadContext(message.rawContent, attachment?.downloadContext, message.chatType)
+        : attachment?.downloadContext;
     const endpoint = String(context?.endpoint || "");
     const isFile = attachment?.kind === "file";
     const isVideo = attachment?.kind === "video";

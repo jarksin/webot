@@ -1560,7 +1560,7 @@ export class CaseStore {
         selfId: row.metadata?.selfId || "",
         text: row.text,
         attachments: row.attachments,
-        ...(pad && row.attachments.some((attachment) => attachment.kind === "file")
+        ...(pad
           ? { rawContent: row.metadata?.rawContent, protocol: row.metadata?.protocol }
           : {}),
       },
@@ -1736,6 +1736,8 @@ export class CaseStore {
         transport: message.transport, sourceId: message.sourceId, chatType: "private",
         chatId: message.chatId, senderId: row.sender_id, senderName: row.sender_name,
         messageId: row.message_id, text: row.text, reference: row.metadata?.reference,
+        attachments: row.attachments, protocol: row.metadata?.protocol, rawContent: row.metadata?.rawContent,
+        selfId: row.metadata?.selfId, timestamp: row.timestamp, direction: row.direction,
       },
     }));
   }
@@ -2259,11 +2261,12 @@ export class CaseStore {
       .get(caseId) || null;
   }
 
-  recordProviderRuntime(caseId, runCount, { model, reasoningEffort }) {
+  recordProviderRuntime(caseId, runCount, { model, reasoningEffort, sessionId = "" }) {
     this.db.prepare(`
-      UPDATE worker_sessions SET model=?, reasoning_effort=?, updated_at=?
+      UPDATE worker_sessions SET model=?, reasoning_effort=?, updated_at=?,
+        codex_session_id=CASE WHEN ?!='' THEN ? ELSE codex_session_id END
       WHERE case_id=? AND run_count=? AND status='running'
-    `).run(model, reasoningEffort, now(), caseId, runCount);
+    `).run(model, reasoningEffort, now(), sessionId, sessionId, caseId, runCount);
   }
 
   recordProviderResult(caseId, result = {}) {

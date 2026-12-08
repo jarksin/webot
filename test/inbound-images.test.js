@@ -12,6 +12,7 @@ import { CaseManager } from "../src/case-manager.js";
 import { SessionStore } from "../src/session-store.js";
 import { loadConfig } from "../src/config.js";
 import { runCodexAppServer } from "../src/codex-app-server.js";
+import { normalizePadEnvelope, padImageCDNDownloadContext } from "../src/normalize.js";
 
 const scope = {
   transport: "pad", sourceId: "source", chatId: "friend",
@@ -26,6 +27,44 @@ const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
   "base64",
 );
+
+test("image CDN capabilities survive normalization and old saved contexts recover only matching ordinary-image metadata", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-image-cdn-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const aesKey = "1".repeat(32);
+  const raw = `<msg><img length="800" cdnmidimgurl="ordinary-file" aeskey="${aesKey}" cdnbigimgurl="original-file" md5="${"2".repeat(32)}"/></msg>`;
+  const [message] = normalizePadEnvelope({ schema: "wechatpad.message.v2", messages: [{
+    id: "image", type: 3, sender_id: "friend", recipient_id: "bot", conversation_id: "room@chatroom",
+    content: raw, display_text: "[图片]", created_at: 1790000000,
+    image: { data_len: 800, download_context: {
+      endpoint: "/api/v1/media/download-img-binary", msg_id: 7, data_len: 800,
+      cdn_image_file_no: "ordinary-file", aes_key: aesKey, image_type: 2, chat_type: 1,
+    } },
+  }] }, { id: "source", selfId: "bot" });
+  const transport = new PadTransport({ sources: [{ id: "source", apiUrl: "http://pad.invalid/api", accessToken: "test" }] }, "live", console,
+    async (_url, options) => {
+      const payload = JSON.parse(options.body).image.download_context;
+      assert.equal(payload.cdn_image_file_no, "ordinary-file");
+      assert.equal(payload.aes_key, aesKey);
+      assert.equal(payload.image_type, 2);
+      assert.equal(payload.chat_type, 1);
+      assert.equal(payload.md5, undefined);
+      return new Response(png);
+    });
+  const context = message.attachments[0].downloadContext;
+  assert.equal(context.cdnImageFileNo, "ordinary-file");
+  assert.equal(context.imageType, 2);
+  await transport.downloadInboundAttachment(message, message.attachments[0], directory);
+  const legacy = { endpoint: context.endpoint, msgId: 7, dataLen: 800, aesKey };
+  const restored = padImageCDNDownloadContext(raw, legacy, "group");
+  assert.equal(restored.cdnImageFileNo, "ordinary-file");
+  assert.equal(restored.imageType, 2);
+  await transport.downloadInboundAttachment({ ...message, messageId: "saved", chatType: "group" },
+    { kind: "image", downloadContext: legacy }, directory);
+  for (const other of [{ ...legacy, dataLen: 799 }, { ...legacy, aesKey: "3".repeat(32) }, { ...legacy, compressType: 1 }]) {
+    assert.equal(padImageCDNDownloadContext(raw, other, "group"), other);
+  }
+});
 
 test("only hydrated images from this conversation become native input", () => {
   const verified = markHydratedImage(attachment, { localPath: "/cache/one.png" });
