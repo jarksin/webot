@@ -949,7 +949,7 @@ export class CaseManager {
       const reply = String(result?.text || "").trim();
       const owner = Boolean(currentRun.ownerMessage);
       const artifacts = Array.isArray(result?.artifacts)
-        ? result.artifacts.filter((artifact) => owner || isConversationConversion(artifact, trigger.message))
+        ? result.artifacts.filter((artifact) => owner || access === "support" || isConversationConversion(artifact, trigger.message))
         : [];
       const explicitNoReply =
         result?.noReply === true &&
