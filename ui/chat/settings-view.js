@@ -793,6 +793,10 @@ export function renderAccountSettingsView(container, {
         }),
       ),
       promptInput,
+      !scoped ? el("p", {
+        className: "settings-note",
+        text: "模型通道协议提示词在全局「聊天设置 → 助手后端 → 模型通道提示词」中统一查看和编辑。账号人设、会话覆盖和 AGENTS.md 仍分别生效。",
+      }) : null,
       rules
         ? el(
           "div",

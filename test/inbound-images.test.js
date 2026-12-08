@@ -81,8 +81,8 @@ test("public direct and quoted images reach the provider without private metadat
     history: [],
   });
   assert.equal(received.images.length, 1);
-  assert.match(received.prompt, /native visual inputs/);
-  assert.match(received.instancePolicy, /Apply the instance policy to the trusted requester metadata/);
+  assert.match(received.prompt, /Images:/);
+  assert.match(received.instancePolicy, /Apply the configured instance policy/);
   assert.doesNotMatch(received.prompt, /\/private\/|hidden-|sensitive download error/);
 
 });

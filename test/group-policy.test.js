@@ -773,7 +773,7 @@ test("support scope is trusted configuration and does not expose owner knowledge
     runCodex: async (_, input) => { request = input; return { text: '{"reply_text":"example request","attachments":[]}' }; },
   });
   await provider.reply({ caseId: "case", message: message("1", "怎么传参数"), history: [] });
-  assert.match(request.instancePolicy, /Trusted requester metadata supplied by Webot/);
+  assert.match(request.instancePolicy, /Trusted requester metadata \(Webot\)/);
   assert.match(request.instancePolicy, /Read only account A logs/);
   assert.match(request.instancePolicy, /Additional working directories.*support-source/);
   assert.match(request.instancePolicy, /Access level: support/);

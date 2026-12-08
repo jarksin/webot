@@ -1,3 +1,4 @@
+import { ASSISTANT_PROMPTS, assistantPrompts } from "../src/assistant-prompts.js";
 import {
   Activity,
   BookOpen,
@@ -1258,6 +1259,17 @@ function assistantMarkup() {
           ${field("Webhook Token", "assistant-webhook-token", "", { type: "password", note: assistant.webhookTokenConfigured ? "已配置" : "" })}
           ${field("System Prompt", "assistant-prompt", assistant.systemPrompt, { textarea: true, full: true, note: "可选：补充个性化偏好；留空使用 Codex 默认行为。" })}
         </div>
+        <details class="settings-fold">
+          <summary><span><strong>模型通道提示词</strong><small>全部内置默认值，可编辑或清空</small></span></summary>
+          <div class="settings-card-body form-grid">
+            <p class="editor-note">这些协议说明放在模型指令层。新消息只追加正文、发送人、引用和附件数据；不会重复追加开场白、任务要求或历史警告。留空即不加入该项，文件和知识库功能依赖相应的 JSON 协议。</p>
+            ${Object.entries(ASSISTANT_PROMPTS).map(([key, spec]) => field(
+              spec.label, `assistant-protocol-${key}`, assistantPrompts(assistant.prompts)[key],
+              { textarea: true, full: true, note: spec.note },
+            )).join("")}
+            <p class="editor-note">其他指令来源：上方 System Prompt（账号或会话可覆盖）、实例/账号 AGENTS.md、群客服规则。通道验证的请求者身份和可用文件等动态数据由程序生成；修改提示词不会改变程序权限检查。</p>
+          </div>
+        </details>
         <div class="release-row"><span>本机配置</span><strong>${codex.configPresent ? "已读取" : "未找到"} · ${codex.authPresent ? "认证已就绪" : "认证未就绪"}</strong></div>
         <div class="release-row"><span>生效配置文件</span><code>${escapeHtml(codex.configFile || "未设置")}</code></div>
         <div class="release-row"><span>配置更新时间</span><code>${escapeHtml(codex.configMtime || "未知")}</code></div>
@@ -1587,6 +1599,9 @@ function readAssistantForm() {
     webhookUrl: document.querySelector("#assistant-webhook-url").value.trim(),
     webhookToken: document.querySelector("#assistant-webhook-token").value,
     systemPrompt: document.querySelector("#assistant-prompt").value,
+    prompts: Object.fromEntries(Object.keys(ASSISTANT_PROMPTS).map((key) => [
+      key, document.querySelector(`#assistant-protocol-${key}`).value,
+    ])),
     codexBin: document.querySelector("#assistant-codex-bin").value.trim(),
     codexAppServerUrl: document.querySelector("#assistant-codex-app-server").value.trim(),
     codexHome: codexHomeFromConfigFile(document.querySelector("#assistant-codex-config-file").value),

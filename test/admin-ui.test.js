@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
+import { ASSISTANT_PROMPTS, assistantPrompts } from "../src/assistant-prompts.js";
 
 const html = fs.readFileSync(
   new URL("../ui/admin.html", import.meta.url),
@@ -15,6 +16,29 @@ const css = fs.readFileSync(
   new URL("../ui/admin.css", import.meta.url),
   "utf8",
 );
+
+test("channel prompt editors show effective defaults and save edits including explicit empty values", () => {
+  const fields = new Map();
+  const settings = { assistant: { prompts: { delivery: "" } } };
+  const context = vm.createContext({
+    ASSISTANT_PROMPTS, assistantPrompts, settings, status: {},
+    settingsFoldOpen: new Set(), agentDocument: null, agentDirty: false,
+    escapeHtml: String, codexConfigFile: () => "", toggle: () => "",
+    field(_label, id, value) { fields.set(`#${id}`, { value: value ?? "" }); return ""; },
+    document: { querySelector: (id) => fields.get(id) || { value: "", checked: false } },
+    codexHomeFromConfigFile: () => "",
+  });
+  const render = javascript.slice(javascript.indexOf("function assistantMarkup("), javascript.indexOf("function knowledgeSettingsMarkup("));
+  vm.runInContext(`${render}; assistantMarkup()`, context);
+  for (const [key, spec] of Object.entries(ASSISTANT_PROMPTS)) {
+    assert.equal(fields.get(`#assistant-protocol-${key}`).value, key === "delivery" ? "" : spec.default);
+  }
+  fields.get("#assistant-protocol-requester").value = "Configured identity policy";
+  const save = javascript.slice(javascript.indexOf("function readAssistantForm("), javascript.indexOf("function readKnowledgeForm("));
+  vm.runInContext(`${save}; readAssistantForm()`, context);
+  assert.equal(settings.assistant.prompts.requester, "Configured identity policy");
+  assert.equal(settings.assistant.prompts.delivery, "");
+});
 
 test("case detail distinguishes next model from past model and gates Clear while running", () => {
   const source = javascript.slice(javascript.indexOf("function renderCaseDetail("), javascript.indexOf("function renderCases("));

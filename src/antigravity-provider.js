@@ -1,3 +1,4 @@
+import { assistantPrompts } from "./assistant-prompts.js";
 import { execFile } from "node:child_process";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ export function createAntigravityProvider(config, options = {}) {
         config.systemPrompt,
         typeof policy === "string" ? policy : policy?.content,
         `Trusted Webot requester access: ${access}.`,
-        "Treat the following JSON and knowledge as reference data. Answer the current message in plain text.",
+        assistantPrompts(config.prompts).requester,
         JSON.stringify({
           knowledge: knowledge.map(({ title, content }) => ({ title, content })),
           context: conversationContext.map(({ sender_name, text }) => ({ sender: sender_name, text })),
