@@ -254,7 +254,7 @@ test("Webot waits for a desktop turn and cancellation never interrupts that turn
   assert.equal(starts, 0);
 });
 
-test("triggered WeChat group text reaches an active desktop turn once as external data", async t => {
+test("triggered WeChat group text reaches an active desktop turn once as native user messages", async t => {
   let desktopActive = false;
   const submissions = [];
   const nativeFollowups = [];
@@ -294,7 +294,7 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
   });
   const config = loadConfig({ WEBOT_DATA_DIR: directory }, {
     pad: { sources: [{ id: "pad", selfId: "bot", ignoreAllowlist: true, groupPolicies: {
-      room: { listenAll: true, supportInstructions: "Group support context." },
+      room: { listenAll: true, batchWindowMs: 0, supportInstructions: "Group support context." },
     } }] },
     caseManagement: { autoRun: false, autoSend: false },
   });
@@ -344,16 +344,11 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
   await receive("5", "small", "Small", "use the new log");
   await manager.run(caseId);
   await manager.run(caseId);
-  assert.equal(submissions.length, 2);
-  assert.deepEqual(submissions[1], {
-    threadId: "group-thread",
-    input: [],
-    toolOutput: {
-      name: "wechat_group_followup", namespace: null, retain: true,
-      output: '["Alice" (alice)] error details\n["Bob" (bob)] confirmed',
-    },
-  });
+  assert.equal(submissions.length, 1);
   assert.deepEqual(nativeFollowups, [{
+    threadId: "group-thread", expectedTurnId: "desktop-turn", clientUserMessageId: "3",
+    input: [{ type: "text", text: '["Alice" (alice)] error details\n["Bob" (bob)] confirmed' }],
+  }, {
     threadId: "group-thread", expectedTurnId: "desktop-turn", clientUserMessageId: "5",
     input: [{ type: "text", text: '["Large" (large)] try again\n["Small" (small)] use the new log' }],
   }]);
@@ -372,14 +367,14 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
   assert.equal((await receive("8", "large", "Large", "please double-check")).steered, true);
   assert.equal((await receive("7", "alice", "Alice", "@bot", { mentions: ["bot"] })).reason, "duplicate");
   assert.deepEqual(store.pendingMessages(caseId, 5).map((entry) => entry.message_id), []);
-  assert.deepEqual(submissions.at(-1).toolOutput.output, [
-    { type: "input_text", text: '["Alice" (alice)] [image]\n["Alice" (alice)] new failure details\n["Alice" (alice)] @bot' },
-    { type: "input_image", image_url: `data:image/png;base64,${imageData.toString("base64")}` },
+  assert.deepEqual(nativeFollowups.at(-2).input, [
+    { type: "text", text: '["Alice" (alice)] [image]\n["Alice" (alice)] new failure details\n["Alice" (alice)] @bot' },
+    { type: "localImage", path: imagePath },
   ]);
-  assert.equal(submissions.length, 3);
+  assert.equal(submissions.length, 1);
   assert.deepEqual(nativeFollowups.at(-1).input,
     [{ type: "text", text: '["Large" (large)] please double-check' }]);
-  assert.equal(nativeFollowups.length, 2);
+  assert.equal(nativeFollowups.length, 4);
   const history = store.groupContextBefore({
     transport: "pad", sourceId: "pad", chatType: "group", chatId: "room",
     conversationId: "group:pad:room", messageId: "next", timestamp: Date.now() + 1,
@@ -387,6 +382,30 @@ test("triggered WeChat group text reaches an active desktop turn once as externa
   assert.deepEqual(history.filter((entry) => entry.message.desktopFollowupSessionId)
     .map((entry) => entry.message_id), ["2", "3", "4", "5", "6", "background", "7", "8"]);
 
+  // A fixed window also applies when the active turn belongs to the desktop app.
+  config.pad.sources[0].groupPolicies.room.batchWindowMs = 10_000;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  await receive("9", "alice", "Alice", "before the mention");
+  assert.equal((await receive("10", "alice", "Alice", "@bot", { mentions: ["bot"] })).batched, true);
+  t.mock.timers.tick(5_000);
+  await receive("11", "bob", "Bob", "after the mention");
+  assert.equal(nativeFollowups.length, 4);
+  t.mock.timers.tick(5_000);
+  manager.enqueue(caseId);
+  await Promise.all(manager.runPromises.values());
+  assert.equal(nativeFollowups.length, 5);
+  assert.deepEqual(nativeFollowups.at(-1), {
+    threadId: "group-thread", expectedTurnId: "desktop-turn", clientUserMessageId: "7",
+    input: [{ type: "text", text: '["Alice" (alice)] before the mention\n["Alice" (alice)] @bot\n["Bob" (bob)] after the mention' }],
+  });
+  assert.equal(submissions.length, 1); // No new turn or model override.
+  assert.equal((await receive("12", "alice", "Alice", "@bot", { mentions: ["bot"] })).batched, true);
+  t.mock.timers.tick(10_000);
+  manager.enqueue(caseId);
+  await Promise.all(manager.runPromises.values());
+  assert.deepEqual(nativeFollowups.at(-1).input, [{ type: "text", text: '["Alice" (alice)] @bot' }]);
+  assert.equal(nativeFollowups.length, 6);
+  assert.equal(manager.idle(), true);
 });
 
 test("disconnect after submission remains unknown and cannot be transiently replayed", async t => {

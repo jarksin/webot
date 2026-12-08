@@ -16,7 +16,7 @@ export function normalizeGroupPolicies(value = {}) {
         : {}),
       ignoredSenderIds: Array.isArray(policy.ignoredSenderIds) ? policy.ignoredSenderIds : [],
       mentionOnlySenderIds: Array.isArray(policy.mentionOnlySenderIds) ? policy.mentionOnlySenderIds : [],
-      batchWindowMs: Math.min(60_000, Math.max(0, Number(policy.batchWindowMs) || 0)),
+      batchWindowMs: Math.min(60_000, Math.max(0, Number(policy.batchWindowMs ?? 10_000) || 0)),
       workerDelayMs: Math.min(120_000, Math.max(0, Number(policy.workerDelayMs) || 0)),
       humanReplySenderIds: Array.isArray(policy.humanReplySenderIds) ? policy.humanReplySenderIds : [],
       intermediateRecipientId: String(policy.intermediateRecipientId || "").trim(),
@@ -31,6 +31,11 @@ export function groupPolicyForMessage(config, message) {
   const source = config?.pad?.sources?.find((item) => item.id === message.sourceId);
   if (!source || source.enabled === false) return null;
   return source.groupPolicies?.[message.chatId] || null;
+}
+
+export function groupBatchWindowMs(config, message) {
+  if (message?.transport !== "pad" || message.chatType !== "group") return 0;
+  return groupPolicyForMessage(config, message)?.batchWindowMs ?? 10_000;
 }
 
 export function isAcknowledgement(text) {

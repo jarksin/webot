@@ -707,6 +707,8 @@ export class ChatWorkspace {
             if (field === "triggerMode" && (entry === "" || TRIGGER_MODES.includes(entry))) {
               groupTriggerPatch.triggerMode = entry;
               groupTriggerPatch.listenAll = false;
+            } else if (field === "batchWindowMs" && Number.isInteger(entry) && entry >= 0 && entry <= 60_000) {
+              groupTriggerPatch[field] = entry;
             } else if (field === "ignoreAcknowledgements" && typeof entry === "boolean") {
               groupTriggerPatch[field] = entry;
             } else if (["triggerKeywords", "mentionOnlySenderIds", "ignoredSenderIds"].includes(field) &&
@@ -940,6 +942,7 @@ export class ChatWorkspace {
             accountTriggerLabel,
             triggerMode: groupMode,
             triggerKeywords: groupPolicy?.triggerKeywords || [],
+            batchWindowMs: groupPolicy?.batchWindowMs ?? 10_000,
             ignoreAcknowledgements: Boolean(groupPolicy?.ignoreAcknowledgements),
             mentionOnlySenderIds: groupPolicy?.mentionOnlySenderIds || [],
             ignoredSenderIds: groupPolicy?.ignoredSenderIds || [],

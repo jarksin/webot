@@ -161,7 +161,7 @@ test("owner outgoing group summons run a worker and send only to that group with
       id: "main", selfId: "wxid_owner", allowSelf: true,
       keywordOnly: true, ignoreAllowlist: true, triggerKeywords: ["webot"],
       groupPolicies: {
-        "room@chatroom": { ignoredSenderIds: ["wxid_owner"] },
+        "room@chatroom": { ignoredSenderIds: ["wxid_owner"], batchWindowMs: 0 },
       },
       apiUrl: "http://pad.local/api", accessToken: "test-token",
     }] },
@@ -674,6 +674,7 @@ test("stores allowed untriggered group messages and injects indexed context", as
     pad: {
       sources: [{
         id: "small",
+        groupPolicies: { "room@chatroom": { batchWindowMs: 0 } },
         strictPolicy: true,
         allowSelf: false,
         selfChatPeers: new Set(),
