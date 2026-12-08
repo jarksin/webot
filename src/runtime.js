@@ -117,7 +117,7 @@ function stripTrigger(text, triggers, botNames) {
   return output.trim();
 }
 
-export function acceptedMessage(message, config) {
+export function acceptedMessage(message, config, chatSettings = null) {
   if (!message?.chatId || !message?.senderId) {
     return { accepted: false, reason: "empty" };
   }
@@ -131,12 +131,20 @@ export function acceptedMessage(message, config) {
     : message.transport === "telegram"
       ? telegramSourceForMessage(config, message)
       : null;
+  const triggerOverride = ["all", "mention", "keyword"].includes(chatSettings?.triggerMode)
+    ? chatSettings.triggerMode
+    : "";
+  const overrideKeywords = Array.isArray(chatSettings?.triggerKeywords)
+    ? new Set(chatSettings.triggerKeywords.map((item) => String(item || "").trim()).filter(Boolean))
+    : null;
   const botNames = source?.botNames?.size
     ? source.botNames
     : config.identity.botNames;
-  const triggerKeywords = source?.triggerKeywords?.size
-    ? source.triggerKeywords
-    : config.policy.groupTriggers;
+  const triggerKeywords = triggerOverride === "keyword" && overrideKeywords?.size
+    ? overrideKeywords
+    : source?.triggerKeywords?.size
+      ? source.triggerKeywords
+      : config.policy.groupTriggers;
   const commandText = privateTriggerText(message);
   const groupPolicy = groupPolicyForMessage(config, message);
   const mentioned = Boolean(
@@ -269,7 +277,7 @@ export function acceptedMessage(message, config) {
           reason: "self-peer-incoming-disabled",
         };
       }
-    } else if (message.chatType === "group") {
+    } else if (!triggerOverride && message.chatType === "group") {
       if (
         !source.ignoreAllowlist &&
         !(source.groupMentionAnywhere && mentioned) &&
@@ -283,6 +291,7 @@ export function acceptedMessage(message, config) {
         };
       }
     } else if (
+      !triggerOverride &&
       !source.ignoreAllowlist &&
       !hasCaseInsensitive(
         source.allowedSenderIds,
@@ -300,6 +309,7 @@ export function acceptedMessage(message, config) {
     }
   }
   if (
+    !triggerOverride &&
     !source?.strictPolicy &&
     config.policy.allowedChatIds.size > 0 &&
     !has(config.policy.allowedChatIds, message.chatId)
@@ -307,6 +317,7 @@ export function acceptedMessage(message, config) {
     return { accepted: false, reason: "chat-not-allowed" };
   }
   if (
+    !triggerOverride &&
     !source?.strictPolicy &&
     config.policy.allowedSenderIds.size > 0 &&
     !has(config.policy.allowedSenderIds, message.senderId)
@@ -331,40 +342,64 @@ export function acceptedMessage(message, config) {
     message.exactSelfChat === true &&
     source?.allowSelf === true &&
     source?.selfChatWithoutPrefix === true;
-  if (source?.keywordOnly && !selfChatWithoutPrefix && !groupPolicy?.listenAll) {
+  if (triggerOverride === "mention") {
     const triggerText = message.chatType === "private" || outgoingPadGroupCommand
       ? commandText
       : message.text.trim();
-    const triggered = hasBotNamePrefix(triggerText, triggerKeywords);
-    if (!triggered) {
+    if (!mentioned && !hasBotNamePrefix(triggerText, botNames)) {
       return {
         accepted: false,
         reason: `${message.chatType}-not-triggered`,
         ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
       };
     }
-  } else if (message.chatType === "group" && !groupPolicy?.listenAll) {
-    const lowerText = message.text.toLowerCase();
-    const groupTriggers = source?.triggerKeywords?.size
-      ? source.triggerKeywords
-      : config.policy.groupTriggers;
-    const mentioned =
-      (message.selfId && message.mentions.includes(message.selfId)) ||
-      [...botNames].some((name) =>
-        lowerText.includes(`@${name.toLowerCase()}`),
-      );
-    const triggered = [...groupTriggers].some((trigger) =>
-      lowerText.startsWith(trigger.toLowerCase()),
-    );
-    const proactive =
-      hasCaseInsensitive(source?.allowedChatIds, message.chatId) &&
-      hasCaseInsensitive(source?.groupReplySenderIds, message.senderId);
-    if (!mentioned && !triggered && !proactive) {
+  } else if (triggerOverride === "keyword") {
+    const triggerText = message.chatType === "private" || outgoingPadGroupCommand
+      ? commandText
+      : message.text.trim();
+    if (!hasBotNamePrefix(triggerText, triggerKeywords)) {
       return {
         accepted: false,
-        reason: "group-not-triggered",
-        retainGroupContext: true,
+        reason: `${message.chatType}-not-triggered`,
+        ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
       };
+    }
+  } else if (triggerOverride !== "all") {
+    if (source?.keywordOnly && !selfChatWithoutPrefix && !groupPolicy?.listenAll) {
+      const triggerText = message.chatType === "private" || outgoingPadGroupCommand
+        ? commandText
+        : message.text.trim();
+      const triggered = hasBotNamePrefix(triggerText, triggerKeywords);
+      if (!triggered) {
+        return {
+          accepted: false,
+          reason: `${message.chatType}-not-triggered`,
+          ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
+        };
+      }
+    } else if (message.chatType === "group" && !groupPolicy?.listenAll) {
+      const lowerText = message.text.toLowerCase();
+      const groupTriggers = source?.triggerKeywords?.size
+        ? source.triggerKeywords
+        : config.policy.groupTriggers;
+      const groupMentioned =
+        (message.selfId && message.mentions.includes(message.selfId)) ||
+        [...botNames].some((name) =>
+          lowerText.includes(`@${name.toLowerCase()}`),
+        );
+      const triggered = [...groupTriggers].some((trigger) =>
+        lowerText.startsWith(trigger.toLowerCase()),
+      );
+      const proactive =
+        hasCaseInsensitive(source?.allowedChatIds, message.chatId) &&
+        hasCaseInsensitive(source?.groupReplySenderIds, message.senderId);
+      if (!groupMentioned && !triggered && !proactive) {
+        return {
+          accepted: false,
+          reason: "group-not-triggered",
+          retainGroupContext: true,
+        };
+      }
     }
   }
 

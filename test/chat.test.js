@@ -728,6 +728,46 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   const kbBody = await saveKb.json();
   assert.equal(kbBody.notes.length, 1);
 
+  // Conversation-level triggerMode, triggerKeywords & autoReceiveRedPackets overrides
+  const putConv = await fetch(`${base}/api/portal-chat/settings`, {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversation: "group:vip@chatroom",
+      change: {
+        triggerMode: "keyword",
+        triggerKeywords: "报价, 续费",
+        autoReceiveRedPackets: true,
+      },
+    }),
+  });
+  assert.equal(putConv.status, 200);
+  const convData = await putConv.json();
+  assert.equal(convData.overrides.triggerMode, "keyword");
+  assert.deepEqual(convData.overrides.triggerKeywords, ["报价", "续费"]);
+  assert.equal(convData.overrides.autoReceiveRedPackets, true);
+  assert.equal(convData.effective.autoReceiveRedPackets, true);
+  assert.equal(convData.effective.supportsRedPackets, true);
+
+  // Switching triggerMode away from keyword drops stale triggerKeywords
+  const putConvAll = await fetch(`${base}/api/portal-chat/settings`, {
+    method: "PUT",
+    headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversation: "group:vip@chatroom",
+      change: {
+        triggerMode: "all",
+        triggerKeywords: "报价",
+        autoReceiveRedPackets: false,
+      },
+    }),
+  });
+  assert.equal(putConvAll.status, 200);
+  const convAllData = await putConvAll.json();
+  assert.equal(convAllData.overrides.triggerMode, "all");
+  assert.equal(convAllData.overrides.triggerKeywords, undefined);
+  assert.equal(convAllData.overrides.autoReceiveRedPackets, false);
+
   // Remove binding disables the source
   const rem = await fetch(`${base}/api/portal-admin/bindings/remove`, {
     method: "POST",

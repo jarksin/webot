@@ -243,3 +243,46 @@ test("packet receive success alone cannot trigger thanks if opening fails or lac
     assert.equal(f.replies.length, 0);
   }
 });
+
+test("conversation-level autoReceiveRedPackets override can enable or disable red packets while respecting blocks", async () => {
+  const enableCase = fixture();
+  enableCase.source.autoReceiveRedPackets = false;
+  Object.assign(enableCase.message, {
+    messageType: 49, rawContent: "<packet/>",
+    chatType: "group", chatId: "vip@chatroom", replyTarget: "vip@chatroom",
+    app: { red_packet: { app_message_type: 2001, pay_message_id: "packet-override-on" } },
+  });
+  assert.equal(await handlePadAutoAction(enableCase.message, enableCase.dependencies), null);
+  const enabledRes = await handlePadAutoAction(enableCase.message, {
+    ...enableCase.dependencies,
+    chatSettings: { autoReceiveRedPackets: true },
+  });
+  assert.equal(enabledRes.reason, "auto_receive_red_packet:succeeded");
+  assert.equal(enableCase.calls.length, 2);
+
+  const disableCase = fixture();
+  disableCase.source.autoReceiveRedPackets = true;
+  Object.assign(disableCase.message, {
+    messageType: 49, rawContent: "<packet/>",
+    chatType: "group", chatId: "mute@chatroom", replyTarget: "mute@chatroom",
+    app: { red_packet: { app_message_type: 2001, pay_message_id: "packet-override-off" } },
+  });
+  assert.equal(await handlePadAutoAction(disableCase.message, {
+    ...disableCase.dependencies,
+    chatSettings: { autoReceiveRedPackets: false },
+  }), null);
+  assert.equal(disableCase.calls.length, 0);
+
+  const blockedCase = fixture();
+  blockedCase.source.autoReceiveRedPackets = false;
+  blockedCase.source.blockedChatIds.add("blocked@chatroom");
+  Object.assign(blockedCase.message, {
+    messageType: 49, rawContent: "<packet/>",
+    chatType: "group", chatId: "blocked@chatroom", replyTarget: "blocked@chatroom",
+    app: { red_packet: { app_message_type: 2001, pay_message_id: "packet-blocked" } },
+  });
+  assert.equal(await handlePadAutoAction(blockedCase.message, {
+    ...blockedCase.dependencies,
+    chatSettings: { autoReceiveRedPackets: true },
+  }), null);
+});

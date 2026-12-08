@@ -435,6 +435,14 @@ export function renderAccountSettingsView(container, {
     "收到新好友验证时自动通过并发送自然欢迎语",
     rules ? Boolean(rules.autoAcceptFriends) : false,
   );
+  const showRedPacketRule = rules ? rules.supportsRedPackets !== false : false;
+  const ruleAutoRedPackets = showRedPacketRule
+    ? makeSwitch(
+      "自动领取红包",
+      "收到私聊与群聊红包时自动领取并自然致谢；单个会话可在右侧详情面板覆盖",
+      Boolean(rules.autoReceiveRedPackets),
+    )
+    : null;
   const triggersInput = el("input", {
     className: "input",
     value: (rules?.triggerKeywords || []).join(", "),
@@ -607,6 +615,7 @@ export function renderAccountSettingsView(container, {
         keywordOnly: ruleKeywordOnly.input.checked,
         allowlistOnly: ruleAllowlistOnly.input.checked,
         autoAcceptFriends: ruleAutoFriends.input.checked,
+        ...(ruleAutoRedPackets ? { autoReceiveRedPackets: ruleAutoRedPackets.input.checked } : {}),
         triggerKeywords: triggersInput.value,
         botNames: botNamesInput.value,
         allowedSenderIds: allowedSendersInput.value,
@@ -729,6 +738,7 @@ export function renderAccountSettingsView(container, {
           ruleKeywordOnly.row,
           ruleAllowlistOnly.row,
           ruleAutoFriends.row,
+          ruleAutoRedPackets?.row || null,
         ),
         el(
           "div",

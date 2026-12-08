@@ -18,6 +18,8 @@ export function renderConversationDrawer(container, {
   const ov = settingsState?.overrides || {};
   const modes = settingsState?.modes || [];
   const scoped = Boolean(settingsState?.scoped);
+  const supportsRedPackets = Boolean(eff.supportsRedPackets);
+  const overrideCount = Object.keys(ov).length;
 
   // Derive current override choice for the 4-state AI reply mode selector
   let currentReplyMode = "inherit";
@@ -38,6 +40,54 @@ export function renderConversationDrawer(container, {
     el("option", { value: "manual", text: "人工接管（暂停此会话 AI）" }),
   );
   replyModeSelect.value = currentReplyMode;
+
+  const triggerModeSelect = el(
+    "select",
+    { name: "triggerMode", className: "input" },
+    el("option", { value: "", text: `继承账号默认（${eff.accountTriggerLabel || "账号默认规则"}）` }),
+    el("option", { value: "all", text: isGroup ? "全部消息触发（群内任意消息）" : "全部消息触发（无需触发词）" }),
+    el("option", { value: "mention", text: "仅 @ 或机器人称呼触发" }),
+    el("option", { value: "keyword", text: "仅触发词触发" }),
+  );
+  triggerModeSelect.value = ov.triggerMode || "";
+
+  const accountKwHint = Array.isArray(eff.accountTriggerKeywords) && eff.accountTriggerKeywords.length
+    ? `留空继承账号触发词：${eff.accountTriggerKeywords.join(", ")}`
+    : "例如：报价, 咨询, 客服（逗号分隔）";
+  const triggerKeywordsInput = el("input", {
+    name: "triggerKeywords",
+    className: "input",
+    value: Array.isArray(ov.triggerKeywords) ? ov.triggerKeywords.join(", ") : "",
+    placeholder: accountKwHint,
+    maxLength: 1000,
+  });
+  const triggerKeywordsField = el(
+    "div",
+    { className: "drawer-field drawer-sub-field", hidden: triggerModeSelect.value !== "keyword" },
+    el("label", { text: "会话专属触发词（可选）" }),
+    triggerKeywordsInput,
+    el("span", { className: "drawer-field-note", text: "多个触发词用逗号或换行分隔，留空则沿用账号触发词。" }),
+  );
+  triggerModeSelect.addEventListener("change", () => {
+    triggerKeywordsField.hidden = triggerModeSelect.value !== "keyword";
+  });
+
+  const redPacketSelect = supportsRedPackets
+    ? el(
+      "select",
+      { name: "autoReceiveRedPackets", className: "input" },
+      el("option", { value: "", text: `继承账号默认（${eff.accountAutoReceiveRedPackets ? "开启" : "关闭"}）` }),
+      el("option", { value: "on", text: "开启（自动领取并致谢）" }),
+      el("option", { value: "off", text: "关闭（此会话不自动抢红包）" }),
+    )
+    : null;
+  if (redPacketSelect) {
+    redPacketSelect.value = ov.autoReceiveRedPackets === true
+      ? "on"
+      : ov.autoReceiveRedPackets === false
+        ? "off"
+        : "";
+  }
 
   const modeSelect = el(
     "select",
@@ -71,12 +121,19 @@ export function renderConversationDrawer(container, {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const replyMode = replyModeSelect.value;
+    const triggerMode = triggerModeSelect.value || null;
+    const redPacket = redPacketSelect ? redPacketSelect.value : "";
     const change = {
       mode: modeSelect.value || null,
       model: modelInput.value.trim() || null,
       systemPrompt: promptInput.value.trim() || null,
       autoRun: replyMode === "inherit" ? null : replyMode !== "manual",
       autoSend: replyMode === "inherit" || replyMode === "manual" ? null : replyMode === "auto",
+      triggerMode,
+      triggerKeywords: triggerMode === "keyword" ? (triggerKeywordsInput.value.trim() || null) : null,
+      ...(supportsRedPackets ? {
+        autoReceiveRedPackets: redPacket === "on" ? true : redPacket === "off" ? false : null,
+      } : {}),
     };
     statusText.textContent = "保存中…";
     try {
@@ -96,10 +153,25 @@ export function renderConversationDrawer(container, {
   });
 
   form.append(
-    el("div", { className: "drawer-field" }, el("label", { text: "此会话 AI 接管方式" }), replyModeSelect),
-    el("div", { className: "drawer-field" }, el("label", { text: "AI 后端覆盖" }), modeSelect),
-    el("div", { className: "drawer-field" }, el("label", { text: "模型覆盖" }), modelInput),
-    el("div", { className: "drawer-field" }, el("label", { text: "专属客服提示词" }), promptInput),
+    el(
+      "div",
+      { className: "drawer-group" },
+      el("div", { className: "drawer-group-title", text: "响应与触发策略" }),
+      el("div", { className: "drawer-field" }, el("label", { text: "AI 接管方式" }), replyModeSelect),
+      el("div", { className: "drawer-field" }, el("label", { text: "触发方式覆盖" }), triggerModeSelect),
+      triggerKeywordsField,
+      redPacketSelect
+        ? el("div", { className: "drawer-field" }, el("label", { text: "自动抢红包" }), redPacketSelect)
+        : null,
+    ),
+    el(
+      "div",
+      { className: "drawer-group" },
+      el("div", { className: "drawer-group-title", text: "模型与话术覆盖" }),
+      el("div", { className: "drawer-field" }, el("label", { text: "AI 后端覆盖" }), modeSelect),
+      el("div", { className: "drawer-field" }, el("label", { text: "模型覆盖" }), modelInput),
+      el("div", { className: "drawer-field" }, el("label", { text: "专属客服提示词" }), promptInput),
+    ),
   );
 
   const footer = el(
@@ -109,7 +181,7 @@ export function renderConversationDrawer(container, {
       "div",
       { className: "drawer-actions" },
       submitBtn,
-      Object.keys(ov).length
+      overrideCount
         ? el("button", {
           type: "button",
           className: "btn btn-ghost",
@@ -128,7 +200,12 @@ export function renderConversationDrawer(container, {
     el(
       "div",
       { className: "drawer-header" },
-      el("strong", { text: "会话详情与 AI 策略" }),
+      el(
+        "div",
+        { className: "drawer-header-title" },
+        el("strong", { text: "会话详情与策略" }),
+        overrideCount ? el("span", { className: "mini-pill blue", text: `${overrideCount} 项覆盖` }) : null,
+      ),
       el(
         "button",
         { type: "button", className: "icon-btn", "aria-label": "关闭面板", onClick: onClose },
@@ -170,8 +247,7 @@ export function renderConversationDrawer(container, {
       el(
         "div",
         { className: "drawer-section" },
-        el("h3", { text: "独立 AI 客服覆盖" }),
-        el("p", { className: "drawer-hint", text: "针对单个重要客户或群聊，可随时切为「人工接管」或指定专属模型与话术。" }),
+        el("p", { className: "drawer-hint", text: "针对单个重要客户或群聊独立覆盖接管方式、触发规则、抢红包与专属模型。" }),
         form,
       ),
     ),

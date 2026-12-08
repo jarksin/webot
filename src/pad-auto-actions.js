@@ -13,7 +13,7 @@ function confirmedActionData(response) {
 
 // Account policy authorizes these two operations independently of chat triggers.
 // Claim before sending: uncertain outcomes must never be retried on WS replay.
-export async function handlePadAutoAction(message, { config, caseStore, transport, logger, generateReply }) {
+export async function handlePadAutoAction(message, { config, caseStore, transport, logger, generateReply, chatSettings = null }) {
   if (message.transport !== "pad" || message.protocol === "qw_pad" ||
       message.direction !== "incoming" || !config.channels.has("pad")) return null;
   const source = config.pad.sources.find((item) => item.id === message.sourceId);
@@ -22,7 +22,10 @@ export async function handlePadAutoAction(message, { config, caseStore, transpor
   if (!source?.enabled || source.blockedSenderIds.has(sender) ||
       source.blockedChatIds.has(message.chatId)) return null;
   const friend = message.messageType === 37 && source.autoAcceptFriends;
-  const packet = message.messageType === 49 && source.autoReceiveRedPackets &&
+  const autoReceiveRedPackets = typeof chatSettings?.autoReceiveRedPackets === "boolean"
+    ? chatSettings.autoReceiveRedPackets
+    : source.autoReceiveRedPackets;
+  const packet = message.messageType === 49 && autoReceiveRedPackets &&
     Number(message.app?.red_packet?.app_message_type) === 2001;
   if (!friend && !packet) return null;
   const operation = friend ? "accept_friend" : "receive_red_packet";

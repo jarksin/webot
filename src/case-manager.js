@@ -329,7 +329,7 @@ export class CaseManager {
   }
 
   async receive(message) {
-    const decision = acceptedMessage(message, this.config);
+    const decision = acceptedMessage(message, this.config, this.chatSettingsForMessage(message));
     if (decision.retainGroupContext || (
       decision.accepted && message.chatType === "group"
     )) {
@@ -557,7 +557,7 @@ export class CaseManager {
       ...this.groupContextSettings(), limit: 200, caseId,
       afterMessageId: latest.message.messageId, includeLaterObserved: true,
     }).some((entry) => policy.humanReplySenderIds.includes(entry.sender_id) &&
-      acceptedMessage(entry.message, this.config).retainGroupContext === true);
+      acceptedMessage(entry.message, this.config, this.chatSettingsForMessage(entry.message)).retainGroupContext === true);
     if (!answered) return false;
     this.stop(caseId);
     this.caseStore.discardPending(caseId, latest.id, "replied");

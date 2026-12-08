@@ -779,6 +779,7 @@ export class WebotApplication {
       config: this.config, caseStore: this.caseStore,
       transport: this.transports.pad, logger: this.logger,
       generateReply: (...args) => this.generatePadAutoReply(...args),
+      chatSettings: this.chats.forMessage(message),
     });
     if (automatic) {
       this.caseStore.markSyncedMessageResult(message, automatic);

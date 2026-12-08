@@ -1010,3 +1010,52 @@ test("proactive group replies require both explicit room and sender opt-in", () 
   assert.equal(own.accepted, false);
   assert.equal(own.retainGroupContext, true);
 });
+
+test("conversation-level triggerMode and triggerKeywords override account rules without bypassing blocks", () => {
+  const cfg = loadConfig({}, {
+    pad: {
+      sources: [{
+        id: "main",
+        selfId: "bot",
+        botNames: ["小助手"],
+        triggerKeywords: ["客服"],
+        allowedChatIds: [],
+        allowedSenderIds: [],
+        blockedChatIds: ["blocked@chatroom"],
+        blockedSenderIds: ["blocked_user"],
+        allowlistOnly: true,
+      }],
+    },
+  });
+  const groupMsg = {
+    transport: "pad", sourceId: "main", selfId: "bot",
+    chatType: "group", chatId: "room@chatroom", senderId: "alice",
+    direction: "incoming", text: "请问支持发票吗", mentions: [],
+  };
+  assert.equal(acceptedMessage(groupMsg, cfg).accepted, false);
+  assert.equal(acceptedMessage(groupMsg, cfg, { triggerMode: "all" }).accepted, true);
+  assert.equal(acceptedMessage({ ...groupMsg, chatId: "blocked@chatroom" }, cfg, { triggerMode: "all" }).reason, "chat-blocked");
+  assert.equal(acceptedMessage({ ...groupMsg, senderId: "blocked_user" }, cfg, { triggerMode: "all" }).reason, "sender-blocked");
+
+  assert.deepEqual(acceptedMessage(groupMsg, cfg, { triggerMode: "mention" }), {
+    accepted: false, reason: "group-not-triggered", retainGroupContext: true,
+  });
+  assert.equal(acceptedMessage({ ...groupMsg, mentions: ["bot"], text: "@小助手 你好" }, cfg, { triggerMode: "mention" }).accepted, true);
+  assert.equal(acceptedMessage({ ...groupMsg, text: "小助手 查一下订单" }, cfg, { triggerMode: "mention" }).accepted, true);
+
+  assert.deepEqual(
+    acceptedMessage({ ...groupMsg, text: "客服 查一下" }, cfg, { triggerMode: "keyword", triggerKeywords: ["报价"] }),
+    { accepted: false, reason: "group-not-triggered", retainGroupContext: true },
+  );
+  const kwRes = acceptedMessage(
+    { ...groupMsg, text: "报价 企业版多少钱" },
+    cfg,
+    { triggerMode: "keyword", triggerKeywords: ["报价"] },
+  );
+  assert.equal(kwRes.accepted, true);
+  assert.equal(kwRes.text, "企业版多少钱");
+  assert.equal(
+    acceptedMessage({ ...groupMsg, text: "客服 查一下" }, cfg, { triggerMode: "keyword" }).accepted,
+    true,
+  );
+});

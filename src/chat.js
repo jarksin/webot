@@ -4,6 +4,7 @@ import { createProvider } from "./providers.js";
 
 const ALL_MODES = ["codex", "antigravity", "openai-compatible", "webhook", "echo"];
 const PORTAL_MODES = ["antigravity", "openai-compatible"];
+const TRIGGER_MODES = ["all", "mention", "keyword"];
 const NICKNAME_PROBE_COOLDOWN_MS = 10 * 60_000;
 
 export function parseArticleMessage(text, sourceLabel = "") {
@@ -702,6 +703,16 @@ export class ChatWorkspace {
           ["autoRun", "autoSend"].includes(key) && typeof value === "boolean" ||
           ["model", "systemPrompt"].includes(key) && typeof value === "string" && value.length <= 12000) {
           settings[key] = value;
+        } else if (conversation && key === "autoReceiveRedPackets" && typeof value === "boolean") {
+          settings.autoReceiveRedPackets = value;
+        } else if (conversation && key === "triggerMode" && TRIGGER_MODES.includes(value)) {
+          settings.triggerMode = value;
+        } else if (conversation && key === "triggerKeywords" && (typeof value === "string" || Array.isArray(value))) {
+          const keywords = parseStringList(value);
+          if (keywords.length > 50 || keywords.some((item) => item.length > 100)) {
+            throw chatError(400, "触发词数量或长度超出限制");
+          }
+          if (keywords.length) settings.triggerKeywords = keywords;
         } else if (!conversation && key === "llmBaseUrl" && typeof value === "string" && value.length <= 1000) {
           const trimmed = value.trim();
           if (!validHttpUrl(trimmed)) throw chatError(400, "API Base URL 必须为有效的 http(s) 地址");
@@ -711,6 +722,9 @@ export class ChatWorkspace {
         } else {
           throw chatError(400, "聊天设置无效");
         }
+      }
+      if (conversation && settings.triggerMode !== "keyword") {
+        delete settings.triggerKeywords;
       }
       // Preserve previously stored account-level API key unless explicitly cleared or replaced.
       if (!conversation && !settings.llmApiKey && change.clearLlmApiKey !== true && existing.llmApiKey) {
@@ -779,11 +793,16 @@ export class ChatWorkspace {
       }
       const { assistant } = this.app.config;
       const trial = this.trialStatus(account, binding);
+      const source = account.transport === "pad"
+        ? this.app.padSourceFor(this.app.config, account.id)
+        : account.transport === "telegram"
+          ? this.app.config.telegram?.sources?.find((item) => item.id === account.id) || null
+          : null;
+      const supportsRedPackets = account.transport === "pad" && account.protocol !== "qw_pad";
       let rules = null;
       let agentPolicy = "";
       let knowledge = null;
       if (!conversation && account.transport === "pad") {
-        const source = this.app.padSourceFor(this.app.config, account.id);
         if (source) {
           rules = {
             ignoreAllowlist: Boolean(source.ignoreAllowlist),
@@ -792,6 +811,7 @@ export class ChatWorkspace {
             allowlistOnly: Boolean(source.allowlistOnly),
             autoAcceptFriends: Boolean(source.autoAcceptFriends),
             autoReceiveRedPackets: Boolean(source.autoReceiveRedPackets),
+            supportsRedPackets,
             allowedSenderIds: [...(source.allowedSenderIds || [])],
             allowedChatIds: [...(source.allowedChatIds || [])],
             blockedSenderIds: [...(source.blockedSenderIds || [])],
@@ -810,6 +830,19 @@ export class ChatWorkspace {
         const doc = await this.app.agentDocument(account.id).catch(() => null);
         agentPolicy = doc?.content || "";
       }
+      const isGroupConv = conversation.startsWith("group:");
+      const accountTriggerLabel = source?.keywordOnly
+        ? "仅触发词"
+        : isGroupConv
+          ? (source?.groupPolicies?.[conversation.slice(6)]?.listenAll ? "全部消息" : "@ 或触发词")
+          : source?.allowlistOnly
+            ? "仅白名单私聊"
+            : source?.ignoreAllowlist
+              ? "全部私聊消息"
+              : "账号默认规则";
+      const accountTriggerKeywords = [
+        ...(source?.triggerKeywords?.size ? source.triggerKeywords : this.app.config.policy.groupTriggers),
+      ];
       return {
         scoped: Boolean(scopedAccount),
         overrides,
@@ -822,6 +855,17 @@ export class ChatWorkspace {
           llmApiKeyConfigured: Boolean(eff.llmApiKey || assistant.llmApiKey),
           llmApiKeySource: eff.llmApiKey ? "account" : assistant.llmApiKey ? "global" : "none",
           llmApiKeyMask: eff.llmApiKey ? maskSecret(eff.llmApiKey) : "",
+          ...(conversation ? {
+            triggerMode: eff.triggerMode || "",
+            triggerKeywords: eff.triggerKeywords || accountTriggerKeywords,
+            accountTriggerLabel,
+            accountTriggerKeywords,
+            supportsRedPackets,
+            accountAutoReceiveRedPackets: Boolean(source?.autoReceiveRedPackets),
+            autoReceiveRedPackets: typeof eff.autoReceiveRedPackets === "boolean"
+              ? eff.autoReceiveRedPackets
+              : Boolean(source?.autoReceiveRedPackets),
+          } : {}),
         },
         globalDefaults: {
           mode: binding ? "antigravity" : assistant.mode,
