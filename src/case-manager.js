@@ -236,6 +236,7 @@ export class CaseManager {
   }
 
   async hydrateTelegramMedia(message) {
+    message = { ...message, senderName: message.senderName || this.caseStore.directoryDisplayName(message.sourceId, message.senderId) };
     if (message?.transport === "pad") return this.hydratePadMedia(message);
     if (message?.transport !== "telegram") return message;
     const attachments = Array.isArray(message?.attachments)
@@ -343,6 +344,7 @@ export class CaseManager {
   }
 
   async receive(message) {
+    message = { ...message, senderName: message.senderName || this.caseStore.directoryDisplayName(message.sourceId, message.senderId) };
     const decision = acceptedMessage(message, this.config, this.chatSettingsForMessage(message));
     if (decision.retainGroupContext || (
       decision.accepted && message.chatType === "group"
@@ -890,7 +892,7 @@ export class CaseManager {
         ...(currentMessage.chatType === "group" ? {
           currentGroupMessages: pending.map(({ message, text }) => ({
             senderId: message.senderId,
-            senderName: message.senderName,
+            senderName: message.senderName || this.caseStore.directoryDisplayName(message.sourceId, message.senderId),
             text: text || message.text,
           })),
         } : {}),
