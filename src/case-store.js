@@ -1216,6 +1216,7 @@ export class CaseStore {
     const item = this.caseRow(caseId);
     if (!item) return null;
     const session = this.workerSession(caseId);
+    const lastError = session?.status === "stopped" ? "" : item.last_error || session?.last_error || "";
     const turns = session ? this.db.prepare(`
       SELECT message, created_at AS at FROM progress
       WHERE case_id=? AND run_count=? AND (level='live_public' OR (?=0 AND level='live'))
@@ -1226,7 +1227,7 @@ export class CaseStore {
         status: item.status,
         updatedAt: item.updated_at,
         turns,
-        lastError: item.last_error || session?.last_error ? "本次回复处理失败" : "",
+        lastError: lastError ? "本次回复处理失败" : "",
         worker: session ? {
           status: session.status,
           model: session.model || "",
@@ -1241,7 +1242,7 @@ export class CaseStore {
       caseId: item.case_id,
       status: item.status,
       title: item.title,
-      lastError: item.last_error || session?.last_error || "",
+      lastError,
       updatedAt: item.updated_at,
       turns,
       worker: session
@@ -1700,6 +1701,43 @@ export class CaseStore {
       UPDATE messages SET message_json=json_set(message_json,'$.desktopFollowupSessionId',?)
       WHERE source_id=? AND message_id=?
     `).run(sessionId, message.sourceId, message.messageId);
+  }
+
+  privateContextBefore(message, options = {}) {
+    if (message?.transport !== "pad" || message.chatType !== "private") return [];
+    const limit = Math.min(Math.max(Number(options.limit) || 0, 0), 200);
+    if (!limit) return [];
+    const caseId = options.caseId || this.sessionCaseIdFor(message);
+    const upper = this.syncedMessageByMessageId(message.sourceId, message.messageId) || {
+      id: Number.MAX_SAFE_INTEGER, timestamp: Number(message.timestamp || now()),
+    };
+    const after = options.afterMessageId
+      ? this.syncedMessageByMessageId(message.sourceId, options.afterMessageId) ||
+        this.db.prepare("SELECT timestamp, 0 AS id FROM messages WHERE case_id=? AND message_id=?")
+          .get(caseId, options.afterMessageId)
+      : null;
+    const since = upper.timestamp - (Number(options.retentionHours) || 168) * 60 * 60_000;
+    const lower = after || { id: 0, timestamp: since };
+    const excluded = new Set(options.excludeMessageIds || []);
+    return this.syncedMessages({
+      sourceId: message.sourceId, conversationId: conversationIdFor(message), limit: 1000,
+    }).filter((row) =>
+      row.timestamp >= since &&
+      (row.timestamp > lower.timestamp || row.timestamp === lower.timestamp && row.id > lower.id) &&
+      (row.timestamp < upper.timestamp || row.timestamp === upper.timestamp && row.id < upper.id) &&
+      !excluded.has(row.message_id) &&
+      !/^\s*(?:<msg>\s*<op\b|<\?xml[^>]*>\s*<sysmsg\b|<sysmsg\b)/i.test(row.text) &&
+      !["blocked", "sender-blocked", "chat-blocked", "assistant-echo"].includes(row.decision) &&
+      row.metadata?.outboundOrigin !== "ai" &&
+      this.contextSessionCaseId({ ...message, messageId: row.message_id }, row.metadata?.sessionCaseId) === caseId
+    ).slice(-limit).map((row) => ({
+      ...row,
+      message: {
+        transport: message.transport, sourceId: message.sourceId, chatType: "private",
+        chatId: message.chatId, senderId: row.sender_id, senderName: row.sender_name,
+        messageId: row.message_id, text: row.text, reference: row.metadata?.reference,
+      },
+    }));
   }
 
   groupContextBefore(message, options = {}) {
@@ -2219,6 +2257,13 @@ export class CaseStore {
     return this.db
       .prepare("SELECT * FROM worker_sessions WHERE case_id=?")
       .get(caseId) || null;
+  }
+
+  recordProviderRuntime(caseId, runCount, { model, reasoningEffort }) {
+    this.db.prepare(`
+      UPDATE worker_sessions SET model=?, reasoning_effort=?, updated_at=?
+      WHERE case_id=? AND run_count=? AND status='running'
+    `).run(model, reasoningEffort, now(), caseId, runCount);
   }
 
   recordProviderResult(caseId, result = {}) {

@@ -137,9 +137,13 @@ and credentials are not included in assistant prompts.
 ## Group Support Configuration
 
 An installation can add `groupPolicies` to a Pad source, keyed by exact group
-ID. The ordinary source allowlist and blocklist still apply. Each policy supports:
+ID. For accounts managed in Webot settings, open the group conversation's
+settings to edit its default trigger, member filters and acknowledgement filter.
+The ordinary source allowlist and blocklist still apply. Each policy supports:
 
-- `listenAll`: accept group questions without a keyword or mention.
+- `triggerMode`: `all`, `mention`, or `keyword`. Leave empty to use the account default.
+- `triggerKeywords`: custom keywords for `keyword` mode. An empty list uses the account keywords.
+- `listenAll`: legacy equivalent of `triggerMode: "all"` when no explicit mode is set.
 - `ignoredSenderIds`: never trigger a reply for these stable sender IDs.
 - `mentionOnlySenderIds`: require a mention of the source account from these senders.
 - `ignoreAcknowledgements`: ignore standalone closings such as “好的” or “谢谢”; questions and attachments still trigger.

@@ -330,7 +330,7 @@ export class CaseManager {
   }
 
   async receive(message) {
-    const decision = acceptedMessage(message, this.config);
+    const decision = acceptedMessage(message, this.config, this.chatSettingsForMessage(message));
     if (decision.retainGroupContext || (
       decision.accepted && message.chatType === "group"
     )) {
@@ -469,10 +469,16 @@ export class CaseManager {
               activeRun.controller.signal.aborted ||
               this.running.get(ingested.caseId) !== activeRun
             ) return { accepted: false, reason: "turn-ended" };
+            const priorInput = this.caseStore.messageByRowId(ingested.caseId, activeRun.inputCutoffMessageId());
+            const conversationContext = this.caseStore.privateContextBefore(message, {
+              ...this.groupContextSettings(), caseId: ingested.caseId,
+              afterMessageId: priorInput?.message_id,
+            });
             const result = await this.provider.steer({
               caseId: ingested.caseId,
               text: clean.text,
               message,
+              conversationContext,
               messageId: String(ingested.messageRow),
             });
             if (result?.accepted && !activeRun.controller.signal.aborted) {
@@ -558,7 +564,7 @@ export class CaseManager {
       ...this.groupContextSettings(), limit: 200, caseId,
       afterMessageId: latest.message.messageId, includeLaterObserved: true,
     }).some((entry) => policy.humanReplySenderIds.includes(entry.sender_id) &&
-      acceptedMessage(entry.message, this.config).retainGroupContext === true);
+      acceptedMessage(entry.message, this.config, this.chatSettingsForMessage(entry.message)).retainGroupContext === true);
     if (!answered) return false;
     this.stop(caseId);
     this.caseStore.discardPending(caseId, latest.id, "replied");
@@ -834,7 +840,10 @@ export class CaseManager {
           : trigger.message.attachments,
       };
       if (access === "owner") currentRun.ownerMessage = currentMessage;
-      const conversationContext = this.caseStore.groupContextBefore(
+      const contextBefore = trigger.message.chatType === "private"
+        ? this.caseStore.privateContextBefore.bind(this.caseStore)
+        : this.caseStore.groupContextBefore.bind(this.caseStore);
+      const conversationContext = contextBefore(
         trigger.message,
         {
           ...this.groupContextSettings(),
@@ -849,8 +858,7 @@ export class CaseManager {
       const providerRequest = {
         caseId,
         conversationTitle: this.caseStore.caseRow(caseId)?.title || "",
-        codexSessionId: previousMessage && this.requesterAccess(previousMessage.message) !== access
-          ? "" : session.codex_session_id || "",
+        codexSessionId: session.codex_session_id || "",
         message: currentMessage,
         history,
         conversationContext,
@@ -875,6 +883,7 @@ export class CaseManager {
         } : {}),
         signal: controller.signal,
         onItem,
+        onRuntime: (runtime) => this.caseStore.recordProviderRuntime(caseId, session.run_count, runtime),
         runtimeOverrides: runtimeOverrides(this.caseStore, caseId),
       };
       const maxTransientRetries = Math.max(

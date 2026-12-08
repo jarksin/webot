@@ -31,6 +31,7 @@ import {
   Save,
   Search,
   Send,
+  Settings,
   Sparkles,
   Square,
   SquarePen,
@@ -90,6 +91,7 @@ const ICONS = {
   Save,
   Search,
   Send,
+  Settings,
   Sparkles,
   Square,
   SquarePen,
@@ -164,6 +166,7 @@ const state = {
   draftActionId: null,
   caseDetail: null,
   aiCases: [],
+  aiSessionFilter: "all", // "all" | "running" | "draft" | "failed"
   selectedCaseConversation: "",
   selectedCaseDetail: null,
   sessionDraftOpen: new Map(),
@@ -297,6 +300,30 @@ function renderFilterBar() {
     );
     draftBadge.hidden = draftCount === 0;
     draftBadge.textContent = draftCount > 99 ? "99+" : String(draftCount);
+  } else if (state.activeTab === "ai-sessions") {
+    const runningCount = state.aiCases.filter((c) => c.status === "running" || c.status === "waiting").length;
+    const draftCount = state.aiCases.filter((c) => c.status === "draft_ready").length;
+    const failedCount = state.aiCases.filter((c) => c.status === "failed").length;
+    const filters = [
+      { id: "all", label: `全部 ${state.aiCases.length}` },
+      { id: "running", label: runningCount ? `运行中 ${runningCount}` : "运行中" },
+      { id: "draft", label: draftCount ? `待审核 ${draftCount}` : "待审核" },
+      { id: "failed", label: failedCount ? `异常 ${failedCount}` : "异常" },
+    ];
+    filterBar.replaceChildren(
+      ...filters.map((item) =>
+        el("button", {
+          type: "button",
+          className: `filter-tab${state.aiSessionFilter === item.id ? " is-active" : ""}`,
+          text: item.label,
+          onClick: () => {
+            state.aiSessionFilter = item.id;
+            renderFilterBar();
+            renderAiSessions();
+          },
+        }),
+      ),
+    );
   } else if (state.activeTab === "contacts") {
     const filters = [
       { id: "", label: `全部 ${state.contacts.length}` },
@@ -390,7 +417,12 @@ function renderConversationList() {
             "span",
             { className: "row-sub" },
             el("span", { className: "preview-line" }, previewPrefix, el("span", { className: "ellipsis", text: preview })),
-            !isOfficial ? el("span", { className: `ai-dot tone-${aiMeta.tone}`, title: aiMeta.label }) : null,
+            el(
+              "span",
+              { className: "row-indicators" },
+              !isOfficial && chat.hasOverride ? el("span", { className: "override-badge", title: "已配置会话独立覆盖" }, "独立") : null,
+              !isOfficial ? el("span", { className: `ai-dot tone-${aiMeta.tone}`, title: aiMeta.label }) : null,
+            ),
           ),
         ),
       );
@@ -426,6 +458,18 @@ function caseStatusText(status) {
   }[status] || status || "空闲";
 }
 
+function caseStatusTone(status) {
+  return {
+    running: "blue",
+    waiting: "indigo",
+    draft_ready: "amber",
+    replied: "green",
+    failed: "red",
+    stopped: "muted",
+    new: "muted",
+  }[status] || "muted";
+}
+
 function recordedModel(value) {
   const model = String(value || "").trim();
   return model && !["antigravity", "codex", "openai-compatible", "echo"].includes(model.toLowerCase())
@@ -438,7 +482,11 @@ function renderCaseDetailsBlock(detail) {
   const summary = [recordedModel(worker.model) || "模型未记录", caseStatusText(detail.status)].join(" · ");
   return el("details", { className: "reply-case-details", open: true },
     el("summary", { className: "reply-case-summary" },
-      icon("cpu"), el("span", { text: summary }), icon("chevron-down", "chev")),
+      icon("activity"),
+      el("span", { className: "trace-title", text: "执行轨迹" }),
+      el("span", { className: "trace-meta ellipsis", text: summary }),
+      el("span", { className: "mini-pill muted", text: `${turns.length} 步` }),
+      icon("chevron-down", "chev")),
     el("div", { className: "reply-case-body" },
       detail.lastError ? el("div", { className: "session-error", role: "alert" },
         icon("alert-circle"), el("div", {},
@@ -446,48 +494,63 @@ function renderCaseDetailsBlock(detail) {
           el("p", { text: detail.lastError }))) : null,
       turns.length ? el("div", { className: "case-progress-list" },
         ...turns.map((entry) => el("div", { className: "case-progress-row case-turn" },
+          el("span", { className: "trace-node" }),
           el("time", { text: formatShortTime(entry.at) }),
-          el("span", { text: entry.message }))))
-        : el("span", { className: "muted", text: "暂无中间输出" })));
+          el("span", { className: "trace-msg", text: entry.message }))))
+        : el("div", { className: "trace-empty muted", text: "暂无中间执行输出" })));
 }
 
 function copySessionValue(label, value) {
   if (!value) return null;
   return el("div", { className: "session-id-row" },
-    el("span", { text: label }), el("code", { text: value }),
-    el("button", { type: "button", className: "icon-btn xs", title: `复制${label}`,
-      "aria-label": `复制${label}`, onClick: async () => {
-        const ok = await copyText(value);
-        showToast(ok ? `已复制${label}` : "复制失败", !ok);
-      } }, icon("copy")));
+    el("span", { className: "session-id-label", text: label }),
+    el("div", { className: "session-id-val" },
+      el("code", { text: value, title: value }),
+      el("button", { type: "button", className: "icon-btn xs", title: `复制${label}`,
+        "aria-label": `复制${label}`, onClick: async () => {
+          const ok = await copyText(value);
+          showToast(ok ? `已复制${label}` : "复制失败", !ok);
+        } }, icon("copy"))));
 }
 
 function renderSessionDrafts(detail) {
   const drafts = detail.drafts || [];
   const pending = drafts.find((draft) => draft.status === "draft");
   const labels = { sent: "已发送", sending: "发送中", draft: "待审核", discarded: "已忽略", superseded: "已取消" };
+  const tones = { sent: "green", sending: "blue", draft: "amber", discarded: "muted", superseded: "muted" };
   return el("section", { className: "session-drafts" },
-    el("div", { className: "session-section-head" }, el("h2", { text: "AI 回复" }),
-      el("span", { className: "muted", text: `${drafts.length} 条回复记录` })),
-    !drafts.length ? el("p", { className: "muted", text: "本会话还没有生成回复。" }) : null,
+    el("div", { className: "session-section-head" },
+      el("div", { className: "session-section-title" },
+        icon("sparkles"),
+        el("h2", { text: "AI 回复记录" }),
+      ),
+      el("span", { className: "mini-pill muted", text: `${drafts.length} 条` })),
+    !drafts.length
+      ? el("div", { className: "session-empty-card" },
+        el("p", { className: "muted", text: "本会话还没有生成回复。" }))
+      : null,
     ...drafts.map((draft, index) => el("details", { className: "session-draft",
       open: state.sessionDraftOpen.get(draft.id) ?? index === 0,
       onToggle: (event) => state.sessionDraftOpen.set(draft.id, event.currentTarget.open),
     },
       el("summary", {},
-        el("span", { className: `pill ${draft.status === "draft" ? "amber" : draft.status === "sent" ? "blue" : "muted"}`, text: labels[draft.status] || draft.status }),
+        el("span", { className: `pill ${tones[draft.status] || "muted"}`, text: labels[draft.status] || draft.status }),
+        el("span", { className: "session-draft-id", text: `#${draft.id}` }),
         el("span", { className: "session-draft-preview ellipsis", text: draft.text || "附件回复" }),
-        el("time", { text: formatShortTime(draft.createdAt) }), icon("chevron-down", "chev")),
+        el("time", { text: formatShortTime(draft.createdAt) }),
+        icon("chevron-down", "chev")),
       el("div", { className: "session-draft-body" },
-        el("div", { className: "session-draft-meta muted", text: `#${draft.id} · ${recordedModel(draft.model) || "模型未记录"}` }),
+        el("div", { className: "session-draft-meta" },
+          el("span", { className: "draft-meta-chip", text: `回复 #${draft.id}` }),
+          el("span", { className: "draft-meta-chip mono", text: recordedModel(draft.model) || "模型未记录" })),
         el("div", { className: "session-draft-text", text: draft.text || "（无文本内容）" }),
         draft.error ? el("p", { className: "session-draft-error", role: "alert", text: draft.error }) : null,
         el("div", { className: "session-draft-actions" },
-          el("button", { type: "button", className: "btn btn-ghost btn-sm", text: "复制回复",
+          el("button", { type: "button", className: "btn btn-secondary btn-sm",
             onClick: async () => {
               const ok = await copyText(draft.text);
               showToast(ok ? "已复制回复" : "复制失败", !ok);
-            } }),
+            } }, icon("copy"), el("span", { text: "复制回复" })),
           draft === pending ? el("button", { type: "button", className: "btn btn-primary btn-sm", text: "前往审核发送",
             onClick: async () => { await switchTab("messages"); await selectConversation(state.selectedCaseConversation); },
           }) : null)))));
@@ -497,70 +560,172 @@ function renderCaseActions(detail) {
   if (state.scoped || !detail) return null;
   const running = detail.worker?.status === "running";
   return el("div", { className: "case-inline-actions" },
-    el("button", { type: "button", className: "btn btn-secondary btn-xs",
-      disabled: state.caseBusy, text: running ? "停止 Worker" : "重新生成",
+    el("button", { type: "button", className: `btn ${running ? "btn-danger-soft" : "btn-primary"} btn-sm`,
+      disabled: state.caseBusy,
       onClick: () => { void handleCaseAction(running ? "stop" : "run"); },
-    }),
-    !running ? el("button", { type: "button", className: "btn btn-ghost btn-xs",
-      disabled: state.caseBusy, text: "清空上下文",
+    }, icon(running ? "square" : "play"), el("span", { text: running ? "停止 Worker" : "重新生成" })),
+    !running ? el("button", { type: "button", className: "btn btn-ghost btn-sm",
+      disabled: state.caseBusy,
+      title: "清空此会话的 AI 上下文",
       onClick: () => { void handleCaseAction("clear"); },
-    }) : null);
+    }, icon("eraser"), el("span", { text: "清空上下文" })) : null);
 }
 
 function renderAiSessions() {
   if (state.activeTab !== "ai-sessions") return;
-  const scrollTop = aiSessionsStage.querySelector(".ai-session-detail")?.scrollTop || 0;
+  const scrollTop = aiSessionsStage.querySelector(".ai-session-scroll")?.scrollTop || 0;
   const query = state.searchQuery.trim().toLowerCase();
-  const visible = state.aiCases.filter((item) =>
-    !query || [item.title, item.peer, recordedModel(item.model), caseStatusText(item.status)]
-      .some((text) => String(text || "").toLowerCase().includes(query)));
-  listScroll.replaceChildren(...(visible.length ? visible.map((item) =>
-    el("button", {
+  const visible = state.aiCases.filter((item) => {
+    if (state.aiSessionFilter === "running" && !["running", "waiting"].includes(item.status)) return false;
+    if (state.aiSessionFilter === "draft" && item.status !== "draft_ready") return false;
+    if (state.aiSessionFilter === "failed" && item.status !== "failed") return false;
+    if (!query) return true;
+    return [item.title, item.peer, recordedModel(item.model), caseStatusText(item.status)]
+      .some((text) => String(text || "").toLowerCase().includes(query));
+  });
+  listScroll.replaceChildren(...(visible.length ? visible.map((item) => {
+    const tone = caseStatusTone(item.status);
+    const model = recordedModel(item.model);
+    return el("button", {
       type: "button",
-      className: `conv-row${item.conversation === state.selectedCaseConversation ? " is-active" : ""}`,
+      className: `conv-row ai-case-row${item.conversation === state.selectedCaseConversation ? " is-active" : ""}`,
       "aria-current": String(item.conversation === state.selectedCaseConversation),
       onClick: () => { void selectCaseSession(item.conversation); },
     },
-    makeAvatar(item.title, { size: "md", seed: item.conversation }),
+    makeAvatar(item.title, { isGroup: item.type === "group", size: "md", seed: item.conversation }),
     el("span", { className: "row-body" },
       el("span", { className: "row-top" },
         el("strong", { className: "ellipsis", text: item.title }),
         el("time", { text: formatShortTime(item.at) })),
-      el("span", { className: "row-sub" },
-        el("span", { className: "ellipsis", text: [caseStatusText(item.status), recordedModel(item.model)].filter(Boolean).join(" · ") })))),
-  ) : [el("div", { className: "list-empty" }, el("strong", { text: query ? "未找到相关 AI 会话" : "暂无 AI 会话" }))]));
+      el("span", { className: "row-sub ai-case-sub" },
+        el("span", { className: `status-chip tone-${tone}${item.status === "running" ? " is-pulsing" : ""}` },
+          el("i", { className: "status-chip-dot" }),
+          el("span", { text: caseStatusText(item.status) })),
+        model ? el("span", { className: "model-tag ellipsis", text: model }) : null)));
+  }) : [el(
+    "div",
+    { className: "list-empty" },
+    icon("cpu", "empty-ico"),
+    el("strong", { text: query ? "未找到相关 AI 会话" : state.aiSessionFilter !== "all" ? "当前筛选下暂无会话" : "暂无 AI 会话" }),
+    el("p", { text: query ? "试试搜索会话名称、模型或运行状态" : "收到触发消息并启动 AI 推理后，会话轨迹与回复记录将自动呈现在这里" }),
+  )]));
 
-  const selected = state.aiCases.find((item) => item.conversation === state.selectedCaseConversation);
+  const selectedItem = state.aiCases.find((item) => item.conversation === state.selectedCaseConversation);
+  const convFallback = state.selectedCaseConversation
+    ? state.conversations.find((item) => item.id === state.selectedCaseConversation)
+    : null;
+  const detail = state.selectedCaseDetail;
+  const selected = selectedItem || (state.selectedCaseConversation ? {
+    conversation: state.selectedCaseConversation,
+    peer: convFallback?.peer || state.selectedCaseConversation.replace(/^(?:private|group|self):/, ""),
+    type: convFallback?.type || (state.selectedCaseConversation.startsWith("group:") ? "group" : "private"),
+    title: convFallback ? convDisplayName(convFallback) : state.selectedCaseConversation.replace(/^(?:private|group|self):/, ""),
+    status: detail?.status || "",
+    model: detail?.worker?.model || "",
+  } : null);
+  if (!selected) {
+    aiSessionsStage.replaceChildren(
+      el(
+        "div",
+        { className: "pane-empty" },
+        el("div", { className: "pane-empty-icon" }, icon("cpu")),
+        el("h2", { text: "AI 会话工作台" }),
+        el("p", { text: "在左侧选择任意 AI 会话，查看实时推理轨迹、模型信息、历史回复草稿，并支持单会话独立策略覆盖。" }),
+        el(
+          "div",
+          { className: "pane-empty-actions" },
+          el(
+            "button",
+            { type: "button", className: "btn btn-secondary", onClick: () => { void switchTab("messages"); } },
+            icon("message-circle"),
+            el("span", { text: "返回消息列表" }),
+          ),
+        ),
+      ),
+    );
+    hydrateIcons();
+    return;
+  }
+
+  const isGroup = selected.type === "group";
+  const status = detail?.status || selected.status;
+  const tone = caseStatusTone(status);
+  const effectiveModel = recordedModel(detail?.worker?.model) || recordedModel(selected.model) || "模型未记录";
+  const draftCount = detail?.drafts?.length ?? 0;
+  const turnCount = detail?.turns?.length ?? 0;
+
   aiSessionsStage.replaceChildren(
-    el("div", { className: "ai-session-detail" },
-      el("div", { className: "ai-session-header" },
-        el("button", {
-          type: "button", className: "btn btn-ghost btn-sm mobile-only", text: "返回列表",
-          onClick: () => workspace.classList.remove("show-detail"),
-        }),
-        el("h1", { className: "ellipsis", text: selected?.title || "AI 会话" }),
-        selected ? el("button", {
-          type: "button", className: "btn btn-secondary btn-sm", text: "查看消息",
-          onClick: async () => {
-            await switchTab("messages");
-            await selectConversation(selected.conversation);
-          },
-        }) : null,
-        selected ? el("button", {
-          type: "button", className: "icon-btn", title: "AI 配置", "aria-label": "AI 配置",
-          onClick: () => { void toggleDrawer(); },
-        }, icon("more-horizontal")) : null),
-      state.selectedCaseDetail ? el("div", { className: "session-content" },
-        el("div", { className: "session-identifiers" },
-          copySessionValue("聊天 ID", selected?.peer),
-          copySessionValue("Case ID", state.selectedCaseDetail.caseId),
-          copySessionValue("Codex 会话 ID", state.selectedCaseDetail.worker?.codexSessionId)),
-        renderCaseDetailsBlock(state.selectedCaseDetail),
-        renderCaseActions(state.selectedCaseDetail),
-        !state.scoped ? renderSessionDrafts(state.selectedCaseDetail) : null)
-        : el("p", { className: "muted", text: selected ? "正在读取会话详情…" : "请选择一个 AI 会话" })),
+    el("div", { className: "ai-session-shell" },
+      el("header", { className: "ai-session-header" },
+        el("div", { className: "ai-session-header-left" },
+          el("button", {
+            type: "button", className: "icon-btn mobile-only", "aria-label": "返回列表",
+            onClick: () => workspace.classList.remove("show-detail"),
+          }, icon("chevron-left")),
+          makeAvatar(selected.title, { isGroup, size: "sm", seed: selected.conversation }),
+          el("div", { className: "ai-session-title-wrap" },
+            el("div", { className: "ai-session-title-row" },
+              el("h1", { className: "ellipsis", text: selected.title }),
+              el("span", { className: `pill ${isGroup ? "indigo" : "blue"}`, text: isGroup ? "群聊" : "私聊" }),
+              el("span", { className: `pill ${tone}`, text: caseStatusText(status) }),
+            ),
+            selected.peer && selected.peer !== selected.title
+              ? el("small", { className: "ellipsis", text: selected.peer })
+              : null,
+          ),
+        ),
+        el("div", { className: "ai-session-header-right" },
+          renderCaseActions(detail),
+          el("button", {
+            type: "button", className: "btn btn-secondary btn-sm",
+            onClick: async () => {
+              await switchTab("messages");
+              await selectConversation(selected.conversation);
+            },
+          }, icon("message-circle"), el("span", { text: "查看消息" })),
+          el("button", {
+            type: "button",
+            className: `btn btn-secondary btn-sm session-settings-btn${state.drawerOpen ? " is-active" : ""}`,
+            title: "会话设置",
+            "aria-label": "会话设置",
+            onClick: () => { void toggleDrawer(); },
+          }, icon("settings"), el("span", { text: "会话设置" })),
+        ),
+      ),
+      el("div", { className: "ai-session-scroll" },
+        detail
+          ? el("div", { className: "session-content" },
+            el("section", { className: "session-overview-card" },
+              el("div", { className: "session-kpi-grid" },
+                el("div", { className: "session-kpi" },
+                  el("span", { className: "session-kpi-label", text: "当前状态" }),
+                  el("strong", { className: `session-kpi-val tone-${tone}`, text: caseStatusText(status) }),
+                ),
+                el("div", { className: "session-kpi" },
+                  el("span", { className: "session-kpi-label", text: "执行模型" }),
+                  el("strong", { className: "session-kpi-val mono ellipsis", text: effectiveModel, title: effectiveModel }),
+                ),
+                el("div", { className: "session-kpi" },
+                  el("span", { className: "session-kpi-label", text: "轨迹 / 回复" }),
+                  el("strong", { className: "session-kpi-val", text: `${turnCount} 步 · ${draftCount} 条` }),
+                ),
+              ),
+              el("div", { className: "session-identifiers" },
+                copySessionValue("聊天 ID", selected.peer),
+                copySessionValue("Case ID", detail.caseId),
+                copySessionValue("Codex 会话 ID", detail.worker?.codexSessionId),
+              ),
+            ),
+            renderCaseDetailsBlock(detail),
+            !state.scoped ? renderSessionDrafts(detail) : null,
+          )
+          : el("div", { className: "session-loading" },
+            el("span", { className: "muted", text: "正在读取 AI 会话详情…" })),
+      ),
+    ),
   );
-  aiSessionsStage.querySelector(".ai-session-detail").scrollTop = scrollTop;
+  const scrollEl = aiSessionsStage.querySelector(".ai-session-scroll");
+  if (scrollEl) scrollEl.scrollTop = scrollTop;
   hydrateIcons();
 }
 
@@ -570,6 +735,7 @@ async function loadAiSessions() {
   const { cases } = await chatApi(account, "case-list");
   if (accountKey(account) !== state.activeAccountKey || state.activeTab !== "ai-sessions") return;
   state.aiCases = cases || [];
+  renderFilterBar();
   renderAiSessions();
 }
 
@@ -596,13 +762,18 @@ async function selectCaseSession(conversation, showDetail = true) {
   }
 }
 
+async function openAiSession(conversation) {
+  if (!conversation) return;
+  state.aiSessionFilter = "all";
+  await switchTab("ai-sessions", { conversation });
+}
+
 function aiSessionLink(conversation) {
   return el("button", {
     type: "button", className: "btn btn-ghost btn-xs", text: "查看 AI 会话",
     onClick: async () => {
       try {
-        await switchTab("ai-sessions");
-        await selectCaseSession(conversation);
+        await openAiSession(conversation);
       } catch (error) {
         showToast(error.message, true);
       }
@@ -698,7 +869,7 @@ function renderTimeline(scrollToEnd = false) {
     chatTypeTag.className = `pill ${isGroup ? "indigo" : "blue"}`;
     chatPeer.textContent = conv.displayTitle !== conv.peer ? conv.peer : "";
     const aiMeta = aiStateMeta(conv.aiState);
-    drawerToggle.title = `会话设置 · 当前：${aiMeta.label}`;
+    drawerToggle.title = conv.hasOverride ? `会话设置 · ${aiMeta.label}（独立覆盖）` : `会话设置 · ${aiMeta.label}`;
     drawerToggle.classList.toggle("is-active", state.drawerOpen);
   }
 
@@ -876,6 +1047,7 @@ function renderDrawer() {
     onClose: () => {
       state.drawerOpen = false;
       drawerToggle.classList.remove("is-active");
+      if (state.activeTab === "ai-sessions") renderAiSessions();
       renderDrawer();
     },
     onSave: async (change) => {
@@ -887,6 +1059,9 @@ function renderDrawer() {
         showToast("当前会话 AI 策略已更新");
         await loadConversations();
         renderTimeline(false);
+      } catch (error) {
+        showToast(error.message, true);
+        throw error;
       } finally {
         state.savingConvSettings = false;
         renderDrawer();
@@ -899,10 +1074,19 @@ function renderDrawer() {
       try {
         const res = await chatApi(account, "settings", {
           conversation,
-          change: { mode: null, model: null, systemPrompt: null, autoRun: null, autoSend: null },
+          change: {
+            mode: null,
+            model: null,
+            systemPrompt: null,
+            autoRun: null,
+            autoSend: null,
+            triggerMode: null,
+            triggerKeywords: null,
+            autoReceiveRedPackets: null,
+          },
         }, "PUT");
         if (accountKey(account) === state.activeAccountKey && settingsConversation()?.id === conversation) state.convSettings = res;
-        showToast("已恢复继承账号默认 AI 策略");
+        showToast("已恢复沿用默认 AI 策略");
         await loadConversations();
         renderTimeline(false);
       } finally {
@@ -1022,7 +1206,7 @@ function applyTabLayout() {
   } else if (state.activeTab === "ai-sessions") {
     listHeading.textContent = "AI 会话";
     searchInput.placeholder = "搜索 AI 会话、模型或状态";
-    filterBar.replaceChildren();
+    renderFilterBar();
     renderAiSessions();
     renderDrawer();
   } else if (state.activeTab === "contacts") {
@@ -1038,8 +1222,13 @@ function applyTabLayout() {
   hydrateIcons();
 }
 
-async function switchTab(tab) {
+async function switchTab(tab, options = {}) {
+  const targetConversation = typeof options.conversation === "string" ? options.conversation : "";
   if (state.activeTab === tab) {
+    if (tab === "ai-sessions" && targetConversation) {
+      await selectCaseSession(targetConversation);
+      return;
+    }
     if (tab !== "ai-settings") workspace.classList.remove("show-detail");
     return;
   }
@@ -1048,7 +1237,12 @@ async function switchTab(tab) {
   state.convSettings = null;
   state.searchQuery = "";
   searchInput.value = "";
-  if (tab === "ai-settings") workspace.classList.add("show-detail");
+  if (tab === "ai-sessions" && targetConversation) {
+    state.selectedCaseConversation = targetConversation;
+    state.selectedCaseDetail = null;
+    state.sessionDraftOpen.clear();
+  }
+  if (tab === "ai-settings" || (tab === "ai-sessions" && targetConversation)) workspace.classList.add("show-detail");
   else workspace.classList.remove("show-detail");
   applyTabLayout();
   if (tab === "contacts") {
@@ -1067,7 +1261,13 @@ async function switchTab(tab) {
     }
   } else if (tab === "ai-sessions") {
     await loadAiSessions();
-    if (state.selectedCaseConversation) await selectCaseSession(state.selectedCaseConversation, false);
+    if (targetConversation) {
+      await selectCaseSession(targetConversation);
+    } else if (!state.selectedCaseConversation && state.aiCases.length && window.innerWidth > 720) {
+      await selectCaseSession(state.aiCases[0].conversation, false);
+    } else if (state.selectedCaseConversation) {
+      await selectCaseSession(state.selectedCaseConversation, false);
+    }
   } else if (tab === "ai-settings") {
     await loadAccountSettings();
   }
@@ -1409,6 +1609,7 @@ olderBtn.addEventListener("click", () => {
 const toggleDrawer = async () => {
   state.drawerOpen = !state.drawerOpen;
   drawerToggle.classList.toggle("is-active", state.drawerOpen);
+  if (state.activeTab === "ai-sessions") renderAiSessions();
   if (state.drawerOpen) {
     await loadConversationSettings().catch((error) => showToast(error.message, true));
   } else {

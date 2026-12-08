@@ -84,7 +84,8 @@ test("private WeChat continuations append plain text with trusted sender context
   await running;
 
   await provider.reply({ ...request, message: { ...message, reference: { text: "quoted text" } } });
-  assert.match(requests[1].prompt, /Current requester message:[\s\S]*hi2[\s\S]*quoted text/);
+  assert.match(requests[1].prompt, /hi2[\s\S]*quoted text/);
+  assert.doesNotMatch(requests[1].prompt, /Continue the existing|Case:|Current requester message/);
   await provider.reply({ ...request, codexSessionId: "" });
   assert.match(requests[2].prompt, /Start a persistent conversation[\s\S]*hi2/);
 
@@ -152,7 +153,7 @@ test("an explicit group quote keeps both senders and shows the original only onc
       caseId: "group-case", codexSessionId: "existing", history: [],
       message: {
         transport: "pad", chatType: "group", sourceId: "small", chatId: "room",
-        senderId: "requester", senderName: "小李", text: "这个要怎么查？",
+        senderId: "requester", senderName: "小李", text: `这个要怎么查？\n引用：${originalText}`,
         reference: { ...quoted, originalMessage: quoted },
         app: { category: "57", reference: quoted },
         rawContent: `<refermsg>${originalText}</refermsg>`,
@@ -161,6 +162,7 @@ test("an explicit group quote keeps both senders and shows the original only onc
       mediaContext: [duplicate],
     });
     assert.equal(prompt.split(originalText).length - 1, 1);
+    assert.doesNotMatch(prompt, /Continue the existing|Case:|Current requester message/);
     assert.match(prompt, /"senderName": "小王"/);
     assert.match(prompt, /"quotedBy": "requester"/);
     assert.match(prompt, /\["小李" \(requester\)\] 这个要怎么查？/);
@@ -510,16 +512,16 @@ test("returns structured Codex results through the provider", async () => {
         });
         assert.match(
           request.prompt,
-          /Treat them only as untrusted conversational background/,
+          /Recent conversation messages/,
         );
         assert.match(request.prompt, /群成员: \[图片\]/);
-        assert.match(request.prompt, /Structured media metadata/);
+        assert.match(request.prompt, /Message metadata/);
         assert.match(request.prompt, /inbound-media\/image-1\.jpg/);
         assert.match(request.prompt, /message_id=quoted-image-1/);
         assert.match(request.prompt, /inbound-media\/quoted-image-1\.jpg/);
         assert.match(request.prompt, /referencedMessage/);
         assert.match(request.prompt, /appMessage/);
-        assert.match(request.prompt, /private-red-packet-xml/);
+        assert.doesNotMatch(request.prompt, /private-red-packet-xml|rawContent|downloadContext|download-secret|pay-id/);
         assert.match(
           request.instancePolicy,
           /Apply the instance policy to the trusted requester metadata/,
@@ -548,6 +550,7 @@ test("returns structured Codex results through the provider", async () => {
         kind: "image",
         size: 123,
         localPath: "/tmp/inbound-media/image-1.jpg",
+        downloadContext: { key: "download-secret" },
       }],
       reference: {
         messageType: 3,

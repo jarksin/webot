@@ -1,7 +1,7 @@
 import { sourceForMessage } from "./ingress-sources.js";
 import { telegramSourceForMessage } from "./telegram-sources.js";
 import { xianyuMessageDecision } from "./xianyu-sources.js";
-import { groupPolicyForMessage, isAcknowledgement } from "./group-policy.js";
+import { groupPolicyForMessage, groupTriggerMode, isAcknowledgement, TRIGGER_MODES } from "./group-policy.js";
 
 function has(set, value) {
   return value && set.has(String(value));
@@ -117,7 +117,7 @@ function stripTrigger(text, triggers, botNames) {
   return output.trim();
 }
 
-export function acceptedMessage(message, config) {
+export function acceptedMessage(message, config, chatSettings = null) {
   if (!message?.chatId || !message?.senderId) {
     return { accepted: false, reason: "empty" };
   }
@@ -131,14 +131,24 @@ export function acceptedMessage(message, config) {
     : message.transport === "telegram"
       ? telegramSourceForMessage(config, message)
       : null;
+  const triggerOverride = TRIGGER_MODES.includes(chatSettings?.triggerMode)
+    ? chatSettings.triggerMode
+    : "";
+  const groupPolicy = groupPolicyForMessage(config, message);
+  const triggerMode = triggerOverride || groupTriggerMode(groupPolicy);
+  const customKeywords = triggerOverride ? chatSettings.triggerKeywords : groupPolicy?.triggerKeywords;
+  const overrideKeywords = Array.isArray(customKeywords)
+    ? new Set(customKeywords.map((item) => String(item || "").trim()).filter(Boolean))
+    : null;
   const botNames = source?.botNames?.size
     ? source.botNames
     : config.identity.botNames;
-  const triggerKeywords = source?.triggerKeywords?.size
-    ? source.triggerKeywords
-    : config.policy.groupTriggers;
+  const triggerKeywords = triggerMode === "keyword" && overrideKeywords?.size
+    ? overrideKeywords
+    : source?.triggerKeywords?.size
+      ? source.triggerKeywords
+      : config.policy.groupTriggers;
   const commandText = privateTriggerText(message);
-  const groupPolicy = groupPolicyForMessage(config, message);
   const mentioned = Boolean(
     (message.selfId && message.mentions?.includes(message.selfId)) ||
     [...botNames].some((name) => message.text.toLowerCase().includes(`@${name.toLowerCase()}`)),
@@ -269,7 +279,7 @@ export function acceptedMessage(message, config) {
           reason: "self-peer-incoming-disabled",
         };
       }
-    } else if (message.chatType === "group") {
+    } else if (!triggerOverride && message.chatType === "group") {
       if (
         !source.ignoreAllowlist &&
         !(source.groupMentionAnywhere && mentioned) &&
@@ -283,6 +293,7 @@ export function acceptedMessage(message, config) {
         };
       }
     } else if (
+      !triggerOverride &&
       !source.ignoreAllowlist &&
       !hasCaseInsensitive(
         source.allowedSenderIds,
@@ -300,6 +311,7 @@ export function acceptedMessage(message, config) {
     }
   }
   if (
+    !triggerOverride &&
     !source?.strictPolicy &&
     config.policy.allowedChatIds.size > 0 &&
     !has(config.policy.allowedChatIds, message.chatId)
@@ -307,6 +319,7 @@ export function acceptedMessage(message, config) {
     return { accepted: false, reason: "chat-not-allowed" };
   }
   if (
+    !triggerOverride &&
     !source?.strictPolicy &&
     config.policy.allowedSenderIds.size > 0 &&
     !has(config.policy.allowedSenderIds, message.senderId)
@@ -331,40 +344,64 @@ export function acceptedMessage(message, config) {
     message.exactSelfChat === true &&
     source?.allowSelf === true &&
     source?.selfChatWithoutPrefix === true;
-  if (source?.keywordOnly && !selfChatWithoutPrefix && !groupPolicy?.listenAll) {
+  if (triggerMode === "mention") {
     const triggerText = message.chatType === "private" || outgoingPadGroupCommand
       ? commandText
       : message.text.trim();
-    const triggered = hasBotNamePrefix(triggerText, triggerKeywords);
-    if (!triggered) {
+    if (!mentioned && !hasBotNamePrefix(triggerText, botNames)) {
       return {
         accepted: false,
         reason: `${message.chatType}-not-triggered`,
         ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
       };
     }
-  } else if (message.chatType === "group" && !groupPolicy?.listenAll) {
-    const lowerText = message.text.toLowerCase();
-    const groupTriggers = source?.triggerKeywords?.size
-      ? source.triggerKeywords
-      : config.policy.groupTriggers;
-    const mentioned =
-      (message.selfId && message.mentions.includes(message.selfId)) ||
-      [...botNames].some((name) =>
-        lowerText.includes(`@${name.toLowerCase()}`),
-      );
-    const triggered = [...groupTriggers].some((trigger) =>
-      lowerText.startsWith(trigger.toLowerCase()),
-    );
-    const proactive =
-      hasCaseInsensitive(source?.allowedChatIds, message.chatId) &&
-      hasCaseInsensitive(source?.groupReplySenderIds, message.senderId);
-    if (!mentioned && !triggered && !proactive) {
+  } else if (triggerMode === "keyword") {
+    const triggerText = message.chatType === "private" || outgoingPadGroupCommand
+      ? commandText
+      : message.text.trim();
+    if (!hasBotNamePrefix(triggerText, triggerKeywords)) {
       return {
         accepted: false,
-        reason: "group-not-triggered",
-        retainGroupContext: true,
+        reason: `${message.chatType}-not-triggered`,
+        ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
       };
+    }
+  } else if (triggerMode !== "all") {
+    if (source?.keywordOnly && !selfChatWithoutPrefix) {
+      const triggerText = message.chatType === "private" || outgoingPadGroupCommand
+        ? commandText
+        : message.text.trim();
+      const triggered = hasBotNamePrefix(triggerText, triggerKeywords);
+      if (!triggered) {
+        return {
+          accepted: false,
+          reason: `${message.chatType}-not-triggered`,
+          ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
+        };
+      }
+    } else if (message.chatType === "group") {
+      const lowerText = message.text.toLowerCase();
+      const groupTriggers = source?.triggerKeywords?.size
+        ? source.triggerKeywords
+        : config.policy.groupTriggers;
+      const groupMentioned =
+        (message.selfId && message.mentions.includes(message.selfId)) ||
+        [...botNames].some((name) =>
+          lowerText.includes(`@${name.toLowerCase()}`),
+        );
+      const triggered = [...groupTriggers].some((trigger) =>
+        lowerText.startsWith(trigger.toLowerCase()),
+      );
+      const proactive =
+        hasCaseInsensitive(source?.allowedChatIds, message.chatId) &&
+        hasCaseInsensitive(source?.groupReplySenderIds, message.senderId);
+      if (!groupMentioned && !triggered && !proactive) {
+        return {
+          accepted: false,
+          reason: "group-not-triggered",
+          retainGroupContext: true,
+        };
+      }
     }
   }
 

@@ -496,6 +496,24 @@ test("Pad transport caches a complete inbound image from its structured context"
   assert.equal(result.mime, "image/png");
   assert.match(result.filename, /^[a-f0-9]{64}\.png$/);
   assert.deepEqual(await fs.readFile(result.localPath), png);
+
+  await transport.downloadInboundAttachment({
+    sourceId: "small",
+    messageId: "image:2",
+  }, {
+    kind: "image",
+    downloadContext: {
+      endpoint: "/api/v1/media/download-img-binary",
+      msgId: 7,
+      newMsgId: "18446744073709551615",
+      dataLen: png.length,
+    },
+  }, directory);
+  assert.deepEqual(call.body.image.download_context, {
+    msg_id: 7,
+    new_msg_id: "18446744073709551615",
+    data_len: png.length,
+  });
 });
 
 test("Pad transport rejects uppercase API failures", async (context) => {
