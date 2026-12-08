@@ -7,6 +7,7 @@ import { CaseManager } from "../src/case-manager.js";
 import { CaseStore } from "../src/case-store.js";
 import { SessionStore } from "../src/session-store.js";
 import { loadConfig } from "../src/config.js";
+import { runtimeOverrides } from "../src/control-commands.js";
 
 async function fixture(t, { access = "owner", reply } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-quota-"));
@@ -58,6 +59,37 @@ async function fixture(t, { access = "owner", reply } = {}) {
 }
 
 for (const transport of ["pad", "telegram"]) {
+  test(`paused workers silently consume owner commands on ${transport}`, async (t) => {
+    const f = await fixture(t);
+    f.manager.setPaused(true);
+    for (const text of [
+      "/st", "/help", "/quota", "/models", "/model gpt-other run this",
+      "/effort low", "/session new paused-session", "/clear", "/stop",
+    ]) {
+      const input = f.message(text, { transport });
+      const result = await f.manager.receive(input);
+      assert.equal(result.reason, "workers-paused", text);
+      assert.equal(result.queued, false, text);
+      assert.equal(f.store.detail(result.caseId).drafts.length, 0, text);
+      assert.deepEqual(f.store.pendingMessages(result.caseId), [], text);
+      assert.deepEqual(runtimeOverrides(f.store, result.caseId), {
+        model: "", reasoningEffort: "",
+      }, text);
+      assert.equal(f.store.sessionCaseIdFor(input), result.caseId, text);
+      assert.equal((await f.manager.receive(input)).reason, "duplicate", text);
+    }
+    f.manager.resumePending();
+    f.manager.setPaused(false);
+    await Promise.all([...f.manager.runPromises.values()]);
+    assert.equal(f.queries(), 0);
+    assert.equal(f.turns.length, 0);
+    assert.equal(f.sent.length, 0);
+    assert.deepEqual(f.manager.queue, []);
+    await f.manager.receive(f.message("/quota", { transport }));
+    assert.equal(f.queries(), 1);
+    assert.equal(f.sent.length, 1);
+  });
+
   test(`owner quota is handled once without a worker on ${transport}`, async (t) => {
     const f = await fixture(t);
     const input = f.message("/quota", { transport });
@@ -76,6 +108,23 @@ for (const transport of ["pad", "telegram"]) {
     assert.equal(f.sent.length, 1);
   });
 }
+
+test("paused clear and stop commands preserve pending ordinary messages", async (t) => {
+  const f = await fixture(t);
+  f.manager.setPaused(true);
+  const first = await f.manager.receive(f.message("original task"));
+  await f.manager.receive(f.message("/clear"));
+  await f.manager.receive(f.message("/stop"));
+  assert.deepEqual(f.store.pendingMessages(first.caseId).map((row) => row.text), [
+    "original task",
+  ]);
+  assert.equal(f.store.workerSession(first.caseId).last_processed_message_id, 0);
+  assert.equal(f.sent.length, 0);
+  f.manager.setPaused(false);
+  await f.manager.runPromises.get(first.caseId);
+  assert.equal(f.turns.length, 1);
+  assert.equal(f.sent.length, 1);
+});
 
 test("public quota text never queries the private service", async (t) => {
   const f = await fixture(t, { access: "public" });
