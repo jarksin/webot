@@ -516,9 +516,8 @@ for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected
       assert.equal(ownerRuns.length, 0);
     }
     for (const draft of store.detail(first.caseId).drafts) {
-      const ownerAuthorized = scenario === "owner-upgrade" ||
-        (scenario === "owner-rejected" && draft.trigger_message_id === 2);
-      assert.equal(draft.artifacts.length, ownerAuthorized ? 1 : 0);
+      // Both configured support requests and owner follow-ups can return artifacts.
+      assert.equal(draft.artifacts.length, 1);
     }
     const cursor = scenario === "owner-rejected" ? 2 : 3;
     assert.equal(store.workerSession(first.caseId).last_processed_message_id, cursor);
