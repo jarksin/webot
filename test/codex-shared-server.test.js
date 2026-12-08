@@ -40,6 +40,60 @@ const completed = (socket, threadId, turnId, text) => send(socket, "turn/complet
   threadId, turn: { id: turnId, status: "completed", items: [{ type: "agentMessage", text }] },
 });
 
+test("private customer and owner alternation starts one Codex thread and resumes it for every subsequent turn", async t => {
+  let starts = 0;
+  let resumes = 0;
+  const policies = [];
+  const { config: assistant } = await fixture(t, (message, reply, socket) => {
+    if (message.method === "thread/start") {
+      starts++;
+      return reply({ thread: { id: "customer-thread", status: { type: "idle" } } });
+    }
+    if (message.method === "thread/resume") {
+      resumes++;
+      assert.equal(message.params.threadId, "customer-thread");
+      return reply({ thread: { id: "customer-thread", status: { type: "idle" } } });
+    }
+    if (message.method === "turn/start") {
+      policies.push(message.params.additionalContext["webot.instance-policy"].value);
+      const turnId = `turn-${policies.length}`;
+      reply({ turn: { id: turnId } });
+      setTimeout(() => completed(socket, "customer-thread", turnId, "reply"), 5);
+      return;
+    }
+    reply({});
+  });
+  const store = new CaseStore(path.join(assistant.codexHome, "case.sqlite"));
+  const config = loadConfig({ WEBOT_DATA_DIR: assistant.codexHome }, {
+    pad: { sources: [{ id: "pad", selfId: "bot", ignoreAllowlist: true, botNames: ["webot"] }] },
+    caseManagement: { autoRun: true, autoSend: false },
+  });
+  const access = ({ senderId }) => senderId === "bot" ? "owner" : "public";
+  const manager = new CaseManager({
+    config, caseStore: store, requesterAccess: access,
+    sessionStore: new SessionStore(path.join(assistant.codexHome, "sessions")),
+    provider: createCodexProvider({ ...assistant, codexBin: process.execPath }, { requesterAccess: access }),
+    transports: {}, logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => { manager.stopAll(); await Promise.allSettled(manager.runPromises.values()); store.close(); });
+  for (const [index, senderId] of ["customer", "bot", "customer", "bot", "customer"].entries()) {
+    const result = await manager.receive({
+      transport: "pad", sourceId: "pad", selfId: "bot", chatType: "private",
+      chatId: "customer", conversationId: "private:pad:customer", senderId,
+      direction: senderId === "bot" ? "outgoing" : "incoming",
+      messageId: String(index), timestamp: Date.now(), mentions: [],
+      text: senderId === "bot" ? "@webot continue with my guidance" : "customer follow-up",
+    });
+    assert.equal(result.accepted, true);
+    while (manager.runPromises.size) await Promise.all(manager.runPromises.values());
+    assert.equal(store.workerSession(result.caseId).codex_session_id, "customer-thread");
+  }
+  assert.equal(starts, 1);
+  assert.equal(resumes, 4);
+  assert.deepEqual(policies.map(value => value.match(/Access level: (\w+)/)[1]),
+    ["public", "owner", "public", "owner", "public"]);
+});
+
 test("shared endpoint remains local and never accepts URL credentials", () => {
   assert.equal(sharedServerURL(""), "");
   assert.equal(sharedServerURL("ws://127.0.0.1:1234"), "ws://127.0.0.1:1234/");

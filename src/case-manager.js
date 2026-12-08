@@ -857,8 +857,7 @@ export class CaseManager {
       const providerRequest = {
         caseId,
         conversationTitle: this.caseStore.caseRow(caseId)?.title || "",
-        codexSessionId: access !== "owner" && previousMessage && this.requesterAccess(previousMessage.message) !== access
-          ? "" : session.codex_session_id || "",
+        codexSessionId: session.codex_session_id || "",
         message: currentMessage,
         history,
         conversationContext,

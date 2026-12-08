@@ -1726,6 +1726,7 @@ export class CaseStore {
       (row.timestamp > lower.timestamp || row.timestamp === lower.timestamp && row.id > lower.id) &&
       (row.timestamp < upper.timestamp || row.timestamp === upper.timestamp && row.id < upper.id) &&
       !excluded.has(row.message_id) &&
+      !/^\s*(?:<msg>\s*<op\b|<\?xml[^>]*>\s*<sysmsg\b|<sysmsg\b)/i.test(row.text) &&
       !["blocked", "sender-blocked", "chat-blocked", "assistant-echo"].includes(row.decision) &&
       row.metadata?.outboundOrigin !== "ai" &&
       this.contextSessionCaseId({ ...message, messageId: row.message_id }, row.metadata?.sessionCaseId) === caseId

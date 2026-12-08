@@ -52,6 +52,8 @@ test("private context includes untriggered messages between turns within the sam
     { messageId: "later", text: "later message" },
   ].map((entry, index) => ({ ...base, timestamp: Date.now() + index, ...entry }));
   for (const row of rows) store.ingestSyncedMessage(row);
+  store.ingestSyncedMessage({ ...base, messageId: "sync-control", timestamp: rows[2].timestamp,
+    text: "<msg>\n<op id='1'><name>lastMessage</name></op></msg>" });
   const context = store.privateContextBefore(rows[6], { afterMessageId: "before", limit: 50 });
   assert.deepEqual(context.map((row) => row.text), ["/UpdateRoomName", "这个接口支持么", "不能改群名字吗"]);
   assert.equal(context[1].message.senderId, "customer");

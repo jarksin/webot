@@ -537,7 +537,7 @@ for (const scenario of ["accepted", "rejected", "owner-upgrade", "owner-rejected
 }
 
 for (const elevated of [false, true]) {
-test(`queued scope changes retain the completed answer in the fresh Codex session (elevated=${elevated})`, async (t) => {
+test(`queued scope changes reuse the Codex session with current requester permissions (elevated=${elevated})`, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-history-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));
   const c = config({ batchWindowMs: 0 });
@@ -588,12 +588,9 @@ test(`queued scope changes retain the completed answer in the fresh Codex sessio
   while (manager.runPromises.size) await Promise.all(manager.runPromises.values());
   assert.equal(calls.length, 2);
   assert.equal(steers, elevated ? 1 : 0); // Public/support input cannot enter a privileged turn.
-  assert.equal(calls[1].sessionId, "");
+  assert.equal(calls[1].sessionId, "thread-1");
   assert.match(calls[1].instancePolicy, /Access level: support/);
-  assert.ok(calls[1].prompt.includes(`Assistant: ${answer}`));
-  const history = calls[1].prompt.split("Bounded conversation history:\n")[1]
-    .split("\n\n")[0].trim();
-  assert.equal(history, `User: 排查取码失败\n${elevated ? "User: owner authorization\n" : ""}Assistant: ${answer}`);
+  assert.doesNotMatch(calls[1].prompt, /Bounded conversation history|Start a persistent conversation/);
   assert.equal(store.workerSession(first.caseId).last_processed_message_id, elevated ? 4 : 3);
 });
 }
@@ -899,7 +896,7 @@ test("a resumed support follow-up reuses the requester's evidence and sent reply
   assert.doesNotMatch(requests[2].prompt, /Recent messages from this requester|Got the 404 for variant cover/);
 });
 
-test("mixed owner and support requests run separately and do not reuse privileged continuations", async (t) => {
+test("owner and support turns preserve the conversation while retaining separate requester scopes", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-group-access-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));
   const c = config();
@@ -908,7 +905,7 @@ test("mixed owner and support requests run separately and do not reuse privilege
     config: c, caseStore: store,
     requesterAccess: (m) => requesterAccess(m, c.policy.ownerSenderIds, c),
     sessionStore: new SessionStore(path.join(directory, "sessions"), 12),
-    provider: { async reply(request) { calls.push(request); return { text: "answer", sessionId: "session-" + calls.length }; } },
+    provider: { async reply(request) { calls.push(request); return { text: "answer", sessionId: request.codexSessionId || "session-1" }; } },
     transports: {}, logger: { info() {}, warn() {}, error() {} },
   });
   t.after(async () => { manager.stopAll(); store.close(); await fs.rm(directory, { recursive: true, force: true }); });
@@ -922,7 +919,7 @@ test("mixed owner and support requests run separately and do not reuse privilege
   }
   assert.equal(calls.length, 3);
   assert.deepEqual(calls.map((r) => [r.message.senderId, r.currentMessageCount, r.codexSessionId]), [
-    ["user", 1, ""], ["owner", 1, "session-1"], ["user", 1, ""],
+    ["user", 1, ""], ["owner", 1, "session-1"], ["user", 1, "session-1"],
   ]);
   assert.equal(calls[0].message.text.includes("owner request"), false);
   assert.equal(calls[0].conversationContext.some((entry) => entry.text.includes("another support request")), false);
