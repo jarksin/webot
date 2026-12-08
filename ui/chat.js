@@ -126,7 +126,6 @@ const chatHeaderAvatar = $("chat-header-avatar");
 const chatTitle = $("chat-title");
 const chatTypeTag = $("chat-type-tag");
 const chatPeer = $("chat-peer");
-const chatAiSessionBtn = $("chat-ai-session-btn");
 const drawerToggle = $("drawer-toggle");
 const convDrawer = $("conv-drawer");
 const chatEmpty = $("chat-empty");
@@ -846,7 +845,6 @@ function renderTimeline(scrollToEnd = false) {
   composer.hidden = !hasConv || isOfficial;
   chatEmpty.hidden = hasConv;
   drawerToggle.hidden = isOfficial;
-  chatAiSessionBtn.hidden = isOfficial || !state.caseDetail;
 
   if (!conv) {
     caseLiveBar.hidden = true;
@@ -1616,10 +1614,6 @@ const toggleDrawer = async () => {
   }
 };
 drawerToggle.addEventListener("click", () => { void toggleDrawer(); });
-chatAiSessionBtn.addEventListener("click", () => {
-  if (!state.selectedConvId) return;
-  void openAiSession(state.selectedConvId).catch((error) => showToast(error.message, true));
-});
 
 messageInput.addEventListener("input", () => {
   state.drafts.set(composeDraftKey(), messageInput.value);
