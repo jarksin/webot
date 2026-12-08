@@ -58,11 +58,17 @@ test("applies prompt and worker settings dynamically without draining active wor
   };
 
   const result = await application.updateSettings({
-    assistant: { systemPrompt: "dynamic prompt" },
+    assistant: { systemPrompt: "dynamic prompt", prompts: { requester: "Configured identity rule", delivery: "" } },
     caseManagement: { autoSend: false },
   });
   assert.equal(result.settings.caseManagement.autoSend, false);
   assert.equal(result.apply.mode, "dynamic");
+  assert.equal(result.settings.assistant.prompts.requester, "Configured identity rule");
+  assert.equal(result.settings.assistant.prompts.delivery, "");
+  const saved = await new SettingsStore(settingsStore.file).load();
+  assert.equal(saved.assistant.prompts.delivery, "");
+  assert.equal(application.config.assistant.prompts.requester, "Configured identity rule");
+  assert.match(application.config.assistant.prompts.files, /read_files/);
   assert.equal(draining, false);
   assert.equal(active, 1);
 

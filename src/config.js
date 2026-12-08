@@ -1,4 +1,5 @@
 import path from "node:path";
+import { assistantPrompts } from "./assistant-prompts.js";
 import os from "node:os";
 import { loadPadSources } from "./ingress-sources.js";
 import { loadTelegramSources } from "./telegram-sources.js";
@@ -151,6 +152,7 @@ export function loadConfig(env = process.env, settings = {}) {
       allowSelf,
     },
     assistant: {
+      prompts: assistantPrompts(assistantSettings.prompts),
       mode: value(assistantSettings.mode, env.WEBOT_ASSISTANT || "codex"),
       systemPrompt: value(
         assistantSettings.systemPrompt,

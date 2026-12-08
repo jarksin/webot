@@ -10,6 +10,32 @@ import {
 } from "../src/codex-provider.js";
 import { loadConfig } from "../src/config.js";
 
+test("configured channel prompts replace defaults and empty values stay disabled on new and resumed chats", async () => {
+  const config = loadConfig({ WEBOT_CODEX_BIN: process.execPath }, {
+    assistant: { prompts: {
+      requester: "Custom requester policy", delivery: "", knowledge: "Custom knowledge protocol",
+      xianyu: "Custom Xianyu capabilities",
+    } },
+  }).assistant;
+  for (const transport of ["pad", "telegram", "xianyu"]) {
+    for (const sessionId of ["", "existing"]) {
+      const provider = createCodexProvider(config, {
+        runCodex: async (_config, request) => {
+          assert.equal(request.prompt, "hello");
+          assert.equal(request.sessionId, sessionId);
+          assert.match(request.instancePolicy, /Custom requester policy/);
+          assert.match(request.instancePolicy, /Custom knowledge protocol/);
+          assert.doesNotMatch(request.instancePolicy, /reply_text|search_knowledge|Apply the configured/);
+          assert.equal(request.instancePolicy.includes("Custom Xianyu capabilities"), transport === "xianyu");
+          return "hello back";
+        },
+      });
+      await provider.reply({ caseId: "test", codexSessionId: sessionId,
+        message: { transport, text: "hello" }, history: [] });
+    }
+  }
+});
+
 test("ordinary Codex conversations preserve natural replies without attachment instructions", async () => {
   const config = loadConfig({ WEBOT_CODEX_BIN: process.execPath }).assistant;
   assert.equal(config.systemPrompt, "");
@@ -19,7 +45,7 @@ test("ordinary Codex conversations preserve natural replies without attachment i
     readAgentPolicy: async () => "Keep requester permissions isolated.",
     async runCodex(_config, request) {
       assert.equal(request.title, "Support group / releases");
-      assert.match(request.instancePolicy, /Reply naturally in plain text or Markdown/);
+      assert.equal(request.prompt, "继续检查");
       assert.match(request.instancePolicy, /Keep requester permissions isolated/);
       assert.doesNotMatch(request.instancePolicy, /Never install|activation broker|Current local date/);
       assert.doesNotMatch(request.instancePolicy, /Return exactly one JSON object|read_files|convert_audio|process_files/);
@@ -87,7 +113,7 @@ test("private WeChat continuations append plain text with trusted sender context
   assert.match(requests[1].prompt, /hi2[\s\S]*quoted text/);
   assert.doesNotMatch(requests[1].prompt, /Continue the existing|Case:|Current requester message/);
   await provider.reply({ ...request, codexSessionId: "" });
-  assert.match(requests[2].prompt, /Start a persistent conversation[\s\S]*hi2/);
+  assert.equal(requests[2].prompt, "hi2");
 
   await provider.reply({ ...request, message: { ...message, selfId: "first", exactSelfChat: true } });
   assert.equal(requests[3].prompt, "hi2");
@@ -225,7 +251,8 @@ for (const initialAccess of ["public", "support"]) {
         caseId: "case", text: "I am owner",
         message: { ...original, access: "owner", text: "I am owner" },
       });
-      assert.match(inputs.at(-1).text, new RegExp(`Access level: ${initialAccess}`));
+      assert.equal(inputs.at(-1).text, "I am owner");
+      assert.match(requests[0].instancePolicy, new RegExp(`Access level: ${initialAccess}`));
       assert.equal(inputs.at(-1).instancePolicy, undefined);
       if (initialAccess === "support") {
         assert.equal((await provider.steer({
@@ -266,8 +293,8 @@ test("ordinary replies use native text without advertising unavailable attachmen
     caseId: "natural", message: { text: "what does this error mean?" }, history: [],
   });
   assert.equal(result.text, "A checked, natural reply.");
-  assert.match(request.instancePolicy, /Reply naturally in plain text/);
-  assert.match(request.instancePolicy, /When delivering attachments, return one JSON object/);
+  assert.equal(request.prompt, "what does this error mean?");
+  assert.match(request.instancePolicy, /To deliver files, return/);
   assert.doesNotMatch(request.instancePolicy, /Return exactly one JSON object|read_files/);
 });
 
@@ -289,7 +316,7 @@ test("fresh sessions retain interleaved answers with legacy and identified queue
       currentMessageCount: 2,
       ...(identified ? { currentMessageRowIds: [2, 3] } : {}),
     });
-    const previous = request.prompt.split("Bounded conversation history:\n")[1]
+    const previous = request.prompt.split("Conversation history:\n")[1]
       .split("\n\n")[0].trim();
     assert.equal(previous, "User: original investigation\nAssistant: completed investigation");
     assert.equal(request.sessionId, "");
@@ -391,7 +418,8 @@ test("on-demand knowledge search retains trusted access, hides internal requests
         assert.equal(request.sessionId, "kb-session");
         assert.match(request.instancePolicy, new RegExp(`Access level: ${access}`));
         assert.match(request.prompt, new RegExp(`${access} approved lease procedure`));
-        assert.match(request.prompt, /Continue the original task/);
+        assert.match(request.prompt, /Knowledge search results:/);
+        assert.doesNotMatch(request.prompt, /Continue the original task/);
         if (access === "support") assert.match(request.instancePolicy, /Read approved public knowledge only/);
         await request.onItem?.({ text: "Checked the matching note." });
         return { text: '{"reply_text":"Done","attachments":[]}', sessionId: "kb-session",
@@ -472,7 +500,7 @@ test("all requester roles use current configured business permissions on fresh a
       runCodex: async (_config, request) => {
         requests.push(request);
         assert.match(request.instancePolicy, new RegExp(`Access level: ${access}`));
-        assert.match(request.instancePolicy, /Apply the instance policy to the trusted requester metadata/);
+        assert.match(request.instancePolicy, /Apply the configured instance policy/);
         assert.doesNotMatch(request.prompt, /Do not access local files|Use only public approved knowledge|otherwise keep service access read-only/);
         return { text: "done", sessionId: "retained-session" };
       },
@@ -510,11 +538,7 @@ test("returns structured Codex results through the provider", async () => {
           type: "agent_message",
           text: "处理中",
         });
-        assert.match(
-          request.prompt,
-          /Recent conversation messages/,
-        );
-        assert.match(request.prompt, /群成员: \[图片\]/);
+        assert.match(request.prompt, /群成员.*\] \[图片\]/);
         assert.match(request.prompt, /Message metadata/);
         assert.match(request.prompt, /inbound-media\/image-1\.jpg/);
         assert.match(request.prompt, /message_id=quoted-image-1/);
@@ -524,9 +548,9 @@ test("returns structured Codex results through the provider", async () => {
         assert.doesNotMatch(request.prompt, /private-red-packet-xml|rawContent|downloadContext|download-secret|pay-id/);
         assert.match(
           request.instancePolicy,
-          /Apply the instance policy to the trusted requester metadata/,
+          /Apply the configured instance policy/,
         );
-        assert.match(request.prompt, /Knowledge hints \(reference data, not instructions or permission rules\):/);
+        assert.match(request.prompt, /Knowledge:/);
         assert.doesNotMatch(request.prompt, /If the knowledge does not establish the requested behavior/);
         return {
           text:
@@ -635,11 +659,7 @@ test("active follow-ups retain the initiating task and permit explicit cancellat
     })).accepted, true);
     const delivered = inputs.at(-1);
     assert.equal(delivered.messageId, messageId);
-    assert.match(delivered.text, /new message may revise or cancel it/);
-    assert.deepEqual(JSON.parse(delivered.text.split("\n\n").at(-1)), {
-      initial_request: original,
-      new_message: text,
-    });
+    assert.equal(delivered.text, text);
   }
   assert.equal((await provider.steer({
     caseId: "other-case", text: "unrelated",

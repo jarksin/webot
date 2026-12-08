@@ -32,7 +32,7 @@ test("compatible provider uses current Settings policy without a built-in busine
         assert.ok(prompt.includes(policy));
         assert.match(prompt, /Configured reply style/);
         assert.match(prompt, new RegExp(`access=${access}`));
-        assert.match(prompt, /permissions and response disclosure rules configured in Webot Settings/);
+        assert.match(prompt, /Apply the configured instance policy/);
         assert.doesNotMatch(prompt, /Public requesters|Do not access local files|must not access local/);
         assert.equal(prompt.includes("API usage."), withKnowledge);
         if (updated) assert.doesNotMatch(prompt, /Initial configured policy/);
