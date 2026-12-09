@@ -6,6 +6,7 @@ const SECRET_FIELDS = new Set([
   "apiId",
   "apiHash",
   "llmApiKey",
+  "trialApiKey",
   "webhookToken",
   "secret",
 ]);
@@ -142,6 +143,7 @@ export function serializeConfig(config) {
       allowSelf: config.policy.allowSelf,
     },
     assistant: { ...config.assistant },
+    portal: { ...config.portal },
     caseManagement: { ...config.caseManagement },
     knowledgeBase: { ...config.knowledgeBase },
     pad: {

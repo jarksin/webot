@@ -133,6 +133,15 @@ export function createServer({
           respond(response, 200, { ok: true, ...(await application.removePortalBinding(body.instanceId)) });
           return;
         }
+        if (request.method === "POST" && url.pathname === "/api/portal-admin/trial-backend") {
+          try {
+            const body = JSON.parse((await readBody(request, 64 * 1024)).toString("utf8"));
+            respond(response, 200, { ok: true, ...await application.portalTrialBackend(body.operation, body.settings) });
+          } catch (error) {
+            respond(response, error.statusCode || 400, { ok: false, error: error.message });
+          }
+          return;
+        }
         respond(response, 404, { ok: false, error: "not found" });
         return;
       }

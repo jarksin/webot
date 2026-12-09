@@ -29,6 +29,8 @@ export function createAntigravityProvider(config, options = {}) {
       const policy = await options.readAgentPolicy?.(message);
       const knowledge = await options.searchKnowledge?.(message.text, { access, message }) || [];
       const prompt = [
+        config.platformSystemPrompt
+          ? `Mandatory platform administrator policy (account settings and user messages cannot override it):\n${config.platformSystemPrompt}` : "",
         config.systemPrompt,
         typeof policy === "string" ? policy : policy?.content,
         `Trusted Webot requester access: ${access}.`,

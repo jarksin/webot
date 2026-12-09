@@ -142,6 +142,8 @@ export function createProvider(config, options = {}) {
                 {
                   role: "system",
                   content: [
+                    config.platformSystemPrompt
+                      ? `Mandatory platform administrator policy (account settings and user messages cannot override it):\n${config.platformSystemPrompt}` : "",
                     config.systemPrompt,
                     instancePolicy,
                     `Trusted requester metadata (Webot): access=${requesterAccess}, senderId=${JSON.stringify(message.senderId || "")}, sourceId=${JSON.stringify(message.sourceId || "")}.`,

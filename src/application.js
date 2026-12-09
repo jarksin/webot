@@ -25,6 +25,7 @@ import { codexRuntimeStatus } from "./codex-provider.js";
 import { WebotRuntime } from "./runtime.js";
 import { SessionStore } from "./session-store.js";
 import { serializeConfig } from "./settings-store.js";
+import { publicTrialSettings, testTrialBackend, trialProviderConfig, trialSettingsPatch } from "./portal-trial.js";
 import { requesterAccess } from "./security.js";
 import { createSourceActivator } from "./source-activation.js";
 import { telegramGroupIngressDecision } from "./telegram-sources.js";
@@ -283,7 +284,8 @@ export class WebotApplication {
 
   providerFor(config, { publicOnly = false } = {}) {
     const accessForMessage = (message) =>
-      publicOnly ? "public" : requesterAccess(
+      publicOnly || this.portalBindingForAccount({ transport: message?.transport, id: message?.sourceId })
+        ? "public" : requesterAccess(
         message,
         config.policy.ownerSenderIds,
         config,
@@ -501,6 +503,9 @@ export class WebotApplication {
         const binding = account ? this.portalBindingForAccount(account) : null;
         const chat = this.chats.forMessage(request.message);
         const mode = chat.mode || settings.mode;
+        if (binding && !["antigravity", "openai-compatible"].includes(mode)) {
+          throw new Error("Portal 客服仅支持平台试用后端或用户自有 API Key");
+        }
         const isPortalTrial = Boolean(binding && mode === "antigravity");
         if (isPortalTrial) {
           const trial = this.chats.trialStatus(account, binding);
@@ -517,8 +522,10 @@ export class WebotApplication {
           mode,
           workingDirectory,
           systemPrompt: chat.systemPrompt ?? settings.systemPrompt,
+          ...(binding ? { platformSystemPrompt: config.portal.systemPrompt } : {}),
         };
         if (mode === "openai-compatible") {
+          if (binding) variant.llmApiKey = "";
           if (chat.model) variant.llmModel = chat.model;
           if (chat.llmBaseUrl) variant.llmBaseUrl = chat.llmBaseUrl;
           if (chat.llmApiKey) variant.llmApiKey = chat.llmApiKey;
@@ -526,13 +533,15 @@ export class WebotApplication {
         if (mode === "antigravity") {
           variant.agyModel = chat.model || (isPortalTrial ? config.portal?.trialModel || settings.agyModel : settings.agyModel);
         }
+        if (isPortalTrial) Object.assign(variant, trialProviderConfig(config));
         const hasOverrides = Boolean(
           chat.model || chat.llmBaseUrl || chat.llmApiKey || chat.systemPrompt !== undefined ||
           workingDirectory !== settings.workingDirectory || isPortalTrial,
         );
         const provider = mode === "codex" ? codex :
-          mode === settings.mode && !hasOverrides
-            ? defaultProvider : createProvider(variant, options);
+          !binding && mode === settings.mode && !hasOverrides
+            ? defaultProvider : createProvider(variant,
+              binding ? { ...options, requesterAccess: () => "public" } : options);
         const result = await provider.reply(mode === "codex" ? {
           ...request,
           codexSessionId: lastMode === "codex" ? request.codexSessionId : "",
@@ -553,10 +562,25 @@ export class WebotApplication {
             this.caseStore.incrementChatTrialUsed(account);
           }
         }
-        return mode === "openai-compatible" && typeof result === "string"
+        return variant.mode === "openai-compatible" && typeof result === "string"
           ? { text: result, model: variant.llmModel } : result;
       },
     };
+  }
+
+  async portalTrialBackend(operation, input = {}) {
+    if (operation === "read") return { settings: publicTrialSettings(this.config) };
+    if (!["save", "test"].includes(operation)) throw chatError(400, "未知试用后端操作");
+    const portal = trialSettingsPatch(input, this.config.portal);
+    if (operation === "test") {
+      try {
+        return { test: await testTrialBackend({ ...this.config, portal }) };
+      } catch (error) {
+        throw chatError(error.statusCode === 429 ? 429 : 502, error.message || "试用后端测试失败");
+      }
+    }
+    const result = await this.updateSettings({ portal });
+    return { settings: publicTrialSettings(this.config), apply: result.apply };
   }
 
   portalChatAccount(instanceId, token, selfId, product) {
@@ -1238,6 +1262,7 @@ export class WebotApplication {
       }
     }
     const candidateConfig = loadConfig(this.env, candidate);
+    trialSettingsPatch({}, candidateConfig.portal);
     createProvider(candidateConfig.assistant);
     const previousSources = new Map(
       (this.config?.pad?.sources || []).map((source) => [source.id, source]),

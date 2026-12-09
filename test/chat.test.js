@@ -214,10 +214,11 @@ test("chat scopes its history, policies, and manual sends to the selected instan
     body: JSON.stringify(content),
   });
   assert.equal((await put({ change: { mode: "codex", autoRun: true } })).status, 400);
-  assert.equal((await put({ change: { mode: "openai-compatible", autoRun: true } })).status, 200);
+  assert.equal((await put({ change: { mode: "openai-compatible", autoRun: true } })).status, 409);
+  assert.equal((await put({ change: { mode: "openai-compatible", llmApiKey: "own-key", autoRun: true } })).status, 200);
   assert.equal((await put({ conversation: "private:peer", change: { autoSend: false } })).status, 200);
   const effective = app.chats.forMessage({ transport: "pad", sourceId: "one", conversationId: "private:peer" });
-  assert.deepEqual(effective, { mode: "openai-compatible", autoRun: true, autoSend: false });
+  assert.deepEqual(effective, { mode: "openai-compatible", llmApiKey: "own-key", autoRun: true, autoSend: false });
   assert.equal(app.chats.forMessage({ transport: "pad", sourceId: "two", conversationId: "private:peer" }).mode, "echo");
   const workers = (paused) => fetch(route("workers"), {
     method: "PUT", headers: { ...scope, "Content-Type": "application/json" },

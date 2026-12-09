@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { directoryEntriesFromContacts, isDirectoryContactId } from "./contact-directory.js";
 import { createProvider } from "./providers.js";
 import { groupTriggerMode, TRIGGER_MODES } from "./group-policy.js";
+import { trialProviderConfig } from "./portal-trial.js";
 
 const ALL_MODES = ["codex", "antigravity", "openai-compatible", "webhook", "echo"];
 const PORTAL_MODES = ["antigravity", "openai-compatible"];
@@ -228,7 +229,9 @@ export class ChatWorkspace {
     if (values.mode === "antigravity" && !values.model && values.agyModel) {
       values.model = values.agyModel;
     }
-    return { ...values, ...overrides };
+    const result = { ...values, ...overrides };
+    if (binding && result.mode === "antigravity") result.model = this.trialStatus(account, binding).model;
+    return result;
   }
 
   workersPaused(account) {
@@ -586,6 +589,8 @@ export class ChatWorkspace {
           mode: "antigravity",
           workingDirectory: eff.workingDirectory || assistant.workingDirectory,
           agyModel: eff.model || (binding ? trial.model : assistant.agyModel),
+          ...(binding ? trialProviderConfig(this.app.config) : {}),
+          ...(binding ? { platformSystemPrompt: this.app.config.portal.systemPrompt } : {}),
           timeoutMs: 30_000,
         }, { requesterAccess: () => (binding ? "public" : "owner") });
         try {
@@ -598,7 +603,7 @@ export class ChatWorkspace {
             mode: "antigravity",
             latencyMs: Date.now() - started,
             model: result?.model || eff.model || trial.model,
-            summary: `Antigravity CLI 连通正常（${Date.now() - started}ms）`,
+            summary: `${binding ? "平台试用后端" : "Antigravity CLI"} 连通正常（${Date.now() - started}ms）`,
           };
         } catch (error) {
           throw chatError(error.statusCode === 429 ? 429 : 502, error.message || "Antigravity CLI 测试失败");
@@ -606,7 +611,7 @@ export class ChatWorkspace {
       }
       if (eff.mode === "openai-compatible") {
         const assistant = this.app.config.assistant;
-        const apiKey = eff.llmApiKey || assistant.llmApiKey;
+        const apiKey = eff.llmApiKey || (!binding ? assistant.llmApiKey : "");
         const baseUrl = eff.llmBaseUrl || assistant.llmBaseUrl;
         const model = eff.model || assistant.llmModel;
         if (!apiKey || !model) {
@@ -619,6 +624,7 @@ export class ChatWorkspace {
           llmApiKey: apiKey,
           llmModel: model,
           systemPrompt: "Reply with OK.",
+          ...(binding ? { platformSystemPrompt: this.app.config.portal.systemPrompt } : {}),
           timeoutMs: 20_000,
         });
         try {
@@ -820,7 +826,7 @@ export class ChatWorkspace {
         throw chatError(400, "Portal 客服支持平台免费试用模型或自带 API Key 高级模型");
       }
       if (effective.mode === "openai-compatible") {
-        const hasKey = Boolean(effective.llmApiKey || this.app.config.assistant.llmApiKey);
+        const hasKey = Boolean(effective.llmApiKey || (!binding && this.app.config.assistant.llmApiKey));
         const hasModel = Boolean(effective.model || this.app.config.assistant.llmModel);
         if (!hasKey || !hasModel) {
           throw chatError(409, "请配置 API Key 和模型名称");
@@ -947,8 +953,8 @@ export class ChatWorkspace {
           autoSend: eff.autoSend,
           model: eff.model || "",
           llmBaseUrl: eff.llmBaseUrl || "",
-          llmApiKeyConfigured: Boolean(eff.llmApiKey || assistant.llmApiKey),
-          llmApiKeySource: eff.llmApiKey ? "account" : assistant.llmApiKey ? "global" : "none",
+          llmApiKeyConfigured: Boolean(eff.llmApiKey || (!binding && assistant.llmApiKey)),
+          llmApiKeySource: eff.llmApiKey ? "account" : !binding && assistant.llmApiKey ? "global" : "none",
           llmApiKeyMask: eff.llmApiKey ? maskSecret(eff.llmApiKey) : "",
           ...(conversation ? {
             triggerMode: eff.triggerMode || defaultTriggerMode,
@@ -968,7 +974,7 @@ export class ChatWorkspace {
           mode: binding ? "antigravity" : assistant.mode,
           llmBaseUrl: assistant.llmBaseUrl,
           llmModel: assistant.llmModel,
-          llmApiKeyConfigured: Boolean(assistant.llmApiKey),
+          llmApiKeyConfigured: Boolean(!binding && assistant.llmApiKey),
           agyModel: binding ? trial.model : assistant.agyModel,
         },
         trial,
