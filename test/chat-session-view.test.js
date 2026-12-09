@@ -67,3 +67,21 @@ test('AI settings select the AI session instead of the last message chat', async
   assert.equal(context.state.convSettings.effective.model, 'selected-model');
   assert.equal(vm.runInContext('settingsConversation().peer', context), 'group-id');
 });
+
+test('Portal offers only retry for a retryable failure', () => {
+  const actions = [];
+  const context = view({ state: { scoped: true, caseBusy: false },
+    handleCaseAction: action => actions.push(action) });
+  vm.runInContext(source.slice(source.indexOf('function renderCaseActions('),
+    source.indexOf('function renderAiSessions(')), context);
+  const render = vm.runInContext('renderCaseActions', context);
+  const buttons = all(render({ status: 'failed', retryable: true, worker: { status: 'failed' } }))
+    .filter(node => node.tag === 'button');
+  assert.equal(buttons.length, 1);
+  assert.match(text(buttons[0]), /重跑/);
+  buttons[0].onClick();
+  assert.deepEqual(actions, ['run']);
+  assert.equal(render({ status: 'running', retryable: false }), null);
+  assert.equal(render({ status: 'draft_ready', retryable: false }), null);
+  assert.equal(render({ status: 'failed', retryable: false }), null);
+});

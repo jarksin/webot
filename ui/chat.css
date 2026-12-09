@@ -1940,6 +1940,8 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 @media (max-width: 900px) {
   .session-kpi-grid { grid-template-columns: 1fr; }
   .session-kpi + .session-kpi { border-left: 0; border-top: 1px solid var(--line-subtle); }
-  .ai-session-header { padding: 0 12px; gap: 8px; }
+  .ai-session-header { height: auto; flex-basis: auto; padding: 10px 12px; gap: 8px; flex-wrap: wrap; }
+  .ai-session-header-left { width: 100%; }
+  .ai-session-header-right { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 }
 .session-draft-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 8px; }

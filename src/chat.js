@@ -424,18 +424,34 @@ export class ChatWorkspace {
     }
 
     if (action === "case-action") {
-      if (scopedAccount) throw chatError(403, "Portal 模式不支持直接操作 Worker Case");
+      if (scopedAccount && input.action !== "run") {
+        throw chatError(403, "Portal 模式仅支持重跑失败的回复");
+      }
       if (!conversation) throw chatError(400, "请选择会话");
-      const detail = this.app.caseStore.chatConversationCase(account, conversation, protocol);
-      if (!detail?.caseId) throw chatError(404, "当前会话暂无关联 Case");
+      const caseId = this.app.caseStore.chatConversationCaseId(account, conversation, protocol, Boolean(scopedAccount));
+      if (!caseId) throw chatError(404, "当前会话暂无关联 Case");
       if (input.action === "run") {
-        return { ran: true, ...this.app.runCase(detail.caseId) };
+        if (scopedAccount) {
+          const latest = this.app.caseStore.latestMessage(caseId)?.message;
+          if (!latest || latest.sourceId !== account.id || latest.transport !== account.transport ||
+            String(latest.selfId || "").toLowerCase() !== account.selfId.toLowerCase() ||
+            (latest.protocol || "gw") !== protocol) {
+            throw chatError(404, "当前会话暂无关联 Case");
+          }
+          if (!account.enabled) throw chatError(409, "账号已停用，无法重跑");
+          if (!this.app.caseStore.canRetryChatCase(caseId)) {
+            throw chatError(409, "仅支持重跑尚未生成回复的失败会话");
+          }
+        }
+        const result = this.app.runCase(caseId);
+        if (scopedAccount && !result.queued) throw chatError(409, "任务已在队列中或正在运行");
+        return { ran: true, ...result };
       }
       if (input.action === "stop") {
-        return { stopped: this.app.stopCase(detail.caseId) };
+        return { stopped: this.app.stopCase(caseId) };
       }
       if (input.action === "clear") {
-        return { cleared: true, ...(await this.app.clearCaseContext(detail.caseId)) };
+        return { cleared: true, ...(await this.app.clearCaseContext(caseId)) };
       }
       throw chatError(400, "未知 Case 操作");
     }
@@ -585,7 +601,7 @@ export class ChatWorkspace {
             summary: `Antigravity CLI 连通正常（${Date.now() - started}ms）`,
           };
         } catch (error) {
-          throw chatError(502, error.message || "Antigravity CLI 测试失败");
+          throw chatError(error.statusCode === 429 ? 429 : 502, error.message || "Antigravity CLI 测试失败");
         }
       }
       if (eff.mode === "openai-compatible") {

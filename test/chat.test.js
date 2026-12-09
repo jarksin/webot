@@ -11,6 +11,7 @@ import { createServer } from "../src/server.js";
 import { createProvider } from "../src/providers.js";
 import { normalizePadEnvelope } from "../src/normalize.js";
 import { acceptedMessage } from "../src/runtime.js";
+import { ANTIGRAVITY_QUOTA_MESSAGE } from "../src/antigravity-provider.js";
 
 const quiet = { info() {}, warn() {}, error() {} };
 
@@ -154,10 +155,38 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   const failedScoped = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
   assert.equal(failedScoped.caseDetail.status, "failed");
   assert.equal(failedScoped.caseDetail.lastError, "本次回复处理失败");
+  assert.equal(failedScoped.caseDetail.retryable, true);
+  const retry = (action = "run", conversation = "private:peer", extra = {}) => fetch(route("case-action"), {
+    method: "POST", headers: { ...scope, "Content-Type": "application/json" },
+    body: JSON.stringify({ action, conversation, ...extra }),
+  });
+  for (const action of ["stop", "clear"]) assert.equal((await retry(action)).status, 403);
+  assert.equal((await retry("run", "private:old")).status, 404);
+  const originalRunCase = app.runCase;
+  let retried = "";
+  app.runCase = (caseId) => {
+    retried = caseId;
+    return { queued: true };
+  };
+  const retryResult = await retry("run", "private:peer", { sourceId: "two", caseId: "foreign-case" });
+  assert.equal(retryResult.status, 200);
+  assert.equal(retried, ownedCase.caseId);
+  assert.equal((await retryResult.json()).caseId, undefined);
+  app.runCase = () => ({ queued: false, reason: "already-queued" });
+  assert.equal((await retry()).status, 409);
+  app.runCase = originalRunCase;
+  const originalLatestMessage = app.caseStore.latestMessage;
+  const latest = originalLatestMessage.call(app.caseStore, ownedCase.caseId);
+  for (const change of [{ selfId: "other" }, { protocol: "qw_pad" }, { sourceId: "two" }]) {
+    app.caseStore.latestMessage = () => ({ ...latest, message: { ...latest.message, ...change } });
+    assert.equal((await retry()).status, 404);
+  }
+  app.caseStore.latestMessage = originalLatestMessage;
   const failedLocal = await (await fetch(`${base}/chat/case-detail?sourceId=one&transport=pad&conversation=private%3Apeer`)).json();
   assert.equal(failedLocal.caseDetail.lastError, "internal backend ownership failure");
   assert.equal(failedLocal.caseDetail.caseId, ownedCase.caseId);
   app.caseStore.finishRun(ownedCase.caseId, "stopped", "The operation was aborted");
+  assert.equal((await retry()).status, 409);
   const stoppedLocal = app.caseStore.chatConversationCase(app.chats.account("pad", "one"), "private:peer", "");
   assert.equal(stoppedLocal.worker.status, "stopped");
   assert.equal(stoppedLocal.lastError, "");
@@ -167,6 +196,14 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   assert.equal(handledLocal.lastError, "");
   const handledScoped = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
   assert.equal(handledScoped.caseDetail.lastError, "");
+  app.caseStore.startRun(ownedCase.caseId);
+  assert.equal((await retry()).status, 409);
+  app.caseStore.addDraft(ownedCase.caseId, "Existing reply with unknown send outcome");
+  app.caseStore.finishRun(ownedCase.caseId, "failed", ANTIGRAVITY_QUOTA_MESSAGE);
+  assert.equal((await retry()).status, 409);
+  const quotaDetail = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.equal(quotaDetail.caseDetail.retryable, false);
+  assert.equal(quotaDetail.caseDetail.lastError, ANTIGRAVITY_QUOTA_MESSAGE);
 
   assert.equal((await fetch(route("case-detail?conversation=private%3Aold"), { headers: scope })).status, 404);
   assert.equal((await fetch(route("case-list"), { headers: { ...scope, "x-webot-account": "two" } })).status, 409);
@@ -435,6 +472,20 @@ printf '%s\\n' '{"event":"init","init":{"model":"reported-model"}}' \
   assert.deepEqual(await cli.reply({ message: { text: "current" }, onItem: (item) => intermediate.push(item) }),
     { text: "agy reply", model: "reported-model" });
   assert.deepEqual(intermediate, [{ type: "agent_message", text: "intermediate turn", displayOnly: true }]);
+  await writeFile(binary, `#!/bin/sh
+printf '%s\\n' 'AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429,"secret":"do-not-expose"}' >&2
+exit 3
+`, { mode: 0o700 });
+  await assert.rejects(cli.reply({ message: { text: "current" } }), {
+    message: ANTIGRAVITY_QUOTA_MESSAGE, statusCode: 429,
+  });
+  await writeFile(binary, `#!/bin/sh
+printf '%s\\n' 'Unknown failure with secret=do-not-expose' >&2
+exit 3
+`, { mode: 0o700 });
+  await assert.rejects(cli.reply({ message: { text: "current" } }), {
+    message: "Antigravity CLI 调用失败，请检查认证、模型和工具权限",
+  });
 });
 
 test("contacts, new-chat send, Antigravity trial quota, and BYOK API Key work end-to-end", async (t) => {
@@ -534,6 +585,16 @@ printf '%s\\n' '{"status":"SUCCESS","response":"trial reply"}'
   assert.deepEqual(initialSettings.modes, ["antigravity", "openai-compatible"]);
   assert.equal(initialSettings.trial.limit, 1);
   assert.equal(initialSettings.trial.remaining, 1);
+  const trialProbe = () => fetch(route("test-backend"), {
+    method: "POST", headers: { ...scope, "Content-Type": "application/json" }, body: "{}",
+  });
+  await writeFile(agyBin, "#!/bin/sh\nprintf 'Individual quota reached' >&2\nexit 3\n", { mode: 0o700 });
+  const exhaustedProbe = await trialProbe();
+  assert.equal(exhaustedProbe.status, 429);
+  assert.equal((await exhaustedProbe.json()).error, ANTIGRAVITY_QUOTA_MESSAGE);
+  await writeFile(agyBin, `#!/bin/sh
+printf '%s\\n' '{"status":"SUCCESS","response":"trial reply"}'
+`, { mode: 0o700 });
 
   const { provider } = app.providerFor(app.config, { publicOnly: true });
   const msg = { transport: "pad", sourceId: "inst1", conversationId: "private:wxid_alice", text: "hi" };

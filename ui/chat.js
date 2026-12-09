@@ -557,14 +557,14 @@ function renderSessionDrafts(detail) {
 }
 
 function renderCaseActions(detail) {
-  if (state.scoped || !detail) return null;
+  if (!detail || (state.scoped && !detail.retryable)) return null;
   const running = detail.worker?.status === "running";
   return el("div", { className: "case-inline-actions" },
     el("button", { type: "button", className: `btn ${running ? "btn-danger-soft" : "btn-primary"} btn-sm`,
       disabled: state.caseBusy,
       onClick: () => { void handleCaseAction(running ? "stop" : "run"); },
-    }, icon(running ? "square" : "play"), el("span", { text: running ? "停止 Worker" : "重新生成" })),
-    !running ? el("button", { type: "button", className: "btn btn-ghost btn-sm",
+    }, icon(running ? "square" : "play"), el("span", { text: running ? "停止 Worker" : detail.status === "failed" ? "重跑" : "重新生成" })),
+    !state.scoped && !running ? el("button", { type: "button", className: "btn btn-ghost btn-sm",
       disabled: state.caseBusy,
       title: "清空此会话的 AI 上下文",
       onClick: () => { void handleCaseAction("clear"); },

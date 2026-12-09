@@ -18,6 +18,7 @@ import {
   parseCodexSessionUsage,
 } from "./codex-usage.js";
 import { isDirectoryContactId } from "./contact-directory.js";
+import { ANTIGRAVITY_QUOTA_MESSAGE } from "./antigravity-provider.js";
 
 function json(value, fallback = null) {
   try {
@@ -1178,7 +1179,7 @@ export class CaseStore {
       protocol, protocol, protocol);
   }
 
-  chatConversationCase(account, conversationId, protocol, scoped = false) {
+  chatConversationCaseId(account, conversationId, protocol, scoped = false) {
     const linked = this.db.prepare(`
       SELECT m.case_id AS caseId
       FROM synced_messages s
@@ -1212,6 +1213,21 @@ export class CaseStore {
         caseId = byChat?.caseId || "";
       }
     }
+    return caseId;
+  }
+
+  canRetryChatCase(caseId) {
+    const item = this.caseRow(caseId);
+    const session = this.workerSession(caseId);
+    return item?.status === "failed" && session?.status === "failed" &&
+      !this.db.prepare(`
+        SELECT 1 FROM drafts WHERE case_id=?
+          AND (created_at>=? OR status IN ('draft', 'sending')) LIMIT 1
+      `).get(caseId, session.started_at);
+  }
+
+  chatConversationCase(account, conversationId, protocol, scoped = false) {
+    const caseId = this.chatConversationCaseId(account, conversationId, protocol, scoped);
     if (!caseId) return null;
     const item = this.caseRow(caseId);
     if (!item) return null;
@@ -1224,10 +1240,11 @@ export class CaseStore {
     `).all(caseId, session.run_count, Number(scoped)).reverse() : [];
     if (scoped) {
       return {
+        retryable: this.canRetryChatCase(caseId),
         status: item.status,
         updatedAt: item.updated_at,
         turns,
-        lastError: lastError ? "本次回复处理失败" : "",
+        lastError: lastError === ANTIGRAVITY_QUOTA_MESSAGE ? lastError : lastError ? "本次回复处理失败" : "",
         worker: session ? {
           status: session.status,
           model: session.model || "",

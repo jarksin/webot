@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
+export const ANTIGRAVITY_QUOTA_MESSAGE = "Antigravity 模型额度已耗尽，请等待额度恢复或切换自有 API Key";
 
 export function createAntigravityProvider(config, options = {}) {
   return {
@@ -56,6 +57,11 @@ export function createAntigravityProvider(config, options = {}) {
           },
         }).catch((error) => {
           if (signal?.aborted) signal.throwIfAborted();
+          // Classify the CLI error without exposing stderr, prompts or credentials.
+          const output = `${error.stderr || ""}\n${error.stdout || ""}`;
+          if (/RESOURCE_EXHAUSTED|Individual quota reached/.test(output)) {
+            throw Object.assign(new Error(ANTIGRAVITY_QUOTA_MESSAGE), { statusCode: 429 });
+          }
           throw new Error(error.code === "ENOENT"
             ? "Antigravity CLI 不可用，请检查 agy 路径"
             : "Antigravity CLI 调用失败，请检查认证、模型和工具权限");
