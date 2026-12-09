@@ -717,7 +717,7 @@ function renderAiSessions() {
               ),
             ),
             renderCaseDetailsBlock(detail),
-            !state.scoped ? renderSessionDrafts(detail) : null,
+            renderSessionDrafts(detail),
           )
           : el("div", { className: "session-loading" },
             el("span", { className: "muted", text: "正在读取 AI 会话详情…" })),

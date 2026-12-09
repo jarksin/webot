@@ -52,6 +52,24 @@ test('reply cards preserve draft status, send errors, safe text and expanded his
   assert.match(text(render({ drafts: [] })), /还没有生成回复/);
 });
 
+test('Portal AI session view includes reply history', () => {
+  const stage = { querySelector: () => null, replaceChildren(...children) { this.children = children; } };
+  const context = view({
+    state: { scoped: true, activeTab: 'ai-sessions', searchQuery: '', aiSessionFilter: 'all',
+      aiCases: [{ conversation: 'private:peer', peer: 'peer', title: 'Peer', type: 'private', status: 'replied' }],
+      selectedCaseConversation: 'private:peer', conversations: [], sessionDraftOpen: new Map(),
+      selectedCaseDetail: { status: 'replied', drafts: [{ id: 3, text: 'Portal reply', status: 'sent' }] } },
+    aiSessionsStage: stage, listScroll: { replaceChildren() {} }, caseStatusTone: () => 'green',
+    makeAvatar: () => null, renderCaseActions: () => null, hydrateIcons() {},
+  });
+  vm.runInContext(source.slice(source.indexOf('function renderAiSessions('),
+    source.indexOf('async function loadAiSessions(')), context);
+  vm.runInContext('renderAiSessions()', context);
+  assert.match(text(stage), /AI 回复记录/);
+  assert.match(text(stage), /Portal reply/);
+  assert.match(text(stage), /已发送/);
+});
+
 test('AI settings select the AI session instead of the last message chat', async () => {
   const context = vm.createContext({
     state: { activeTab: 'ai-sessions', activeAccountKey: 'pad:one', selectedConvId: 'private:other',

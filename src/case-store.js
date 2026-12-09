@@ -1239,7 +1239,24 @@ export class CaseStore {
       ORDER BY id DESC LIMIT 30
     `).all(caseId, session.run_count, Number(scoped)).reverse() : [];
     if (scoped) {
+      const drafts = this.db.prepare(`
+        SELECT d.id, d.status, d.model, d.text, d.created_at AS createdAt, d.sent_at AS sentAt,
+          CASE WHEN d.error!='' THEN '回复发送失败' ELSE '' END AS error
+        FROM drafts d
+        JOIN messages m ON m.id=d.trigger_message_id AND m.case_id=d.case_id
+        JOIN synced_messages s ON s.source_id=m.source_id AND s.message_id=m.message_id AND s.chat_id=m.chat_id
+        WHERE d.case_id=? AND s.source_id=? AND s.conversation_id=?
+          AND json_extract(s.metadata_json, '$.transport')=?
+          AND json_extract(m.message_json, '$.transport')=?
+          AND LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?)
+          AND LOWER(json_extract(m.message_json, '$.selfId'))=LOWER(?)
+          AND COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?
+          AND COALESCE(json_extract(m.message_json, '$.protocol'), 'gw')=?
+        ORDER BY d.created_at DESC, d.id DESC LIMIT 30
+      `).all(caseId, account.id, conversationId, account.transport, account.transport,
+        account.selfId, account.selfId, protocol, protocol);
       return {
+        drafts,
         retryable: this.canRetryChatCase(caseId),
         status: item.status,
         updatedAt: item.updated_at,

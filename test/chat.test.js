@@ -250,6 +250,37 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   assert.deepEqual(updated.messages.map((m) => [m.direction, m.text]), [
     ["incoming", "message-one"], ["outgoing", "manual"],
   ]);
+  const triggerMessageId = app.caseStore.latestMessage(ownedCase.caseId).id;
+  const sentDraft = app.caseStore.addDraft(ownedCase.caseId, "Sent AI reply", "history-model", { triggerMessageId });
+  app.caseStore.db.prepare("UPDATE drafts SET status='sent', sent_at=created_at WHERE id=?").run(sentDraft);
+  const pendingDraft = app.caseStore.addDraft(ownedCase.caseId, "Pending AI reply", "history-model", { triggerMessageId });
+  app.caseStore.db.prepare("UPDATE drafts SET error=? WHERE id=?").run("private upstream credential detail", pendingDraft);
+  for (const [name, identity] of [
+    ["retired", { sourceId: "one", selfId: "retired" }],
+    ["protocol", { sourceId: "one", selfId: "one", protocol: "qw_pad" }],
+    ["foreign", { sourceId: "two", selfId: "two" }],
+  ]) {
+    const message = { ...latest.message, ...identity, messageId: `history-${name}` };
+    app.caseStore.ingestSyncedMessage(message);
+    const foreign = app.caseStore.ingest(message);
+    app.caseStore.addDraft(foreign.caseId, `hidden-${name}`, "", {
+      triggerMessageId: app.caseStore.latestMessage(foreign.caseId).id,
+    });
+  }
+  const history = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.deepEqual(history.caseDetail.drafts.map((draft) => [draft.id, draft.text, draft.status]), [
+    [pendingDraft, "Pending AI reply", "draft"], [sentDraft, "Sent AI reply", "sent"],
+  ]);
+  assert.equal(history.caseDetail.drafts[0].model, "history-model");
+  assert.equal(history.caseDetail.drafts[0].error, "回复发送失败");
+  assert.ok(history.caseDetail.drafts[1].sentAt);
+  assert.equal(history.caseDetail.caseId, undefined);
+  assert.doesNotMatch(JSON.stringify(history), /hidden-|private upstream credential detail/);
+  const originalDraftSending = app.caseManager.draftSending;
+  app.caseManager.draftSending = (caseId, draftId) => caseId === ownedCase.caseId && draftId === pendingDraft;
+  const sending = await (await fetch(route("case-detail?conversation=private%3Apeer"), { headers: scope })).json();
+  assert.equal(sending.caseDetail.drafts[0].status, "sending");
+  app.caseManager.draftSending = originalDraftSending;
 });
 
 test("local group settings edit the stored trigger and filters without bypassing account admission", async (t) => {

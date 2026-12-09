@@ -369,8 +369,10 @@ export class ChatWorkspace {
       if (!conversation) throw chatError(400, "请选择 AI 会话");
       const detail = this.app.caseStore.chatConversationCase(account, conversation, protocol, Boolean(scopedAccount));
       if (!detail) throw chatError(404, "当前会话暂无关联 Case");
+      const caseId = detail.caseId || (detail.drafts?.length
+        ? this.app.caseStore.chatConversationCaseId(account, conversation, protocol, Boolean(scopedAccount)) : "");
       for (const draft of detail.drafts || []) {
-        if (this.app.caseManager.draftSending(detail.caseId, draft.id)) draft.status = "sending";
+        if (this.app.caseManager.draftSending(caseId, draft.id)) draft.status = "sending";
       }
       return { caseDetail: detail };
     }
