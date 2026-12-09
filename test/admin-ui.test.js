@@ -17,6 +17,25 @@ const css = fs.readFileSync(
   "utf8",
 );
 
+test("account picker exposes scoped rename and copy controls with escaped names", () => {
+  const source = javascript.slice(javascript.indexOf("function renderHeaderAccountSwitcher("),
+    javascript.indexOf("function renderRuntimeIdentity("));
+  const host = { dataset: {}, innerHTML: "", firstChild: null };
+  const context = vm.createContext({
+    document: { querySelector: () => host }, icons() {},
+    activeChatAccountKey: "pad:fixture",
+    chatAccounts: [{ key: "pad:fixture", name: 'A "quoted" <account>', transport: "pad", enabled: true, connected: true }],
+    escapeHtml: (value) => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+  });
+  vm.runInContext(`${source}; renderHeaderAccountSwitcher()`, context);
+  assert.match(host.innerHTML, /data-account-action="rename" data-account-key="pad:fixture"/);
+  assert.match(host.innerHTML, /data-account-action="copy" data-account-name="A &quot;quoted&quot; &lt;account&gt;"/);
+  assert.match(host.innerHTML, /aria-label="修改账号名称"/);
+  assert.match(host.innerHTML, /aria-label="复制账号名称"/);
+  assert.match(html, /id="account-name-input"[^>]*required maxlength="100"/);
+  assert.match(javascript, /webot:refresh-accounts/);
+});
+
 test("channel prompt editors show effective defaults and save edits including explicit empty values", () => {
   const fields = new Map();
   const settings = { assistant: { prompts: { delivery: "" } } };

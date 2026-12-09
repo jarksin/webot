@@ -1542,7 +1542,10 @@ async function handleSyncContacts() {
   try {
     const res = await chatApi(activeAccount(), "sync-contacts", {}, "POST");
     const first = res.synced?.sources?.[0] || res.synced?.results?.[0];
-    showToast(first ? `通讯录同步完成：已同步 ${first.resolved || first.discovered || 0} 位联系人` : "通讯录同步完成");
+    showToast(first?.partial
+      ? `通讯录部分同步：已同步 ${first.resolved} 条，未完成：${first.errors.map((item) => `${item.operation} (${item.error})`).join("；")}`
+      : first ? `通讯录同步完成：已同步 ${first.resolved ?? first.discovered ?? 0} 条` : "通讯录同步完成",
+    Boolean(first?.partial));
     await loadContacts();
     await loadConversations();
   } catch (error) {
@@ -1574,6 +1577,9 @@ async function openWorkspaceSettings(view) {
 
 window.addEventListener("message", (event) => {
   if (event.origin !== location.origin || event.source !== window.parent) return;
+  if (event.data?.type === "webot:refresh-accounts") {
+    void refreshAccountsMetadata().catch((error) => showToast(error.message, true));
+  }
   if (event.data?.type === "webot:select-account" && typeof event.data.key === "string") {
     void switchAccount(event.data.key)
       .then(() => openWorkspaceSettings(event.data.view))

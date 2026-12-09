@@ -83,6 +83,7 @@ export class ChatWorkspace {
 
   hydrateMissingNicknames(account, peerIds = []) {
     if (!account || account.transport !== "pad" || !account.enabled || !account.connected) return;
+    if (account.protocol === "qw_pad") return;
     if (this.nicknameHydrating.has(account.id)) return;
     const source = this.app.config.pad?.sources?.find((item) => item.id === account.id);
     if (!source?.apiUrl || !source?.accessToken) return;
@@ -277,6 +278,25 @@ export class ChatWorkspace {
     const conversation = typeof input.conversation === "string" ? input.conversation : "";
     const protocol = scopedAccount?.product === "wecom" ? "qw_pad" :
       scopedAccount?.product === "personal" ? "gw" : "";
+
+    if (action === "account-name") {
+      if (scopedAccount) throw chatError(403, "请在本机后台修改账号名称");
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      if (!name || name.length > 100) throw chatError(400, "账号名称须为 1 至 100 个字符");
+      const current = this.app.settingsStore.current();
+      const section = current[account.transport];
+      if (!section?.sources?.some((source) => source.id === account.id)) {
+        throw chatError(409, "此账号由外部配置管理");
+      }
+      const result = await this.app.updateSettings({
+        [account.transport]: {
+          ...section,
+          sources: section.sources.map((source) =>
+            source.id === account.id ? { ...source, displayName: name } : source),
+        },
+      });
+      return { account: { ...account, name }, apply: result.apply };
+    }
 
     if (action === "workers") {
       if (Object.hasOwn(input, "paused")) {

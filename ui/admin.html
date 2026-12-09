@@ -70,6 +70,18 @@
       <section id="content" class="content" aria-live="polite"></section>
     </main>
   </div>
+  <dialog id="account-name-dialog" class="account-name-dialog" aria-labelledby="account-name-title">
+    <form id="account-name-form">
+      <h2 id="account-name-title">修改账号名称</h2>
+      <label for="account-name-input">显示名称</label>
+      <input id="account-name-input" name="name" required maxlength="100" autocomplete="off">
+      <p id="account-name-error" role="alert" hidden></p>
+      <div class="account-name-actions">
+        <button type="button" class="button secondary" id="account-name-cancel">取消</button>
+        <button type="submit" class="button primary" id="account-name-save"><i data-lucide="save"></i><span>保存</span></button>
+      </div>
+    </form>
+  </dialog>
   <script type="module" src="/assets/admin.js"></script>
 </body>
 </html>

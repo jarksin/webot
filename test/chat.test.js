@@ -21,6 +21,64 @@ async function listen(server, t) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+test("local account rename preserves identity, policies and other accounts", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-account-name-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  await settingsStore.save({
+    channels: ["pad"],
+    pad: { sources: ["one", "two"].map((id) => ({
+      id, displayName: id, selfId: `self-${id}`, enabled: false,
+      apiUrl: "http://127.0.0.1:1", accessToken: `fixture-${id}`,
+      keywordOnly: true, ignoreAllowlist: true, triggerKeywords: ["@webot"],
+    })) },
+  });
+  const app = new WebotApplication({
+    settingsStore, logger: quiet,
+    env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo" },
+  });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const base = await listen(createServer({ application: app, logger: quiet }).server, t);
+  const headers = { "Content-Type": "application/json", "X-Webot-Chat": "1", Origin: base };
+  const rename = (name, customHeaders = headers) => fetch(`${base}/chat/account-name`, {
+    method: "PUT", headers: customHeaders,
+    body: JSON.stringify({ transport: "pad", sourceId: "one", name }),
+  });
+  const before = structuredClone(settingsStore.current());
+  assert.equal((await rename("changed", { "Content-Type": "application/json" })).status, 403);
+  assert.equal((await fetch(`${base}/chat/account-name?transport=pad&sourceId=one&name=changed`)).status, 405);
+  for (const name of ["", "   ", "a".repeat(101), 42]) {
+    assert.equal((await rename(name)).status, 400);
+  }
+  await assert.rejects(
+    app.chats.request("account-name", { name: "forbidden" }, app.chats.account("pad", "one")),
+    { statusCode: 403 },
+  );
+  const account = app.chats.account("pad", "one");
+  await app.chats.request("settings", {
+    transport: "pad", sourceId: "one", conversation: "private:one:peer",
+    change: { triggerMode: "all", model: "fixture-model" },
+  });
+  const result = await (await rename("  New account  ")).json();
+  assert.equal(result.ok, true);
+  assert.equal(result.account.name, "New account");
+  assert.equal(result.account.selfId, "self-one");
+  assert.equal(result.apply.mode, "dynamic");
+  assert.deepEqual(settingsStore.current().pad.sources, before.pad.sources.map((source) =>
+    source.id === "one" ? { ...source, displayName: "New account", accessTokenFile: "" }
+      : { ...source, accessTokenFile: "" }));
+  assert.equal(app.chats.account("pad", "one").name, "New account");
+  assert.deepEqual(app.chats.overrides(account, "private:one:peer"), {
+    triggerMode: "all", model: "fixture-model",
+  });
+  const disk = new SettingsStore(path.join(directory, "settings.json"));
+  await disk.load();
+  assert.equal(disk.current().pad.sources[0].displayName, "New account");
+});
+
 test("chat scopes its history, policies, and manual sends to the selected instance", async (t) => {
   const directory = await mkdtemp(path.join(tmpdir(), "webot-chat-fixture-"));
   const settingsStore = new SettingsStore(path.join(directory, "settings.json"));

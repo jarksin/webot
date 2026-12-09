@@ -149,6 +149,7 @@ export function serializeConfig(config) {
       sources: config.pad.sources.map((source) => ({
         id: source.id,
         displayName: source.displayName,
+        protocol: source.protocol,
         selfId: source.selfId,
         enabled: source.enabled,
         wsUrl: source.wsUrl,

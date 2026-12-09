@@ -92,6 +92,9 @@ export function normalizeSource(value, env, defaults) {
   return {
     id,
     displayName: String(value.display_name || value.displayName || id).trim(),
+    protocol: value.protocol === "qw_pad" || (!value.protocol &&
+      /\/qw(?:\/|$)/i.test(String(value.api_url || value.apiUrl || defaults.apiUrl || "")))
+      ? "qw_pad" : "gw",
     selfId,
     wsUrl: String(value.ws_url || value.wsUrl || defaults.wsUrl || "").trim(),
     apiUrl: String(

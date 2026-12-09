@@ -137,7 +137,7 @@ export function createServer({
         return;
       }
 
-      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|conversations|messages|contacts|sync-contacts|settings|kb|send|test-backend|draft-action|case-list|case-detail|case-action|workers)$/);
+      const chat = url.pathname.match(/^\/(chat|api\/portal-chat)\/(ui|style|script|accounts|account-name|conversations|messages|contacts|sync-contacts|settings|kb|send|test-backend|draft-action|case-list|case-detail|case-action|workers)$/);
       if (chat && application) {
         const [, prefix, action] = chat;
         const portal = prefix === "api/portal-chat";
@@ -163,8 +163,8 @@ export function createServer({
           const postActions = new Set(["send", "sync-contacts", "test-backend", "draft-action", "case-action"]);
           const write = (postActions.has(action) && request.method === "POST") ||
             (action === "kb" && request.method === "POST") ||
-            (["settings", "workers"].includes(action) && request.method === "PUT");
-          if (!write && (request.method !== "GET" || assets[action] || postActions.has(action))) {
+            (["settings", "workers", "account-name"].includes(action) && request.method === "PUT");
+          if (!write && (request.method !== "GET" || assets[action] || postActions.has(action) || action === "account-name")) {
             respond(response, 405, { ok: false, error: "method not allowed" });
             return;
           }

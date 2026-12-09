@@ -17,6 +17,7 @@ import { loadConfig } from "./config.js";
 import { configuredPadMentionDisplayName } from "./ingress-sources.js";
 import { KnowledgeBaseCloud } from "./kb-cloud.js";
 import { probeOptSource } from "./opt-status.js";
+import { syncQwDirectory } from "./qw-directory.js";
 import { PadSenderClassifier } from "./pad-sender-classifier.js";
 import { handlePadAutoAction } from "./pad-auto-actions.js";
 import { createProvider } from "./providers.js";
@@ -418,6 +419,7 @@ export class WebotApplication {
     const nextSource = {
       ...baseSource,
       id: sourceId,
+      protocol: product === "wecom" ? "qw_pad" : "gw",
       displayName,
       selfId,
       enabled: true,
@@ -1055,6 +1057,10 @@ export class WebotApplication {
     for (const source of sources) {
       if (!source.accessToken) {
         throw new Error(`missing Access Code for ${source.id}`);
+      }
+      if (source.protocol === "qw_pad") {
+        results.push(await syncQwDirectory(source, this.caseStore, this.fetch));
+        continue;
       }
       let lastRequestAt = 0;
       const request = async (pathname, body, label) => {

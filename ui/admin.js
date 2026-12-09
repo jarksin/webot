@@ -1,4 +1,5 @@
 import { ASSISTANT_PROMPTS, assistantPrompts } from "../src/assistant-prompts.js";
+import { copyText } from "./chat/utils.js";
 import {
   Activity,
   BookOpen,
@@ -20,6 +21,7 @@ import {
   Send,
   Settings,
   Sparkles,
+  SquarePen,
   Trash2,
   UserRound,
   Users,
@@ -47,6 +49,7 @@ const iconSet = {
   Send,
   Settings,
   Sparkles,
+  SquarePen,
   Trash2,
   UserRound,
   Users,
@@ -1405,14 +1408,18 @@ function renderHeaderAccountSwitcher() {
     return score(a) - score(b);
   });
   const activeKey = activeChatAccountKey || sorted[0].key;
-  const markup = `<select class="header-account-select" aria-label="切换 AI 客服账号">${sorted.map((account) => {
+  const current = sorted.find((account) => account.key === activeKey) || sorted[0];
+  const markup = `<select class="header-account-select" aria-label="切换 AI 客服账号" title="${escapeHtml(current.name)}">${sorted.map((account) => {
     const kind = account.transport === "telegram" ? "TG" : account.protocol === "qw_pad" || account.product === "wecom" ? "企微" : "微信";
     const state = !account.enabled ? "已停用" : account.connected ? "在线" : "离线";
     return `<option value="${escapeHtml(account.key)}"${account.key === activeKey ? " selected" : ""}>${escapeHtml(account.name)} · ${kind} · ${state}</option>`;
-  }).join("")}</select>`;
+  }).join("")}</select>
+    <button type="button" class="button secondary icon-only compact-button" data-account-action="rename" data-account-key="${escapeHtml(current.key)}" title="修改账号名称" aria-label="修改账号名称"><i data-lucide="square-pen"></i></button>
+    <button type="button" class="button secondary icon-only compact-button" data-account-action="copy" data-account-name="${escapeHtml(current.name)}" title="复制账号名称" aria-label="复制账号名称"><i data-lucide="copy"></i></button>`;
   if (host.dataset.options !== markup || !host.firstChild) {
     host.dataset.options = markup;
     host.innerHTML = markup;
+    icons();
   }
 
 }
@@ -2560,6 +2567,72 @@ document.querySelector("#header-account-switcher")?.addEventListener("change", (
   if (!key) return;
   activeChatAccountKey = key;
   selectChatWorkspaceAccount(key);
+});
+
+document.querySelector("#header-account-switcher")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-account-action]");
+  if (!button) return;
+  if (button.dataset.accountAction === "copy") {
+    const copied = await copyText(button.dataset.accountName);
+    showNotice(copied ? "账号名称已复制" : "复制失败，请重试", !copied);
+    return;
+  }
+  if (dirty || accountAgentDirty || agentDirty) {
+    showNotice("请先保存当前配置，再修改账号名称", true);
+    return;
+  }
+  const key = button.dataset.accountKey;
+  const separator = key.indexOf(":");
+  const transport = key.slice(0, separator);
+  const sourceId = key.slice(separator + 1);
+  const source = settings?.[transport]?.sources?.find((item) => item.id === sourceId);
+  const dialog = document.querySelector("#account-name-dialog");
+  dialog.dataset.transport = transport;
+  dialog.dataset.sourceId = sourceId;
+  document.querySelector("#account-name-input").value =
+    source?.displayName || chatAccounts.find((account) => account.key === key)?.name || sourceId;
+  document.querySelector("#account-name-error").hidden = true;
+  dialog.showModal();
+  document.querySelector("#account-name-input").select();
+});
+
+document.querySelector("#account-name-cancel").addEventListener("click", () =>
+  document.querySelector("#account-name-dialog").close(),
+);
+
+document.querySelector("#account-name-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const dialog = document.querySelector("#account-name-dialog");
+  const button = document.querySelector("#account-name-save");
+  const name = document.querySelector("#account-name-input").value.trim();
+  if (!name || button.disabled) return;
+  const { transport, sourceId } = dialog.dataset;
+  button.disabled = true;
+  const errorMessage = document.querySelector("#account-name-error");
+  errorMessage.hidden = true;
+  try {
+    const body = await api("/chat/account-name", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Webot-Chat": "1" },
+      body: JSON.stringify({ transport, sourceId, name }),
+    });
+    const source = settings?.[transport]?.sources?.find((item) => item.id === sourceId);
+    if (source) source.displayName = body.account.name;
+    chatAccounts = chatAccounts.map((account) => account.key === `${transport}:${sourceId}`
+      ? { ...account, name: body.account.name } : account);
+    dialog.close();
+    renderHeaderAccountSwitcher();
+    if (activeView === "settings") { renderSettings(); icons(); }
+    content.querySelector(".chat-frame")?.contentWindow?.postMessage({
+      type: "webot:refresh-accounts",
+    }, location.origin);
+    showNotice("账号名称已保存");
+  } catch (error) {
+    errorMessage.textContent = error.message;
+    errorMessage.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
 });
 
 document.querySelector("#header-settings")?.addEventListener("click", (event) => {
