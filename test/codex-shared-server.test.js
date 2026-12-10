@@ -406,6 +406,29 @@ test("triggered WeChat group text reaches an active desktop turn once as native 
   assert.deepEqual(nativeFollowups.at(-1).input, [{ type: "text", text: '["Alice" (alice)] @bot' }]);
   assert.equal(nativeFollowups.length, 6);
   assert.equal(manager.idle(), true);
+
+  // Conversation "all" overrides account mention admission, including after desktop intervention.
+  config.pad.sources[0].ignoreAllowlist = false;
+  config.pad.sources[0].keywordOnly = true;
+  config.pad.sources[0].groupPolicies.room.triggerMode = "all";
+  assert.equal(config.pad.sources[0].allowedChatIds.size, 0);
+  assert.equal((await receive("13", "alice", "Alice", "new details without a mention")).batched, true);
+  t.mock.timers.tick(5_000);
+  assert.equal((await receive("14", "bob", "Bob", "another detail without a mention")).batched, true);
+  assert.equal(nativeFollowups.length, 6);
+  t.mock.timers.tick(5_000);
+  manager.enqueue(caseId);
+  await Promise.all(manager.runPromises.values());
+  assert.equal(nativeFollowups.length, 7);
+  assert.deepEqual(nativeFollowups.at(-1), {
+    threadId: "group-thread", expectedTurnId: "desktop-turn", clientUserMessageId: "10",
+    input: [{ type: "text", text: '["Alice" (alice)] new details without a mention\n["Bob" (bob)] another detail without a mention' }],
+  });
+  assert.equal((await receive("14", "bob", "Bob", "another detail without a mention")).reason, "duplicate");
+  assert.equal(nativeFollowups.length, 7);
+  assert.equal(submissions.length, 1);
+  assert.equal(manager.idle(), true);
+
 });
 
 test("disconnect after submission remains unknown and cannot be transiently replayed", async t => {

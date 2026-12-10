@@ -1059,3 +1059,38 @@ test("conversation-level triggerMode and triggerKeywords override account rules 
     true,
   );
 });
+
+
+test("saved group triggers take precedence over account and global defaults", () => {
+  const cfg = loadConfig({}, {
+    policy: { allowedChatIds: ["global-room"], allowedSenderIds: ["global-sender"], groupTriggers: ["global"] },
+    pad: { sources: [{
+      id: "main", selfId: "bot", allowedChatIds: [], groupMentionAnywhere: true,
+      keywordOnly: true, triggerKeywords: ["account"],
+      groupPolicies: { room: { triggerMode: "all" }, legacy: { listenAll: true } },
+    }] },
+  });
+  const source = cfg.pad.sources[0];
+  const msg = { transport: "pad", sourceId: "main", selfId: "bot", senderId: "alice",
+    direction: "incoming", chatType: "group", chatId: "room", text: "a new detail", mentions: [] };
+  for (const chatId of ["room", "legacy"]) {
+    assert.equal(acceptedMessage({ ...msg, chatId }, cfg).accepted, true);
+  }
+  assert.equal(acceptedMessage({ ...msg, chatId: "unconfigured" }, cfg).reason, "chat-not-allowed");
+  source.groupPolicies.room = { triggerMode: "keyword", triggerKeywords: ["conversation"] };
+  assert.equal(acceptedMessage(msg, cfg).reason, "group-not-triggered");
+  assert.equal(acceptedMessage({ ...msg, text: "account detail" }, cfg).accepted, false);
+  assert.equal(acceptedMessage({ ...msg, text: "conversation detail" }, cfg).accepted, true);
+  // The chat override remains the most specific form of the conversation setting.
+  assert.equal(acceptedMessage(msg, cfg, { triggerMode: "all" }).accepted, true);
+  source.groupPolicies.room = { triggerMode: "mention" };
+  assert.equal(acceptedMessage(msg, cfg).reason, "group-not-triggered");
+  assert.equal(acceptedMessage({ ...msg, mentions: ["bot"] }, cfg).accepted, true);
+  source.groupPolicies.room = { triggerMode: "" };
+  assert.equal(acceptedMessage(msg, cfg).reason, "chat-not-allowed");
+  source.allowedChatIds.add("room");
+  assert.equal(acceptedMessage({ ...msg, text: "global detail" }, cfg).accepted, false);
+  assert.equal(acceptedMessage({ ...msg, text: "account detail" }, cfg).accepted, true);
+  source.triggerKeywords.clear();
+  assert.equal(acceptedMessage({ ...msg, text: "global detail" }, cfg).accepted, true);
+});

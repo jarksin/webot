@@ -156,7 +156,7 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   ]);
 });
 
-test("local group settings edit the stored trigger and filters without bypassing account admission", async (t) => {
+test("local group settings override account triggers and revert to account rules when inherited", async (t) => {
   const directory = await mkdtemp(path.join(tmpdir(), "webot-chat-group-"));
   const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
   const groupId = "room@chatroom";
@@ -221,7 +221,11 @@ test("local group settings edit the stored trigger and filters without bypassing
 
   const outside = "outside@chatroom";
   assert.equal((await save(`group:one:${outside}`, { groupTriggerRules: { triggerMode: "all" } })).status, 200);
-  assert.equal(acceptedMessage({ ...message, chatId: outside, text: "普通消息" }, app.config).reason, "chat-not-allowed");
+  const outsideMessage = { ...message, chatId: outside, text: "普通消息" };
+  assert.equal(acceptedMessage(outsideMessage, app.config).accepted, true);
+  const outsideReset = await (await save(`group:one:${outside}`, { groupTriggerRules: { triggerMode: "" } })).json();
+  assert.equal(outsideReset.effective.triggerDefaultSource, "account");
+  assert.equal(acceptedMessage(outsideMessage, app.config).reason, "chat-not-allowed");
   const reset = await (await save(conversation, { groupTriggerRules: { triggerMode: "" } })).json();
   assert.equal(reset.effective.triggerDefaultSource, "account");
   assert.equal(reset.effective.accountTriggerLabel, "@ 或触发词");

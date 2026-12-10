@@ -232,9 +232,7 @@ export function renderConversationDrawer(container, {
         triggerModeSelect,
         editingGroupRules ? el("span", {
           className: "drawer-field-note",
-          text: ov.triggerMode
-            ? "此群已有旧版会话授权。修改触发方式后，将按账号的群白名单和 @ 准入设置执行。"
-            : "适用于通过账号准入的群消息。下方群消息过滤也会生效。",
+          text: "优先级：会话配置 > 账号配置 > 全局配置。选择全部消息后无需 @；下方本群消息过滤仍生效。",
         }) : null,
         !groupRules && isGroup && eff.groupHasMentionOnlySenders
           ? el("span", { className: "drawer-field-note", text: "群里指定的发送人仍需 @ 机器人才能发起新任务。" })
