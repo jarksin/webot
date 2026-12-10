@@ -135,6 +135,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
     ? chatSettings.triggerMode
     : "";
   const groupPolicy = groupPolicyForMessage(config, message);
+  // Both storage forms are conversation overrides: resolve them before account/global admission.
   const triggerMode = triggerOverride || groupTriggerMode(groupPolicy);
   const customKeywords = triggerOverride ? chatSettings.triggerKeywords : groupPolicy?.triggerKeywords;
   const overrideKeywords = Array.isArray(customKeywords)
@@ -279,7 +280,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
           reason: "self-peer-incoming-disabled",
         };
       }
-    } else if (!triggerOverride && message.chatType === "group") {
+    } else if (!triggerMode && message.chatType === "group") {
       if (
         !source.ignoreAllowlist &&
         !(source.groupMentionAnywhere && mentioned) &&
@@ -293,7 +294,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
         };
       }
     } else if (
-      !triggerOverride &&
+      !triggerMode &&
       !source.ignoreAllowlist &&
       !hasCaseInsensitive(
         source.allowedSenderIds,
@@ -311,7 +312,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
     }
   }
   if (
-    !triggerOverride &&
+    !triggerMode &&
     !source?.strictPolicy &&
     config.policy.allowedChatIds.size > 0 &&
     !has(config.policy.allowedChatIds, message.chatId)
@@ -319,7 +320,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
     return { accepted: false, reason: "chat-not-allowed" };
   }
   if (
-    !triggerOverride &&
+    !triggerMode &&
     !source?.strictPolicy &&
     config.policy.allowedSenderIds.size > 0 &&
     !has(config.policy.allowedSenderIds, message.senderId)

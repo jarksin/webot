@@ -701,7 +701,7 @@ test(`queued scope changes reuse the Codex session with current requester permis
 });
 }
 
-test("mention-only contributors are retained only in allowed groups", () => {
+test("mention-only contributors follow conversation admission before account defaults", () => {
   const c = config();
   const retained = acceptedMessage(message("note", "参数补充", { senderId: "owner" }), c);
   assert.equal(retained.accepted, false);
@@ -711,7 +711,12 @@ test("mention-only contributors are retained only in allowed groups", () => {
     senderId: "owner", chatId: "outside", conversationId: "group:small:outside",
   }), c);
   assert.equal(denied.accepted, false);
-  assert.notEqual(denied.retainGroupContext, true);
+  assert.equal(denied.reason, "group-mention-required");
+  assert.equal(denied.retainGroupContext, true);
+  c.pad.sources[0].groupPolicies.outside = { ...c.pad.sources[0].groupPolicies.room, listenAll: false };
+  assert.notEqual(acceptedMessage(message("inherited", "私有消息", {
+    senderId: "owner", chatId: "outside", conversationId: "group:small:outside",
+  }), c).retainGroupContext, true);
   c.policy.blockedSenderIds.add("owner");
   assert.notEqual(acceptedMessage(message("blocked", "消息", { senderId: "owner" }), c).retainGroupContext, true);
 });
