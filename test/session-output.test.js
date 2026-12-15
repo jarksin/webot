@@ -17,6 +17,7 @@ async function fixture(t, transport = "telegram", autoSend = true) {
   const runs = new Set();
   let messageId = 0;
   const config = loadConfig({}, {
+    channels: ["pad", "telegram"],
     identity: { selfId: "test-self" },
     caseManagement: {
       autoRun: false,

@@ -57,6 +57,7 @@ export class TelegramTransport {
         `Telegram source is not configured: ${message.sourceId || "<empty>"}`,
       );
     }
+    if (source.enabled === false || this.channelEnabled?.() === false) throw new Error("Telegram channel is disabled");
     return source;
   }
 
@@ -189,6 +190,7 @@ export class TelegramBridgeClient {
     this.onMessage = onMessage;
     this.logger = logger;
     this.spawn = options.spawnImpl || spawn;
+    this.onIdentity = options.onIdentity;
     this.selfCommandPrefixes = options.selfCommandPrefixes || [
       ...(source.triggerKeywords || []),
       ...(source.botNames || []),
@@ -302,6 +304,10 @@ export class TelegramBridgeClient {
   handle(child, event) {
     if (this.child !== child) return;
     if (event?.type === "ready") {
+      if (this.onIdentity && !this.onIdentity(event.self_id)) {
+        this.recycle(child, new Error("Telegram 账号身份不匹配，请重新授权"));
+        return;
+      }
       this.ready = true;
       this.connectedAt = Date.now();
       this.lastError = "";
@@ -329,7 +335,7 @@ export class TelegramBridgeClient {
       );
       return;
     }
-    if (event?.type !== "message") return;
+    if (event?.type !== "message" || !this.ready) return;
     const message = normalizeTelegramBridgeEvent(event, this.source);
     if (!message) return;
     this.lastMessageAt = Date.now();

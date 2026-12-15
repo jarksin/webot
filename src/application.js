@@ -22,13 +22,14 @@ import { PadSenderClassifier } from "./pad-sender-classifier.js";
 import { handlePadAutoAction } from "./pad-auto-actions.js";
 import { createProvider } from "./providers.js";
 import { codexRuntimeStatus } from "./codex-provider.js";
-import { WebotRuntime } from "./runtime.js";
+import { channelEnabled, WebotRuntime } from "./runtime.js";
 import { SessionStore } from "./session-store.js";
 import { serializeConfig } from "./settings-store.js";
 import { publicTrialSettings, testTrialBackend, trialProviderConfig, trialSettingsPatch } from "./portal-trial.js";
 import { requesterAccess } from "./security.js";
 import { createSourceActivator } from "./source-activation.js";
 import { telegramGroupIngressDecision } from "./telegram-sources.js";
+import { TelegramLogin } from "./telegram-login.js";
 import { WorkspacePolicy } from "./workspace-policy.js";
 import { groupPolicyForMessage } from "./group-policy.js";
 import { HookTransport } from "./transports/hook.js";
@@ -97,7 +98,7 @@ function connectorSignature(config) {
         accessTokenFile: source.accessTokenFile,
       })),
     },
-    telegram: config.telegram,
+    telegram: config.telegram.sources.map(({ assistant, ...connector }) => connector),
     xianyu: config.xianyu,
   }));
 }
@@ -172,6 +173,7 @@ export class WebotApplication {
     });
     this.fetch = fetchImpl;
     this.chats = new ChatWorkspace(this);
+    this.telegramLogin = new TelegramLogin(this);
   }
 
   connectedRestartSource() {
@@ -602,6 +604,7 @@ export class WebotApplication {
   }
 
   async generatePadAutoReply(message, operation, actionId) {
+    if (!channelEnabled(this.config, message)) return "";
     const { provider } = this.providerFor(this.config, { publicOnly: true });
     // Pass only confirmed event facts. Request tickets, packet XML and incoming
     // instructions are not needed to compose a social acknowledgement.
@@ -701,6 +704,9 @@ export class WebotApplication {
       ),
     };
     this.transports = transports;
+    for (const transport of ["pad", "telegram"]) {
+      transports[transport].channelEnabled = () => this.config.channels.has(transport);
+    }
     this.runtime = new WebotRuntime({
       config: this.config,
       provider,
@@ -759,6 +765,12 @@ export class WebotApplication {
                 (message) => this.receive(message),
                 this.logger,
                 {
+                  onIdentity: (id) => {
+                    const known = this.telegramLogin.identity(source);
+                    if (!/^tg:\d+$/.test(id) || (known && known !== id)) return false;
+                    if (!known) this.caseStore.setRuntimeSetting(`telegram_identity:${source.id}`, id);
+                    return true;
+                  },
                   selfCommandPrefixes: [
                     ...(source.triggerKeywords.size
                       ? source.triggerKeywords
@@ -774,12 +786,13 @@ export class WebotApplication {
     telegramTransport.setClients(this.telegramClients);
     if (this.connectorsStarted) await this.startConnectors();
     for (const { caseId, force } of queued) {
-      if (force) this.caseManager.forced.add(caseId);
-      this.caseManager.enqueue(caseId, force);
+      if (force && this.caseManager.queue.includes(caseId)) this.caseManager.forced.add(caseId);
+      else this.caseManager.enqueue(caseId, force);
     }
   }
 
   async receive(message) {
+    if (!channelEnabled(this.config, message)) return { accepted: false, reason: "source-disabled" };
     const telegramGroupDecision = telegramGroupIngressDecision(
       this.config,
       message,
@@ -1006,6 +1019,8 @@ export class WebotApplication {
     detail.scheduledRunAt = Number(this.caseStore.runtimeSetting(`group_worker_due:${caseId}`, "0"));
     try {
       const message = this.caseStore.latestMessage(caseId)?.message || {};
+      detail.channelDisabled = !channelEnabled(this.config, message);
+      detail.channelHeld = this.caseManager?.held(caseId) ?? false;
       detail.nextRuntime = effectiveRuntime(this.caseStore, caseId,
         assistantConfigForMessage(this.config.assistant, message, this.chats.forMessage(message)), this.env);
     } catch (error) {
@@ -1193,7 +1208,9 @@ export class WebotApplication {
   }
 
   runCase(caseId) {
-    return this.caseManager.enqueue(caseId, true);
+    const result = this.caseManager.enqueue(caseId, true);
+    if (result.reason === "source-disabled") throw new Error("通道已停用，无法运行");
+    return result;
   }
 
   stopCase(caseId) {
@@ -1216,8 +1233,8 @@ export class WebotApplication {
     return this.caseManager.sendDraft(caseId, draftId);
   }
 
-  setWorkersPaused(paused) {
-    return this.caseManager.setPaused(paused);
+  setWorkersPaused(paused, confirmation) {
+    return this.caseManager.changePause(paused, confirmation);
   }
 
   discardWorkerQueue() {
@@ -1264,15 +1281,13 @@ export class WebotApplication {
     const candidateConfig = loadConfig(this.env, candidate);
     trialSettingsPatch({}, candidateConfig.portal);
     createProvider(candidateConfig.assistant);
-    const previousSources = new Map(
-      (this.config?.pad?.sources || []).map((source) => [source.id, source]),
-    );
     const saved = await this.settingsStore.save(candidate);
-    if (this.caseStore && next?.pad?.sources) {
-      for (const source of candidateConfig.pad?.sources || []) {
-        const prior = previousSources.get(source.id);
+    for (const transport of ["pad", "telegram"]) {
+      if (!this.caseStore || !next?.[transport]?.sources) continue;
+      for (const source of candidateConfig[transport].sources) {
+        const prior = this.config[transport].sources.find((item) => item.id === source.id);
         if (prior && JSON.stringify(prior.assistant || {}) !== JSON.stringify(source.assistant || {})) {
-          this.chats.clearAccountOverridesForSource(source);
+          this.chats.clearAccountOverridesForSource(source, transport, prior.assistant);
         }
       }
     }
@@ -1287,6 +1302,20 @@ export class WebotApplication {
         apply: { mode: "dynamic", reasons: [] },
       };
     }
+    // Revocation is immediate even when another account keeps the old connectors busy.
+    for (const transport of ["pad", "telegram"]) {
+      for (const source of this.config[transport].sources) {
+        if (!channelEnabled(candidateConfig, { transport, sourceId: source.id })) {
+          source.enabled = false;
+        }
+      }
+    }
+    for (const [transport, clients] of [["pad", this.padClients], ["telegram", this.telegramClients]]) {
+      for (const client of clients) {
+        if (!channelEnabled(candidateConfig, { transport, sourceId: client.source.id })) client.stop();
+      }
+    }
+    this.caseManager.suspendDisabled();
     const reservation = this.reserveSettingsApply();
     if (this.caseManager && !reservation) {
       this.pendingSettings = saved;
@@ -1507,7 +1536,7 @@ export class WebotApplication {
       ? telegramSources.filter((source) => source.enabled)
       : [];
     const telegramReady = !this.config.channels.has("telegram") || (
-      enabledTelegramSources.length > 0 &&
+      telegramSources.length > 0 &&
       enabledTelegramSources.every((source) => source.ready)
     );
     const xianyuSources = this.config.xianyu.sources.map((source) => ({

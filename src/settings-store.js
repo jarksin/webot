@@ -5,6 +5,8 @@ const SECRET_FIELDS = new Set([
   "accessToken",
   "apiId",
   "apiHash",
+  "api_id",
+  "api_hash",
   "llmApiKey",
   "trialApiKey",
   "webhookToken",
@@ -186,6 +188,8 @@ export function serializeConfig(config) {
     telegram: {
       sources: config.telegram.sources.map((source) => ({
         id: source.id,
+        assistant: { ...source.assistant },
+        verifiedId: source.verifiedId,
         displayName: source.displayName,
         enabled: source.enabled,
         pythonBin: source.pythonBin,

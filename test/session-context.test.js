@@ -67,6 +67,7 @@ for (const transport of ["pad", "telegram"]) {
     const f = await fixture(t, transport);
     const requests = [];
     const config = loadConfig({ WEBOT_DATA_DIR: f.directory }, {
+      channels: ["pad", "telegram"],
       identity: { selfId: "self" },
       caseManagement: { autoRun: false, autoSend: false },
       pad: { sources: [{ id: "source", selfId: "self", allowSelf: true }] },

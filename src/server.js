@@ -216,7 +216,8 @@ export function createServer({
           respond(response, 403, { ok: false, error: "local access only" });
           return;
         }
-        if (request.method === "POST" && url.pathname === "/api/admin/service/restart") {
+        if (request.method === "POST" &&
+            ["/api/admin/service/restart", "/api/admin/telegram/login"].includes(url.pathname)) {
           const token = Buffer.from(String(request.headers["x-webot-restart-token"] || ""));
           const expected = Buffer.from(restartToken);
           let sameOrigin = false;
@@ -226,7 +227,16 @@ export function createServer({
               origin.protocol === "http:" && origin.host === request.headers.host;
           } catch {}
           if (!sameOrigin || token.length !== expected.length || !timingSafeEqual(token, expected)) {
-            respond(response, 403, { ok: false, error: "请从本机 Webot 控制台提交重载" });
+            respond(response, 403, { ok: false, error: "请从本机 Webot 控制台提交请求" });
+            return;
+          }
+          if (url.pathname === "/api/admin/telegram/login") {
+            try {
+              const input = JSON.parse((await readBody(request, 8192)).toString("utf8"));
+              respond(response, 200, { ok: true, ...await application.telegramLogin.request(input) });
+            } catch (error) {
+              respond(response, 400, { ok: false, error: error instanceof SyntaxError ? "无效登录请求" : error.message });
+            }
             return;
           }
           const body = JSON.parse((await readBody(request)).toString("utf8"));
@@ -542,10 +552,11 @@ export function createServer({
           url.pathname === "/api/admin/workers/pause"
         ) {
           const body = JSON.parse((await readBody(request)).toString("utf8"));
-          respond(response, 200, {
-            ok: true,
-            paused: application.setWorkersPaused(Boolean(body.paused)),
-          });
+          if (typeof body.paused !== "boolean") {
+            respond(response, 400, { ok: false, error: "paused must be a boolean" });
+            return;
+          }
+          respond(response, 200, { ok: true, ...application.setWorkersPaused(body.paused, body.confirmation) });
           return;
         }
         if (
@@ -678,6 +689,7 @@ export function createServer({
       });
     },
     async stop() {
+      if (application?.telegramLogin?.job) application.telegramLogin.cancel(application.telegramLogin.job);
       if (application) await application.stopConnectors();
       else for (const client of padClients) client.stop();
       if (!server.listening) return;

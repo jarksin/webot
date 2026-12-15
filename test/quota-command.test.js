@@ -13,6 +13,8 @@ async function fixture(t, { access = "owner", reply } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-quota-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));
   const config = loadConfig({ WEBOT_DATA_DIR: directory }, {
+    channels: ["pad", "telegram"],
+    telegram: { sources: [{ id: "source", allowSelf: true }] },
     identity: { selfId: "self" },
     pad: { sources: [{ id: "source", selfId: "self", allowSelf: true }] },
     policy: { allowSelf: true, groupTriggers: ["webot"] },

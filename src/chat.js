@@ -167,8 +167,8 @@ export class ChatWorkspace {
   }
 
   sourceAssistant(account) {
-    if (!account || account.transport !== "pad") return {};
-    const source = this.app.config.pad?.sources?.find((item) => item.id === account.id);
+    if (!account) return {};
+    const source = this.app.config[account.transport]?.sources?.find((item) => item.id === account.id);
     const a = source?.assistant;
     if (!a || typeof a !== "object") return {};
     return {
@@ -184,12 +184,17 @@ export class ChatWorkspace {
     };
   }
 
-  clearAccountOverridesForSource(source) {
+  clearAccountOverridesForSource(source, transport = "pad", previous = {}) {
     if (!source?.id) return;
-    const account = { transport: "pad", id: source.id, selfId: source.selfId || "" };
+    const account = { transport, id: source.id, selfId: source.selfId || "" };
     const existing = this.overrides(account);
     if (!Object.keys(existing).length) return;
-    this.app.caseStore.setRuntimeSetting(chatSettingKey(account, ""), "{}");
+    if (transport === "telegram") {
+      for (const key of Object.keys(existing)) {
+        if (previous[key] !== source.assistant?.[key]) delete existing[key];
+      }
+    }
+    this.app.caseStore.setRuntimeSetting(chatSettingKey(account, ""), transport === "telegram" ? JSON.stringify(existing) : "{}");
   }
 
   trialStatus(account, binding = this.portalBinding(account)) {

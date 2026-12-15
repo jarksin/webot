@@ -15,6 +15,7 @@ import { PadTransport } from "../src/transports/pad.js";
 
 function config(groupOverrides = {}) {
   return loadConfig({}, {
+    channels: ["pad"],
     policy: { ownerSenderIds: ["owner"] },
     caseManagement: { autoSend: false },
     pad: { sources: [{

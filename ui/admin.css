@@ -112,6 +112,11 @@ p { line-height: 1.5; }
 .account-name-dialog form { display: grid; gap: 12px; }
 .account-name-dialog h2 { margin: 0 0 4px; font-size: 18px; }
 .account-name-dialog input { width: 100%; min-width: 0; }
+.telegram-login img { width: min(100%, 280px); aspect-ratio: 1; justify-self: center; image-rendering: pixelated; }
+.telegram-login p { margin: 0; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.telegram-login input { margin: 6px 0 10px; }
+.telegram-login [hidden] { display: none; }
+.settings-rail-head .inline-actions { gap: 4px; flex-wrap: wrap; }
 .account-name-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .header-settings { position: relative; }
 .header-settings summary { list-style: none; cursor: pointer; }

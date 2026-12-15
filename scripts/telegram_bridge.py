@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import io
 import json
 import os
 import re
@@ -110,6 +112,40 @@ class Bridge:
         self.self_command_prefixes = json.loads(
             os.getenv("TG_SELF_COMMAND_PREFIXES", "[]")
         )
+
+    async def login(self) -> None:
+        import qrcode
+        from telethon.errors import PasswordHashInvalidError, SessionPasswordNeededError
+
+        await self.client.connect()
+        try:
+            qr = await self.client.qr_login()
+            while True:
+                image = io.BytesIO()
+                qrcode.make(qr.url).save(image, format="PNG")
+                emit({"type": "qr", "png": base64.b64encode(image.getvalue()).decode("ascii")})
+                try:
+                    me = await qr.wait()
+                    break
+                except asyncio.TimeoutError:
+                    await qr.recreate()
+                except SessionPasswordNeededError:
+                    for attempt in range(3):
+                        emit({"type": "password", "retry": attempt > 0})
+                        line = await asyncio.to_thread(sys.stdin.readline)
+                        if not line:
+                            return
+                        try:
+                            me = await self.client.sign_in(password=json.loads(line)["password"])
+                            break
+                        except PasswordHashInvalidError:
+                            continue
+                    else:
+                        raise RuntimeError("too many password attempts")
+                    break
+            emit({"type": "authorized", "selfId": peer_id(me.id), "name": display_name(me)})
+        finally:
+            await self.client.disconnect()
 
     async def start(self) -> None:
         await self.client.connect()
@@ -326,14 +362,19 @@ def parse_args() -> argparse.Namespace:
         default=True,
     )
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--login", action="store_true")
     args = parser.parse_args()
     args.session = str(Path(args.session).expanduser())
     return args
 
 
 async def main() -> None:
-    bridge = Bridge(parse_args())
-    await bridge.start()
+    args = parse_args()
+    if args.login:
+        os.umask(0o077)
+        await Bridge(args).login()
+    else:
+        await Bridge(args).start()
 
 
 if __name__ == "__main__":

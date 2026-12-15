@@ -287,7 +287,22 @@ async function api(url, options = {}) {
 }
 
 function sourceStatus(source) {
+  if (isTelegram(source)) return status?.telegramSources?.find((item) => item.id === source.id);
   return status?.padSources?.find((item) => item.id === source.id);
+}
+
+function accountSources() {
+  return [...settings.pad.sources, ...(settings.telegram?.sources || [])];
+}
+
+function isTelegram(source) {
+  return settings.telegram?.sources?.includes(source);
+}
+
+function accountIdentity(source) {
+  return isTelegram(source)
+    ? `Telegram · ${sourceStatus(source)?.bridge?.selfId || source.verifiedId || source.id}`
+    : source.selfId || "未填写 wxid";
 }
 
 function caseTone(value) {
@@ -383,6 +398,9 @@ function renderCaseDetail(item) {
   const window = item.displayWindow || {};
   const running = session.status === "running";
   const discardable = !running && (item.scheduledRunAt || ["new", "waiting"].includes(item.status));
+  const schedule = item.channelDisabled ? "通道已停用，无法运行或发送"
+    : item.channelHeld ? "历史任务已隔离，需手动运行或丢弃"
+    : item.scheduledRunAt && !running ? `自动运行：${time(item.scheduledRunAt)}` : "";
   const liveProgress = (item.progress || []).filter(
     (entry) => entry.level === "live",
   );
@@ -410,13 +428,13 @@ function renderCaseDetail(item) {
           ? `<span class="case-session-label">Session: ${escapeHtml(item.namedSession.name)}${item.namedSession.active ? " · active" : ""}</span>`
           : ""}
         <p class="mono">${escapeHtml(item.case_id)} <button class="button secondary icon-only compact-button" data-action="copy-case-id" data-case-id="${escapeHtml(item.case_id)}" title="复制 Case ID" aria-label="复制 Case ID"><i data-lucide="copy"></i></button></p>
-        <p class="case-run-schedule" ${item.scheduledRunAt && !running ? "" : "hidden"}>${item.scheduledRunAt && !running ? `自动运行：${time(item.scheduledRunAt)}` : ""}</p>
+        <p class="case-run-schedule" ${schedule ? "" : "hidden"}>${schedule}</p>
       </div>
-      <div class="inline-actions" data-run-state="${running}:${item.scheduledRunAt || 0}:${Boolean(discardable)}">
+      <div class="inline-actions" data-run-state="${running}:${item.scheduledRunAt || 0}:${Boolean(discardable)}:${Boolean(item.channelDisabled)}">
         <button class="button secondary" data-action="clear-case" data-case-id="${escapeHtml(item.case_id)}" ${running ? 'disabled title="请先停止 Worker"' : ''}><i data-lucide="eraser"></i><span>Clear</span></button>
         ${running
           ? `<button class="button danger" data-action="stop-case" data-case-id="${escapeHtml(item.case_id)}">停止 Worker</button>`
-          : `<button class="button secondary" data-action="run-case" data-case-id="${escapeHtml(item.case_id)}"><i data-lucide="play"></i><span>立即运行</span></button>`}
+          : `<button class="button secondary" data-action="run-case" data-case-id="${escapeHtml(item.case_id)}" ${item.channelDisabled ? "disabled" : ""}><i data-lucide="play"></i><span>立即运行</span></button>`}
         ${discardable ? `<button class="button danger" data-action="discard-case" data-case-id="${escapeHtml(item.case_id)}">丢弃</button>` : ""}
       </div>
     </div>
@@ -495,7 +513,7 @@ function renderCaseDetail(item) {
             <div class="case-panel-body">
               <div class="draft-actions">
                 <span>${draft.sent_at ? `发送于 ${time(draft.sent_at)}` : draft.status === "sending" ? "等待发送确认" : "尚未发送"}</span>
-                ${draft.status === "draft" ? `<button class="button primary" data-action="send-draft" data-case-id="${escapeHtml(item.case_id)}" data-draft-id="${Number(draft.id)}"><i data-lucide="send"></i><span>发送</span></button>` : ""}
+                ${draft.status === "draft" && !item.channelDisabled ? `<button class="button primary" data-action="send-draft" data-case-id="${escapeHtml(item.case_id)}" data-draft-id="${Number(draft.id)}"><i data-lucide="send"></i><span>发送</span></button>` : ""}
               </div>
               <div class="draft-text"><span class="draft-done-marker">[done]</span>${escapeHtml(draft.text)}</div>
             </div>
@@ -722,7 +740,7 @@ function accountReplyModeValue(assistant = {}) {
 function settingsRailMarkup(sources) {
   const indexed = sources.map((item, index) => {
     const st = sourceStatus(item);
-    const connected = Boolean(st?.websocket?.connected);
+    const connected = Boolean(st?.websocket?.connected || st?.bridge?.connected);
     const score = item.enabled && connected ? 0 : item.enabled ? 1 : 2;
     return { item, index, connected, score };
   }).sort((a, b) => a.score - b.score || a.index - b.index);
@@ -734,7 +752,10 @@ function settingsRailMarkup(sources) {
           <strong>客服账号</strong>
           <small>${sources.length} 个接入实例</small>
         </div>
-        <button class="button secondary compact-button" data-action="add-source"><i data-lucide="plus"></i><span>添加</span></button>
+        <div class="inline-actions">
+          <button class="button secondary compact-button" data-action="add-source" title="添加微信或企业微信"><i data-lucide="plus"></i><span>微信</span></button>
+          <button class="button secondary compact-button" data-action="add-telegram" title="添加 Telegram 账号"><i data-lucide="plus"></i><span>TG</span></button>
+        </div>
       </div>
       <div class="settings-rail-list">
         ${indexed.map(({ item, index, connected }) => {
@@ -751,7 +772,7 @@ function settingsRailMarkup(sources) {
                   <strong>${escapeHtml(item.displayName || item.id)}</strong>
                   <em class="rail-mode-chip ${item.assistant?.mode ? "custom" : ""}">${escapeHtml(modeText)}</em>
                 </span>
-                <span class="rail-account-sub">${escapeHtml(item.selfId || "未填写 wxid")}</span>
+                <span class="rail-account-sub">${escapeHtml(accountIdentity(item))}</span>
                 ${(hasCustomAgent || hasCustomKb || !item.enabled) ? `<span class="rail-tags">
                   ${!item.enabled ? `<span class="rail-mini-tag muted">已停用</span>` : ""}
                   ${hasCustomAgent ? `<span class="rail-mini-tag">独立策略</span>` : ""}
@@ -775,12 +796,13 @@ function settingsRailMarkup(sources) {
 
 function accountWorkspaceMarkup(source) {
   const current = sourceStatus(source);
-  const connected = Boolean(current?.websocket?.connected);
+  const tg = isTelegram(source);
+  const connected = Boolean(current?.websocket?.connected || current?.bridge?.connected);
   const statusBadge = !source.enabled
     ? badge("已停用")
     : connected
-      ? badge("WS 已连接", "good")
-      : badge("WS 未连接", "warn");
+      ? badge(tg ? "TG 已连接" : "WS 已连接", "good")
+      : badge(tg ? "TG 未连接" : "WS 未连接", "warn");
   const agentDoc = accountAgentDocs.get(source.id);
   const agentCustomized = agentDoc?.custom === true;
   const assistantCustomized = Boolean(source.assistant && Object.keys(source.assistant).length);
@@ -790,12 +812,13 @@ function accountWorkspaceMarkup(source) {
     { key: "agent", label: "AGENTS.md", icon: "file-text", dot: agentCustomized },
     { key: "assistant", label: "助手后端", icon: "sparkles", dot: assistantCustomized },
     { key: "knowledge", label: "知识库", icon: "book-open", dot: kbCustomized },
-  ];
+  ].filter((tab) => !tg || ["ingress", "assistant"].includes(tab.key));
+  if (!tabs.some((tab) => tab.key === accountSettingsTab)) accountSettingsTab = "ingress";
   let tabContent = "";
   if (accountSettingsTab === "agent") tabContent = accountAgentTabMarkup(source);
   else if (accountSettingsTab === "assistant") tabContent = accountAssistantTabMarkup(source);
   else if (accountSettingsTab === "knowledge") tabContent = accountKnowledgeTabMarkup(source);
-  else tabContent = accountEditor(source);
+  else tabContent = tg ? telegramEditor(source) : accountEditor(source);
   return `
     <div class="account-hero">
       <div class="account-hero-main">
@@ -805,12 +828,13 @@ function accountWorkspaceMarkup(source) {
             <h2>${escapeHtml(source.displayName || source.id)}</h2>
             ${statusBadge}
           </div>
-          <p class="mono">${escapeHtml(source.id)} · ${escapeHtml(source.selfId || "未填写 wxid")}</p>
+          <p class="mono">${escapeHtml(accountIdentity(source))} · ${escapeHtml(source.id)}</p>
         </div>
       </div>
       <div class="inline-actions source-actions">
         <button class="button secondary" data-action="toggle-source" title="${source.enabled ? "停用通道" : "启用通道"}"><i data-lucide="power"></i><span>${source.enabled ? "停用通道" : "启用通道"}</span></button>
-        <button class="button secondary" data-action="test-source" title="检测连接"><i data-lucide="activity"></i><span>检测连接</span></button>
+        ${tg ? `<button class="button secondary" data-action="reauthorize-telegram"><i data-lucide="refresh-cw"></i><span>重新授权</span></button>` :
+          `<button class="button secondary" data-action="test-source" title="检测连接"><i data-lucide="activity"></i><span>检测连接</span></button>`}
         <button class="button danger icon-only" data-action="delete-source" title="删除账号"><i data-lucide="trash-2"></i></button>
       </div>
     </div>
@@ -824,6 +848,133 @@ function accountWorkspaceMarkup(source) {
       `).join("")}
     </nav>
     <div class="account-tab-pane">${tabContent}</div>`;
+}
+
+const telegramLists = {
+  allowedSenderIds: "私聊白名单 · tg:用户 ID", blockedSenderIds: "私聊黑名单",
+  allowedChatIds: "群白名单 · tg:群 ID", blockedChatIds: "群黑名单",
+  triggerKeywords: "触发关键词", botNames: "助手名称", privateNicknameAllowlist: "私聊昵称白名单",
+};
+
+function telegramEditor(source) {
+  return `<div class="settings-card">
+    <div class="section-head"><h2>Telegram</h2>${badge(sourceStatus(source)?.credentialReady ? "API 已配置" : "缺少 API 凭据")}</div>
+    <div class="form-grid">${field("账号名称", "tg-name", source.displayName, { full: true })}</div>
+    ${toggle("监听自己发出的消息", "tg-listenSelf", source.listenSelf, "包括收藏夹与私聊召唤")}
+    ${toggle("允许本人触发", "tg-allowSelf", source.allowSelf, source.trustSelfAsOwner ? "收藏夹已授予所有者权限" : "不授予管理员权限")}
+    ${toggle("忽略白名单", "tg-ignoreAllowlist", source.ignoreAllowlist, "黑名单和群触发规则仍生效")}
+    <div class="form-grid">${Object.entries(telegramLists).map(([key, label]) =>
+      field(label, `tg-${key}`, listText(source[key]), { textarea: true })).join("")}</div>
+  </div>`;
+}
+
+async function updateTelegramSources(sources) {
+  const channels = settings.channels.filter((channel) => channel !== "telegram");
+  if (sources.length && (settings.channels.includes("telegram") || sources.some((s) => s.enabled))) channels.push("telegram");
+  const result = await api("/api/admin/settings", {
+    method: "PUT", body: JSON.stringify({ channels, telegram: { sources } }),
+  });
+  settings = result.settings;
+  status = await api("/api/admin/status");
+  workers = status.workers;
+  chatAccounts = [];
+  render();
+  showNotice(result.apply?.mode === "controlled-idle" ? "已保存，停用立即生效，连接将在空闲时更新" : "Telegram 账号已更新");
+}
+
+function telegramDialog(source) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "account-name-dialog telegram-login";
+  const needsApi = source ? !sourceStatus(source)?.credentialReady
+    : !status.telegramSources?.some((item) => item.credentialReady);
+  dialog.innerHTML = `<form autocomplete="off">
+    <h2>${source ? "重新授权" : "添加"} Telegram</h2>
+    <p role="status"></p>
+    <img hidden alt="Telegram 登录二维码">
+    <div class="tg-api" hidden>
+      <label>API ID<input name="apiId" inputmode="numeric" pattern="[0-9]+"></label>
+      <label>API Hash<input name="apiHash" type="password"></label>
+    </div>
+    <label class="tg-password" hidden>二次验证密码<input type="password" name="password" autocomplete="off"></label>
+    <div class="account-name-actions">
+      <button type="button" class="button secondary">取消</button>
+      <button type="submit" class="button primary" hidden>获取二维码</button>
+    </div></form>`;
+  document.body.append(dialog);
+  const form = dialog.querySelector("form");
+  const note = form.querySelector("p");
+  const image = form.querySelector("img");
+  const submit = form.querySelector('[type="submit"]');
+  const credentials = form.querySelector(".tg-api");
+  const password = form.querySelector(".tg-password");
+  let timer, token;
+  const request = (action, data) => api("/api/admin/telegram/login", {
+    method: "POST",
+    headers: { "X-Webot-Restart-Token": document.querySelector('meta[name="webot-restart-token"]').content },
+    body: JSON.stringify({ action, token, ...data }),
+  });
+  function cancel() {
+    if (token) request("cancel").catch(() => {});
+  }
+  form.querySelector('[type="button"]').onclick = () => dialog.close();
+  dialog.onclose = () => {
+    clearTimeout(timer);
+    cancel();
+    form.reset();
+    dialog.remove();
+  };
+  async function advance(action, data) {
+    submit.hidden = credentials.hidden = password.hidden = true;
+    if (action !== "poll") note.textContent = "正在连接 Telegram…";
+    try {
+      const result = await request(action, data);
+      token ||= result.token;
+      if (!dialog.open) return cancel();
+      image.hidden = result.type !== "qr";
+      if (result.type === "done") {
+        token = null;
+        settings = (await api("/api/admin/settings")).settings;
+        status = await api("/api/admin/status");
+        workers = status.workers;
+        chatAccounts = [];
+        settingsScope = "account";
+        selectedSource = settings.pad.sources.length + settings.telegram.sources.findIndex((s) => s.id === result.sourceId);
+        accountSettingsTab = "ingress";
+        dialog.close();
+        render();
+        showNotice(source ? "Telegram 已重新授权" : "Telegram 已接入，默认仅人工回复");
+        return;
+      }
+      if (result.type === "password") {
+        note.textContent = result.retry ? "密码不正确，请重试" : "此账号已启用二次验证";
+        password.hidden = submit.hidden = false;
+        submit.textContent = "验证";
+        form.elements.password.focus();
+        return;
+      }
+      if (result.type === "qr") {
+        image.src = `data:image/png;base64,${result.png}`;
+        note.textContent = "在手机 Telegram 切换到目标账号，进入设置 → 设备 → 连接桌面设备扫码。";
+      }
+      timer = setTimeout(() => advance("poll"), 1200);
+    } catch (error) {
+      image.hidden = true;
+      note.textContent = error.message;
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (submit.hidden) return;
+    const data = Object.fromEntries(new FormData(form));
+    form.reset();
+    if (token) advance("password", { password: data.password });
+    else advance("start", { sourceId: source?.id, apiId: data.apiId, apiHash: data.apiHash });
+  };
+  dialog.showModal();
+  if (needsApi) {
+    credentials.hidden = submit.hidden = false;
+    note.textContent = "Telegram 应用凭据";
+  } else advance("start", { sourceId: source?.id });
 }
 
 function accountEditor(source) {
@@ -1354,7 +1505,7 @@ function renderKnowledge() {
 }
 
 function renderSettings() {
-  const sources = settings.pad.sources || [];
+  const sources = accountSources();
   if (!sources.length && settingsScope === "account") settingsScope = "global";
   if (selectedSource >= sources.length) selectedSource = Math.max(0, sources.length - 1);
   const source = sources[selectedSource];
@@ -1396,7 +1547,7 @@ function renderHeaderAccountSwitcher() {
           name: source.displayName || source.id,
           transport: "telegram",
           enabled: source.enabled,
-          connected: Boolean(status?.telegramSources?.find((s) => s.id === source.id)?.ready),
+          connected: Boolean(status?.telegramSources?.find((s) => s.id === source.id)?.bridge?.connected),
         })),
       ];
   if (!list.length) {
@@ -1504,8 +1655,13 @@ function render() {
 }
 
 function readAccountForm() {
-  const source = settings.pad.sources[selectedSource];
+  const source = accountSources()[selectedSource];
   if (!source) return;
+  if (document.querySelector("#tg-name")) {
+    source.displayName = document.querySelector("#tg-name").value.trim();
+    for (const key of Object.keys(telegramLists)) source[key] = parseList(document.querySelector(`#tg-${key}`).value);
+    for (const key of ["listenSelf", "allowSelf", "ignoreAllowlist"]) source[key] = document.querySelector(`#tg-${key}`).checked;
+  }
   if (document.querySelector("#source-id")) {
     const accessToken = document.querySelector("#source-token").value;
     Object.assign(source, {
@@ -1552,7 +1708,7 @@ function readAccountForm() {
       ...prev,
       mode,
       autoRun: replyVal === "manual" ? false : replyVal ? true : null,
-      autoSend: replyVal === "auto" ? true : replyVal === "draft" ? false : null,
+      autoSend: replyVal ? replyVal === "auto" : null,
       ...(modelInput ? { model: modelInput.value.trim() } : {}),
       ...(workdirInput ? { workingDirectory: workdirInput.value.trim() } : {}),
       ...(baseUrlInput ? { llmBaseUrl: baseUrlInput.value.trim() } : {}),
@@ -1691,7 +1847,7 @@ async function load() {
   cases = casesBody.cases || [];
   caseTotal = Number(casesBody.total || cases.length);
   caseHasMore = Boolean(casesBody.hasMore);
-  workers = casesBody.workers || {};
+  workers = statusBody.workers || casesBody.workers || {};
   agentDocument = agentBody.document;
   agentDirty = false;
   accountAgentDocs.clear();
@@ -1940,6 +2096,9 @@ document.addEventListener("click", async (event) => {
     } else if (action === "captured-replay") {
       const id = Number(event.target.closest("[data-captured-id]").dataset.capturedId);
       await replayCaptured(capturedMessages.find((message) => message.id === id));
+    } else if (action === "add-telegram" || action === "reauthorize-telegram") {
+      if (dirty || accountAgentDirty) throw new Error("请先保存配置");
+      telegramDialog(action === "reauthorize-telegram" ? accountSources()[selectedSource] : null);
     } else if (action === "add-source") {
       readCurrentForm();
       settings.pad.sources.push({
@@ -1974,6 +2133,13 @@ document.addEventListener("click", async (event) => {
       saveState.textContent = "未保存";
       render();
     } else if (action === "delete-source") {
+      const source = accountSources()[selectedSource];
+      if (isTelegram(source)) {
+        if (dirty) throw new Error("请先保存配置");
+        if (!confirm(`从 Webot 移除 ${source.displayName}？保留历史和本机会话文件，不会注销 Telegram 设备。`)) return;
+        await updateTelegramSources(settings.telegram.sources.filter((s) => s !== source));
+        return;
+      }
       settings.pad.sources.splice(selectedSource, 1);
       selectedSource = Math.max(0, selectedSource - 1);
       dirty = true;
@@ -1981,7 +2147,12 @@ document.addEventListener("click", async (event) => {
       render();
     } else if (action === "toggle-source") {
       if (dirty) throw new Error("请先保存配置");
-      const source = settings.pad.sources[selectedSource];
+      const source = accountSources()[selectedSource];
+      if (isTelegram(source)) {
+        await updateTelegramSources(settings.telegram.sources.map((s) =>
+          s === source ? { ...s, enabled: !s.enabled } : s));
+        return;
+      }
       const button = event.target.closest("[data-action]");
       button.disabled = true;
       try {
@@ -1990,10 +2161,12 @@ document.addEventListener("click", async (event) => {
           body: JSON.stringify({ sourceId: source.id, enabled: !source.enabled }),
         });
         settings = result.settings;
+        chatAccounts = [];
         showNotice(result.apply?.mode === "controlled-idle"
-          ? "通道配置已保存，任务空闲时生效；新任务继续处理"
+          ? "通道配置已保存，停用立即生效，连接将在空闲时更新"
           : source.enabled ? "通道已停用" : "通道已启用");
         status = await api("/api/admin/status");
+        workers = status.workers;
       } finally {
         button.disabled = false;
         render();
@@ -2127,7 +2300,7 @@ document.addEventListener("click", async (event) => {
     } else if (action === "test-account-backend") {
       readAccountForm();
       if (dirty) throw new Error("请先点击右上角「保存配置」，再测试账号 AI 后端");
-      const source = settings.pad.sources[selectedSource];
+      const source = accountSources()[selectedSource];
       if (!source) return;
       accountBackendTesting = true;
       accountBackendTestResult = null;
@@ -2136,7 +2309,7 @@ document.addEventListener("click", async (event) => {
         const result = await api("/chat/test-backend", {
           method: "POST",
           headers: { "X-Webot-Chat": "1" },
-          body: JSON.stringify({ transport: "pad", sourceId: source.id }),
+          body: JSON.stringify({ transport: isTelegram(source) ? "telegram" : "pad", sourceId: source.id }),
         });
         accountBackendTestResult = {
           sourceId: source.id,
@@ -2295,13 +2468,25 @@ document.addEventListener("click", async (event) => {
       await refreshCases(true);
       showNotice(`已丢弃 ${result.discardedCaseIds.length} 个排队任务`);
     } else if (action === "workers-toggle") {
-      readCurrentForm();
-      await api("/api/admin/workers/pause", {
-        method: "POST",
-        body: JSON.stringify({ paused: !event.target.checked }),
-      });
-      await refreshCases(false);
-      showNotice(event.target.checked ? "Workers 已开启" : "Workers 已暂停");
+      const paused = !event.target.checked;
+      event.target.disabled = true;
+      try {
+        let confirmation;
+        do {
+          const result = await api("/api/admin/workers/pause", {
+            method: "POST", body: JSON.stringify({ paused, confirmation }),
+          });
+          workers = result.workers;
+          if (!result.confirmationRequired) break;
+          if (!confirm(`当前有 ${result.pending} 个待处理会话，其中 ${result.blocked} 个因通道停用或历史隔离不会自动运行。开启后，其他排队任务可能立即回复历史消息。确认开启 Workers？`)) return;
+          confirmation = result.confirmation;
+        } while (confirmation);
+        if (activeView === "cases") await refreshCases(false);
+        showNotice(paused ? "Workers 已暂停" : "Workers 已开启");
+      } finally {
+        event.target.disabled = false;
+        renderHeaderControls();
+      }
 
     }
   } catch (error) {
@@ -2431,6 +2616,10 @@ async function reloadForRuntimeRevisionChange() {
   const nextStatus = await api("/api/admin/status");
   const revision = String(nextStatus.runtime?.sourceRevision || "");
   status = nextStatus;
+  if (status.workers) {
+    workers = status.workers;
+    renderHeaderControls();
+  }
   if (restartStartedAt !== null && nextStatus.restart?.error) {
     restartStartedAt = null;
     restartExpectedRevision = "";
@@ -2479,6 +2668,7 @@ document.querySelector("#save-button").addEventListener("click", async () => {
       body: JSON.stringify(settings),
     });
     settings = body.settings;
+    chatAccounts = [];
     dirty = false;
     saveState.textContent = "已保存";
     showNotice(
@@ -2489,6 +2679,7 @@ document.querySelector("#save-button").addEventListener("click", async () => {
           : "配置已动态生效",
     );
     status = await api("/api/admin/status");
+    workers = status.workers;
     render();
   } catch (error) {
     saveState.textContent = "保存失败";

@@ -155,6 +155,7 @@ test("owner outgoing group summons run a worker and send only to that group with
     await fs.rm(directory, { recursive: true, force: true });
   });
   const config = loadConfig({}, {
+    channels: ["pad"],
     policy: { ownerSenderIds: ["wxid_owner"] },
     caseManagement: { autoRun: true, autoSend: true, workerConcurrency: 1 },
     pad: { sources: [{
@@ -2064,7 +2065,7 @@ test("cancels a group draft when a configured account replies during generation"
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-handoff-"));
   const caseStore = new CaseStore(path.join(directory, "webot.sqlite"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const config = loadConfig({}, { caseManagement: { autoRun: false, autoSend: true },
+  const config = loadConfig({}, { channels: ["pad"], caseManagement: { autoRun: false, autoSend: true },
     pad: { sources: [{ id: "small", selfId: "wxid_small",
       allowedChatIds: ["room@chatroom"], groupReplySenderIds: ["group-member"],
       groupHandoffSenderIds: ["human", "wxid_small"] }] } });

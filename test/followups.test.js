@@ -21,6 +21,7 @@ async function fixture(t, options = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-followups-"));
   const store = new CaseStore(path.join(directory, "case.sqlite"));
   const config = loadConfig({ WEBOT_DATA_DIR: directory }, {
+    channels: ["pad"],
     identity: { selfId: "self" },
     assistant: { codexBin: process.execPath, codexHome: directory },
     pad: { sources: [{ id: "source", selfId: "self", allowSelf: true }] },

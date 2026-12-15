@@ -28,7 +28,7 @@ function boolean(value, fallback = false) {
   return /^(1|true|yes|on)$/i.test(String(value));
 }
 
-function normalizeSourceAssistant(value) {
+export function normalizeSourceAssistant(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const out = {};
   const mode = String(value.mode || "").trim();

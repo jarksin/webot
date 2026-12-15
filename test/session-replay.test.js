@@ -14,6 +14,7 @@ async function fixture(t, access = "owner") {
   const sessionStore = new SessionStore(path.join(directory, "sessions"), 4);
   const requests = [];
   const config = loadConfig({ WEBOT_DATA_DIR: directory }, {
+    channels: ["pad"],
     identity: { selfId: "self" },
     caseManagement: { autoRun: false, autoSend: false },
     pad: { sources: [{ id: "source", selfId: "self", allowSelf: true }] },

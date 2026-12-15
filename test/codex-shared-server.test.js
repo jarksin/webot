@@ -68,6 +68,7 @@ test("archived sessions recover once with local history and images from missed c
   const store = new CaseStore(path.join(assistant.codexHome, "case.sqlite"));
   t.after(() => store.close());
   const config = loadConfig({ WEBOT_DATA_DIR: assistant.codexHome }, {
+    channels: ["pad"],
     pad: { sources: [{ id: "pad", selfId: "bot", ignoreAllowlist: true, botNames: ["webot"] }] },
     caseManagement: { autoRun: false, autoSend: false },
   });
@@ -152,6 +153,7 @@ test("private customer and owner alternation starts one Codex thread and resumes
   });
   const store = new CaseStore(path.join(assistant.codexHome, "case.sqlite"));
   const config = loadConfig({ WEBOT_DATA_DIR: assistant.codexHome }, {
+    channels: ["pad"],
     pad: { sources: [{ id: "pad", selfId: "bot", ignoreAllowlist: true, botNames: ["webot"] }] },
     caseManagement: { autoRun: true, autoSend: false },
   });
@@ -293,6 +295,7 @@ test("triggered WeChat group text reaches an active desktop turn once as native 
     liveRuntime.resolve();
   });
   const config = loadConfig({ WEBOT_DATA_DIR: directory }, {
+    channels: ["pad"],
     pad: { sources: [{ id: "pad", selfId: "bot", ignoreAllowlist: true, groupPolicies: {
       room: { listenAll: true, batchWindowMs: 0, supportInstructions: "Group support context." },
     } }] },

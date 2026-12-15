@@ -3,7 +3,8 @@ import { recordChatOutbound } from "./chat.js";
 import path from "node:path";
 import { isConversationConversion } from "./inbound-files.js";
 import { markHydratedImage, MAX_MODEL_IMAGES } from "./inbound-images.js";
-import { acceptedMessage } from "./runtime.js";
+import { acceptedMessage, channelEnabled } from "./runtime.js";
+import { randomUUID } from "node:crypto";
 import { sourceForMessage } from "./ingress-sources.js";
 import {
   applyControlCommand,
@@ -137,9 +138,44 @@ export class CaseManager {
   }
 
   setPaused(value) {
+    this.resumeChallenge = null;
     this.caseStore.setRuntimeSetting("workers_paused", value ? "1" : "0");
     if (!value) this.drain();
     return this.paused();
+  }
+
+  changePause(paused, confirmation) {
+    if (typeof paused !== "boolean") throw new Error("paused must be a boolean");
+    if (!paused && this.paused()) {
+      const pending = this.queuedCaseIds().sort().map((id) => {
+        const entry = this.caseStore.latestMessage(id);
+        return {
+          id, last: this.caseStore.caseRow(id)?.last_message_id, latest: entry?.id,
+          blocked: !channelEnabled(this.config, entry?.message) || (!this.forced.has(id) && this.held(id)),
+          forced: this.forced.has(id), queued: this.queue.includes(id), batched: this.batchTimers.has(id),
+        };
+      });
+      const snapshot = JSON.stringify(pending);
+      if (pending.length && (this.resumeChallenge?.snapshot !== snapshot ||
+          confirmation !== this.resumeChallenge.token)) {
+        this.resumeChallenge = { snapshot, token: randomUUID() };
+        return { paused: true, confirmationRequired: true, confirmation: this.resumeChallenge.token,
+          pending: pending.length, blocked: pending.filter((item) => item.blocked).length, workers: this.status() };
+      }
+    }
+    return { paused: this.setPaused(paused), workers: this.status() };
+  }
+
+  held(caseId) {
+    return this.caseStore.runtimeSetting(`channel_hold:${caseId}`, "0") === "1";
+  }
+
+  suspendDisabled() {
+    for (const id of [...this.queuedCaseIds(), ...this.running.keys()]) {
+      if (channelEnabled(this.config, this.caseStore.latestMessage(id)?.message)) continue;
+      this.stop(id);
+      if (!this.held(id)) this.caseStore.setRuntimeSetting(`channel_hold:${id}`, "1");
+    }
   }
 
   beginDrain() {
@@ -353,6 +389,7 @@ export class CaseManager {
   }
 
   async receive(message) {
+    if (!channelEnabled(this.config, message)) return { accepted: false, reason: "source-disabled" };
     message = { ...message, senderName: message.senderName || this.caseStore.directoryDisplayName(message.sourceId, message.senderId) };
     const decision = acceptedMessage(message, this.config, this.chatSettingsForMessage(message));
     if (decision.retainGroupContext || (
@@ -389,6 +426,7 @@ export class CaseManager {
       }
     }
     if (!decision.accepted) return decision;
+    if (!channelEnabled(this.config, message)) return { accepted: false, reason: "source-disabled" };
     const clean = { ...message, text: decision.text || message.text };
     const owner = this.requesterAccess(clean) === "owner";
     const command = owner ? parseControlCommand(clean.text) : null;
@@ -463,7 +501,7 @@ export class CaseManager {
           0,
           `控制命令已处理，draft #${draftId} 已生成`,
         );
-        if (this.caseSettings().autoSend !== false) {
+        if (this.chatSettingsForMessage(clean).autoSend ?? (this.caseSettings().autoSend !== false)) {
           await this.sendDraft(ingested.caseId, draftId);
         }
         return {
@@ -475,7 +513,8 @@ export class CaseManager {
       }
     }
     await this.sessionStore.append(ingested.caseId, "user", clean.text, ingested.messageRow);
-    const autoRun = this.chatSettingsForMessage(clean).autoRun ?? (this.caseSettings().autoRun !== false);
+    const autoRun = channelEnabled(this.config, clean) && !this.held(ingested.caseId) &&
+      (this.chatSettingsForMessage(clean).autoRun ?? (this.caseSettings().autoRun !== false));
     if (autoRun) {
       const activeRun = this.running.get(ingested.caseId);
       if (groupBatchWindowMs(this.config, clean) > 0) {
@@ -483,6 +522,7 @@ export class CaseManager {
         return { accepted: true, caseId: ingested.caseId, queued: true, batched: true };
       }
       const steered = await this.steerFollowup(ingested, clean);
+      if (!channelEnabled(this.config, clean)) return { accepted: true, caseId: ingested.caseId, queued: false };
       if (activeRun && !steered) {
         if (this.running.get(ingested.caseId) === activeRun) {
           this.rerun.add(ingested.caseId);
@@ -636,6 +676,7 @@ export class CaseManager {
       const boundary = pending.findIndex((entry) => this.requesterAccess(entry.message) !== access);
       const entry = pending.at(boundary > 0 ? boundary - 1 : -1);
       const steered = await this.steerFollowup({ caseId, messageRow: entry.id }, entry.message, { batched: boundary < 0 });
+      if (activeRun.controller.signal.aborted || !channelEnabled(this.config, entry.message)) return;
       if (!steered) {
         if (this.running.has(caseId)) this.rerun.add(caseId);
         else this.enqueue(caseId);
@@ -648,8 +689,10 @@ export class CaseManager {
 
   enqueue(caseId, force = false) {
     if (!this.caseStore.caseRow(caseId)) throw new Error("case not found");
-    if (!force && this.skipAnsweredGroup(caseId)) return { queued: false, reason: "human-replied" };
     const latest = this.caseStore.latestMessage?.(caseId);
+    if (!channelEnabled(this.config, latest?.message)) return { queued: false, reason: "source-disabled" };
+    if (!force && this.held(caseId)) return { queued: false, reason: "channel-hold" };
+    if (!force && this.skipAnsweredGroup(caseId)) return { queued: false, reason: "human-replied" };
     const policy = groupPolicyForMessage(this.config, latest?.message);
     const windowMs = groupBatchWindowMs(this.config, latest?.message);
     const key = `group_batch_due:${caseId}`;
@@ -712,6 +755,7 @@ export class CaseManager {
   }
 
   resumePending() {
+    this.suspendDisabled();
     let queued = 0;
     for (const caseId of this.caseStore.pendingCaseIds()) {
       const entry = this.caseStore.latestMessage(caseId);
@@ -809,6 +853,8 @@ export class CaseManager {
     if (this.running.has(caseId)) return;
     const previousSession = this.caseStore.workerSession(caseId);
     const force = this.forced.delete(caseId);
+    if (!channelEnabled(this.config, this.caseStore.latestMessage?.(caseId)?.message) ||
+        (!force && this.held(caseId))) return;
     if (!force && this.skipAnsweredGroup(caseId)) return;
     let pending = this.caseStore.pendingMessages(
       caseId,
@@ -819,6 +865,7 @@ export class CaseManager {
       if (latest) pending = [latest];
     }
     if (!pending.length) return;
+    if (pending.some((entry) => !channelEnabled(this.config, entry.message))) return;
     this.caseStore.setRuntimeSetting?.(`group_batch_due:${caseId}`, "0");
     this.caseStore.setRuntimeSetting?.(`group_worker_due:${caseId}`, "0");
     // Never mix an owner's instructions with support/public requests under the
@@ -841,6 +888,7 @@ export class CaseManager {
     const cutoffMessageId = trigger.id;
     let completionCutoffMessageId = cutoffMessageId;
     let replyTargetMessageId = trigger.message.chatType === "group" ? pending[0].id : trigger.id;
+    if (force && this.held(caseId)) this.caseStore.setRuntimeSetting(`channel_hold:${caseId}`, "0");
     const session = this.caseStore.startRun(caseId, cutoffMessageId);
     const controller = new AbortController();
     const namedSession = this.caseStore.sessionForTarget(caseId);
@@ -876,7 +924,8 @@ export class CaseManager {
         text,
         access === "public" ? "live_public" : "live",
       );
-      if (item.displayOnly) return;
+      if (item.displayOnly || !channelEnabled(this.config, trigger.message)) return;
+      if (trigger.message.transport === "telegram" && this.chatSettingsForMessage(trigger.message).autoSend === false) return;
       const recipient = groupPolicyForMessage(this.config, trigger.message)?.intermediateRecipientId;
       let target = trigger.message;
       let output = this.sessionOutputText(caseId, text);
@@ -1044,6 +1093,7 @@ export class CaseManager {
       let providerResult;
       for (;;) {
         try {
+          controller.signal.throwIfAborted();
           providerResult = await this.provider.reply(providerRequest);
           break;
         } catch (error) {
@@ -1209,6 +1259,7 @@ export class CaseManager {
       this.caseStore.finishRun(
         caseId, status, error.message, currentRun.stopCutoffMessageId || 0,
       );
+      if (stopped && this.held(caseId)) this.caseStore.markWaiting(caseId, "stopped");
       if (!stopped) throw error;
     } finally {
       currentRun.acceptingFollowups = false;
@@ -1245,6 +1296,10 @@ export class CaseManager {
       ? this.caseStore.messageByRowId(caseId, draft.trigger_message_id)
       : this.caseStore.latestMessage(caseId);
     if (!target) throw new Error("case has no reply target");
+    const checkChannel = () => {
+      if (!channelEnabled(this.config, target.message)) throw new Error("channel is disabled");
+    };
+    checkChannel();
     const completedThrough = draft.input_cutoff_message_id
       ? this.caseStore.messageByRowId(caseId, draft.input_cutoff_message_id) || target
       : target;
@@ -1262,6 +1317,7 @@ export class CaseManager {
     if (!transport) throw new Error("reply transport is unavailable");
     const artifactOutbounds = [];
     for (const artifact of draft.artifacts || []) {
+      checkChannel();
       if (typeof transport.sendArtifact !== "function") {
         throw new Error("reply transport cannot send attachments");
       }
@@ -1317,6 +1373,7 @@ export class CaseManager {
         markCompleted ? completedDraftText(draft.text) : draft.text,
         draft.output_session_name || this.outputSessionName(caseId),
     );
+    checkChannel();
     const textOutbound = await transport.send(target.message, outboundText);
     const outbound = {
       ok: true,

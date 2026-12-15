@@ -2069,13 +2069,13 @@ export class CaseStore {
     return this.db.prepare("SELECT * FROM cases WHERE case_id=?").get(caseId);
   }
 
-  pendingCaseIds(limit = 500) {
+  pendingCaseIds(limit = -1) {
     return this.db.prepare(`
       SELECT case_id FROM cases
       WHERE status IN ('new', 'waiting')
       ORDER BY updated_at ASC
       LIMIT ?
-    `).all(Math.min(Math.max(Number(limit) || 500, 1), 500))
+    `).all(limit)
       .map((row) => row.case_id);
   }
 
@@ -2141,11 +2141,12 @@ export class CaseStore {
       .map((row) => ({ ...row, message: json(row.message_json, {}) }));
   }
 
-  markWaiting(caseId) {
-    this.db.prepare("UPDATE cases SET status='waiting' WHERE case_id=? AND status='new'").run(caseId);
+  markWaiting(caseId, from = "new") {
+    this.db.prepare("UPDATE cases SET status='waiting' WHERE case_id=? AND status=?").run(caseId, from);
   }
 
   discardPending(caseId, messageRowId, status = "discarded") {
+    this.setRuntimeSetting(`channel_hold:${caseId}`, "0");
     this.setRuntimeSetting(`pending_discard_cursor:${caseId}`, String(messageRowId));
     this.db.prepare(`
       UPDATE cases SET status=?, last_error='', updated_at=? WHERE case_id=?

@@ -436,6 +436,7 @@ export class PadTransport {
         `Pad source is not configured: ${message.sourceId || "<empty>"}`,
       );
     }
+    if (source.enabled === false || this.channelEnabled?.() === false) throw new Error("Pad channel is disabled");
     return source;
   }
 
@@ -479,6 +480,7 @@ export class PadTransport {
     const url = `${source.apiUrl.replace(/\/$/, "")}${path}`;
     let retryAllowed = useRuntimeInterval;
     for (;;) {
+      this.source(message);
       const response = await this.fetch(url, request);
       const raw = await response.text();
       let result = {};

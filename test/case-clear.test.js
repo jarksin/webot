@@ -14,6 +14,7 @@ async function fixture(t) {
   const caseStore = new CaseStore(path.join(directory, "cases.sqlite"));
   const sessionStore = new SessionStore(path.join(directory, "sessions"));
   const config = loadConfig({}, {
+    channels: ["pad"],
     caseManagement: { autoRun: false, autoSend: false },
     assistant: {
       codexModel: "gpt-legacy",

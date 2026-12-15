@@ -122,10 +122,9 @@ the account is online. In Webot Settings, configure the account's stable ID,
 HTTP API URL, WebSocket URL, and account-scoped credential. Start with a narrow
 private-chat allowlist and perform the connection check.
 
-For Telegram, install `telethon` in the configured Python environment and
-provide an existing authorized session, API credentials, and a Telegram source.
-Enable the `telegram` channel. The service does not interactively ask for login
-codes or a two-factor password. See the [Telegram guide](docs/telegram.md)
+For Telegram, install `telethon` and `qrcode[pil]` in the configured Python
+environment. Add each account by QR code in local account settings, or provide
+an authorized Telethon session. See the [Telegram guide](docs/telegram.md)
 before expanding beyond Saved Messages.
 
 WeChat gateway examples in this repository describe local gateway integration.

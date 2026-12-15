@@ -4,10 +4,12 @@ import asyncio
 from collections import Counter
 from datetime import datetime, timezone
 import importlib.util
+import io
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
 
 telethon = ModuleType("telethon")
 telethon.TelegramClient = object
@@ -106,6 +108,43 @@ class SelfSummonTests(unittest.IsolatedAsyncioTestCase):
             "ok": True,
             "connected": True,
         }])
+
+
+class LoginTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_qr_and_password_retry(self):
+        class PasswordNeeded(Exception):
+            pass
+
+        class InvalidPassword(Exception):
+            pass
+
+        errors = SimpleNamespace(
+            SessionPasswordNeededError=PasswordNeeded,
+            PasswordHashInvalidError=InvalidPassword,
+        )
+        image = SimpleNamespace(save=lambda stream, format: stream.write(b"png"))
+        qr = SimpleNamespace(
+            url="sample", recreate=AsyncMock(),
+            wait=AsyncMock(side_effect=[asyncio.TimeoutError(), PasswordNeeded()]),
+        )
+        bridge = object.__new__(bridge_module.Bridge)
+        bridge.client = SimpleNamespace(
+            connect=AsyncMock(), disconnect=AsyncMock(), qr_login=AsyncMock(return_value=qr),
+            sign_in=AsyncMock(side_effect=[InvalidPassword(), SimpleNamespace(id=42)]),
+        )
+        emitted = []
+        with patch.dict(sys.modules, {
+            "telethon.errors": errors, "qrcode": SimpleNamespace(make=lambda url: image),
+        }), patch.object(bridge_module, "emit", emitted.append), patch.object(
+            sys, "stdin", io.StringIO('{"password":"bad"}\n{"password":"temporary"}\n')
+        ):
+            await bridge.login()
+        self.assertEqual([e["type"] for e in emitted], ["qr", "qr", "password", "password", "authorized"])
+        self.assertTrue(emitted[3]["retry"])
+        self.assertEqual(emitted[-1]["selfId"], "tg:42")
+        self.assertNotIn("temporary", str(emitted))
+        qr.recreate.assert_awaited_once()
+        bridge.client.disconnect.assert_awaited_once()
 
 
 if __name__ == "__main__":

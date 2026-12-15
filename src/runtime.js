@@ -117,6 +117,17 @@ function stripTrigger(text, triggers, botNames) {
   return output.trim();
 }
 
+export function channelEnabled(config, message) {
+  const transport = message?.transport;
+  if (!["pad", "telegram"].includes(transport)) return true;
+  if (config.channels && !config.channels.has(transport)) return false;
+  if (!config[transport]?.sources) return true;
+  const source = transport === "pad"
+    ? sourceForMessage(config, message)
+    : telegramSourceForMessage(config, message);
+  return Boolean(source && source.enabled !== false);
+}
+
 export function acceptedMessage(message, config, chatSettings = null) {
   if (!message?.chatId || !message?.senderId) {
     return { accepted: false, reason: "empty" };

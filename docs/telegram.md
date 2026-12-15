@@ -8,8 +8,27 @@ events, and sends replies through the same process.
 
 - Python 3 with `telethon` installed.
 - `TG_API_ID` and `TG_API_HASH`, or protected files/settings containing them.
-- A previously authorized Telethon session. The service bridge never prompts
-  for a phone number, login code, or two-factor password.
+- For interactive login, install `qrcode[pil]` in the same Python environment.
+  Existing authorized Telethon sessions do not need this dependency.
+
+## Local account management
+
+In account settings choose **+ TG**. The first account needs Telegram application
+credentials. Later accounts can reuse those credentials, not a user session.
+Select the intended account in Telegram on your phone, open Settings > Devices >
+Link Desktop Device and scan. Enter a two-step verification password if prompted.
+The login process expires after three minutes. The password is not saved.
+
+Repeat for each account. Each gets a separate private session and starts in
+manual reply mode with no owner trust. Set its chat and sender lists and choose
+manual, draft or automatic replies under its assistant tab. Reauthorization
+requires the same verified Telegram ID. Removing an account unlinks it without
+deleting history or revoking sessions; terminate unwanted sessions in Telegram.
+Webot never imports Telegram Desktop sessions.
+
+Disabled accounts cannot run or send. Pending cases stay visible in Discard;
+even after re-enabling, run or discard each held case explicitly. Enabling
+Workers with a backlog requires confirmation against the current queue.
 
 ## Configuration
 

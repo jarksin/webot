@@ -474,7 +474,7 @@ test("account settings expose a saved channel activation command and keyword-onl
   assert.match(javascript, /data-lucide="power"/);
   assert.match(javascript, /\/api\/admin\/opt\/enabled/);
   assert.match(javascript, /body: JSON\.stringify\(\{ sourceId: source\.id, enabled: !source\.enabled \}\)/);
-  assert.match(javascript, /通道配置已保存，任务空闲时生效；新任务继续处理/);
+  assert.match(javascript, /停用立即生效，连接将在空闲时更新/);
   assert.match(javascript, /nextStatus\.restart\?\.error/);
   assert.match(javascript, /source-keyword-only/);
   assert.match(javascript, /keywordOnly: document\.querySelector\("#source-keyword-only"\)\.checked/);
@@ -510,15 +510,16 @@ test("a reloaded revision refreshes the console even while an unrelated account 
     const context = vm.createContext({
       api: async () => ({
         ok: false, service, runtime: { sourceRevision: revision, startedAt },
-        restart: {}, ingress: { degradedSourceIds: ["pad:offline"] },
+        restart: {}, workers: { paused: true, discardable: 6 }, ingress: { degradedSourceIds: ["pad:offline"] },
       }),
       restartStartedAt: 1, restartExpectedRevision: "new",
       dirty: false, knowledgeDirty: false, agentDirty: false,
       status: {}, pageRuntimeRevision: "old", runtimeUpdateNoticeRevision: "",
       window: { location: { reload() { reloads++; } } },
-      showNotice() {}, renderRuntimeIdentity() {},
+      showNotice() {}, renderRuntimeIdentity() {}, workers: {}, renderHeaderControls() {},
     });
     await vm.runInContext(`${source}; reloadForRuntimeRevisionChange()`, context);
+    assert.equal(context.workers.discardable, 6);
     assert.equal(reloads, expected);
   }
 });

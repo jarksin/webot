@@ -65,7 +65,7 @@ test("queued work and reruns also prevent an idle restart reservation", () => {
 
 test("a restart reservation never overrides an explicit worker pause", () => {
   const f = fixture();
-  f.manager.caseStore.runtimeSetting = () => "1";
+  f.manager.caseStore.runtimeSetting = (key) => key === "workers_paused" ? "1" : "0";
   const reservation = f.manager.reserveIdle();
   f.manager.enqueue("paused-task");
   reservation.release();
