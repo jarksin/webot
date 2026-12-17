@@ -39,7 +39,7 @@ export function renderConversationDrawer(container, {
     el("option", { value: "inherit", text: `继承账号默认（${aiStateMeta(!eff.autoRun ? "manual" : eff.autoSend ? "auto" : "draft").label}）` }),
     el("option", { value: "auto", text: "AI 自动回复（自动生成并发送）" }),
     el("option", { value: "draft", text: "AI 草稿审核（生成后人工确认）" }),
-    el("option", { value: "manual", text: "人工接管（暂停此会话 AI）" }),
+    el("option", { value: "manual", text: "人工接管（召唤词仍生成草稿）" }),
   );
   replyModeSelect.value = currentReplyMode;
 

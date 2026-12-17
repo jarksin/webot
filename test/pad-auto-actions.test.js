@@ -177,6 +177,7 @@ test("event reply uses the policy-aware provider with public access and no raw g
   let request;
   const application = {
     config: {},
+    caseManager: { autoReply: () => true },
     padAutomaticReplies: 0,
     providerFor(config, options) {
       assert.equal(options.publicOnly, true);
@@ -195,6 +196,9 @@ test("event reply uses the policy-aware provider with public access and no raw g
   assert.deepEqual(request.history, []);
   assert.equal(request.codexSessionId, undefined);
   assert.equal(application.padAutomaticReplies, 0);
+  application.caseManager.autoReply = () => false;
+  assert.equal(await WebotApplication.prototype.generatePadAutoReply.call(application,
+    f.message, "accept_friend", "event-hash"), "");
 });
 
 test("generation failure preserves the successful action without sending a canned fallback", async () => {

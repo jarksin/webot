@@ -754,11 +754,39 @@ test("a standalone mention receives preceding question context outside the liste
   assert.equal(store.listCases().length, 0);
   assert.equal(calls.length, 0);
   const { caseId } = await manager.receive(message("summon", "@Webot", { mentions: ["bot"] }));
-  await manager.run(caseId);
+  await manager.runPromises.get(caseId);
+  assert.equal(store.drafts(caseId)[0].status, "draft");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].message.text, "@Webot");
   assert.deepEqual(calls[0].conversationContext.map(row => row.text),
     ["代理模式下事件订阅和回调怎么绑定？"]);
+});
+
+test("a draft-only group summon cannot be consumed as a desktop followup", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-draft-summon-"));
+  const store = new CaseStore(path.join(directory, "case.sqlite"));
+  t.after(async () => { store.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const c = config({ batchWindowMs: 0 });
+  c.assistant.mode = "codex";
+  const manager = new CaseManager({
+    config: c, caseStore: store, sessionStore: new SessionStore(path.join(directory, "sessions")),
+    provider: {
+      async steerDesktop() { return true; },
+      async reply(request) {
+        assert.equal(request.desktopSessionId, "");
+        return { text: "review this" };
+      },
+    },
+    transports: {}, logger: { info() {}, warn() {}, error() {} },
+  });
+  const prior = store.ingest(message("prior", "previous"));
+  store.startRun(prior.caseId);
+  store.recordProviderResult(prior.caseId, { sessionId: "desktop" });
+  store.finishRun(prior.caseId, "replied", "", prior.messageRow);
+  const result = await manager.receive(message("summon", "@Webot check"));
+  assert.equal(result.queued, true);
+  await manager.runPromises.get(result.caseId);
+  assert.equal(store.drafts(result.caseId)[0].status, "draft");
 });
 
 test("human replies still suppress a pending mention task outside the listen list", async (t) => {
@@ -779,6 +807,7 @@ test("human replies still suppress a pending mention task outside the listen lis
     store.close();
     await fs.rm(directory, { recursive: true, force: true });
   });
+  manager.setPaused(true);
   const { caseId } = await manager.receive(message("question", "@Webot 接口怎么用", { mentions: ["bot"] }));
   await manager.receive(message("answer", "参数和返回如下", { senderId: "owner" }));
   assert.deepEqual(store.pendingMessages(caseId), []);

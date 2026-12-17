@@ -421,6 +421,7 @@ export class PadTransport {
     this.logger = logger;
     this.fetch = fetchImpl;
     this.scheduleBusinessRequest = options.scheduleBusinessRequest;
+    this.autoReply = options.autoReply;
     this.resolveMentionDisplayName =
       typeof options.resolveMentionDisplayName === "function"
         ? options.resolveMentionDisplayName
@@ -481,6 +482,7 @@ export class PadTransport {
     let retryAllowed = useRuntimeInterval;
     for (;;) {
       this.source(message);
+      if (options.automatic && this.autoReply?.() === false) throw new Error("自动回复已关闭");
       const response = await this.fetch(url, request);
       const raw = await response.text();
       let result = {};
@@ -701,14 +703,14 @@ export class PadTransport {
     return cached();
   }
 
-  send(message, text) {
+  send(message, text, { automatic = false } = {}) {
     const source = this.source(message);
     if (message.protocol === "qw_pad") {
       return this.request("/v1/messages/send-text", {
         to: message.replyTarget || message.chatId,
         content: formatPadReplyText(text, message, source),
         is_room: message.chatType === "group",
-      }, message, { timeoutMs: QW_SEND_TIMEOUT_MS });
+      }, message, { automatic, timeoutMs: QW_SEND_TIMEOUT_MS });
     }
     const at = replyMention(message, source);
     const replyText = formatPadReplyText(text, message, source);
@@ -740,7 +742,7 @@ export class PadTransport {
         content: replyText,
         display_name: displayName || "微信用户",
         reply_context: quote,
-      }, message).then((outbound) => ({
+      }, message, { automatic }).then((outbound) => ({
         ...outbound, quotedMessageId: quote.new_msg_id, mentionedUserIds: [],
       }));
     }
@@ -765,7 +767,7 @@ export class PadTransport {
       content,
       type: 1,
       at: [...mentionIds].join(","),
-    }, message).then((outbound) => ({
+    }, message, { automatic }).then((outbound) => ({
       ...outbound,
       mentionedUserIds: [...mentionIds],
     }));
@@ -778,7 +780,7 @@ export class PadTransport {
     }, message);
   }
 
-  async sendArtifact(message, artifact = {}) {
+  async sendArtifact(message, artifact = {}, { automatic = false } = {}) {
     const filePath = path.resolve(String(artifact.path || ""));
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size < 1 || stat.size > MAX_FILE_BYTES) {
@@ -819,7 +821,7 @@ export class PadTransport {
       return this.request("/v1/messages/send-image", {
         to,
         data_base64: data.toString("base64"),
-      }, message);
+      }, message, { automatic });
     }
     if (isAudio) {
       if (stat.size > MAX_VOICE_BYTES) {
@@ -831,7 +833,7 @@ export class PadTransport {
         data_base64: data.toString("base64"),
         duration_ms: durationMs,
         format: audioFormat,
-      }, message, { timeoutMs: 180_000 });
+      }, message, { automatic, timeoutMs: 180_000 });
     }
     if (!this.config.requireWriteConfirmation) {
       throw new Error(
@@ -843,7 +845,7 @@ export class PadTransport {
         ToWxid: to,
         FileName: filename,
         Base64: data.toString("base64"),
-      }, message, { timeoutMs: 180_000 });
+      }, message, { automatic, timeoutMs: 180_000 });
     } catch (error) {
       if (/\(404\)/.test(String(error.message || error))) {
         throw new Error(

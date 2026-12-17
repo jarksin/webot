@@ -180,6 +180,22 @@ test("GW Pad text follows Runtime admission and retries only confirmed rate limi
   assert.deepEqual(pacing, [false, false, true]);
 });
 
+test("Pad rechecks auto reply before a rate-limit retry without blocking manual delivery", async () => {
+  let enabled = true;
+  let calls = 0;
+  const transport = new PadTransport({ id: "test", apiUrl: "http://pad.local" }, "live", console,
+    async () => {
+      calls++;
+      enabled = false;
+      return calls === 1 ? Response.json({ category: "text", retry_after_ms: 1 }, { status: 429 })
+        : Response.json({ Code: 0 });
+    }, { autoReply: () => enabled });
+  const target = { chatType: "private", chatId: "peer" };
+  await assert.rejects(transport.send(target, "automatic", { automatic: true }), /自动回复已关闭/);
+  assert.equal(calls, 1);
+  assert.equal((await transport.send(target, "manual")).ok, true);
+});
+
 test("Pad transport mentions the triggering sender in group replies", async (context) => {
   const calls = [];
   context.mock.method(globalThis, "fetch", async (url, options) => {

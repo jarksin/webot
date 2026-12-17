@@ -91,13 +91,15 @@ test("archived sessions recover once with local history and images from missed c
   store.ingestSyncedMessage({ ...base, messageId: "photo", senderId: "customer", direction: "incoming",
     timestamp: Date.now() - 30 * 60_000, text: "[图片]", attachments: [{ kind: "image",
       downloadContext: { endpoint: "/api/v1/media/download-img-binary", msgId: "photo" } }] });
+  manager.setPaused(true);
   const result = await manager.receive({ ...base, messageId: "trigger", senderId: "bot", direction: "outgoing",
     timestamp: Date.now(), text: "@webot check the customer screenshot" });
   assert.equal(result.accepted, true);
   store.startRun(result.caseId);
   store.recordProviderResult(result.caseId, { sessionId: "archived-thread" });
   await sessions.append(result.caseId, "assistant", "Previous investigation");
-  await manager.run(result.caseId);
+  manager.setPaused(false);
+  await manager.runPromises.get(result.caseId);
   assert.equal(starts, 1);
   assert.equal(resumes, 1);
   assert.deepEqual(downloaded, ["photo"]);

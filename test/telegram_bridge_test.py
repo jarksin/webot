@@ -49,6 +49,13 @@ class SelfSummonTests(unittest.IsolatedAsyncioTestCase):
             get_sender=get_sender, get_chat=get_chat,
         )
 
+    async def test_probe_checks_live_account_without_sending(self):
+        self.bridge.client.get_me = AsyncMock(side_effect=[SimpleNamespace(id=42), None, SimpleNamespace(id=77)])
+        for expected in [True, False, False]:
+            await self.bridge.handle_command({"action": "probe", "id": "check"})
+            self.assertIs(self.emitted[-1]["connected"], expected)
+        self.assertEqual(self.bridge.client.get_me.await_count, 3)
+
     async def test_self_private_summon_is_emitted_with_real_identity_and_target(self):
         await self.bridge.on_message(self.event())
         self.assertEqual(len(self.emitted), 1)

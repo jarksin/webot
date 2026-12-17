@@ -17,7 +17,7 @@ function fixture(options = {}) {
   ];
   app.workspacePolicy = { file: "/fixture/AGENTS.md" };
   app.knowledgeBase = { status: () => ({}), start() {} };
-  app.caseStore = { stats: () => ({}) };
+  app.caseStore = { stats: () => ({}), runtimeSetting: (_, fallback) => fallback };
   app.caseManager = { status: () => ({}), resumePending: () => ({ queued: 0 }) };
   return app;
 }

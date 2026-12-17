@@ -137,6 +137,24 @@ export class CaseManager {
     return this.caseStore.runtimeSetting("workers_paused", "0") === "1";
   }
 
+  autoReply() {
+    return this.caseStore.runtimeSetting("auto_reply", "1") === "1";
+  }
+
+  setAutoReply(enabled) {
+    this.caseStore.setRuntimeSetting("auto_reply", enabled ? "1" : "0");
+    if (!enabled) {
+      for (const run of this.running.values()) run.draftOnly = true;
+    }
+    return this.status();
+  }
+
+  canAutoSend(message, settings = this.chatSettingsForMessage(message)) {
+    return this.autoReply() && !settings.workersPaused &&
+      (!message.explicitSummon || (settings.autoRun ?? this.caseSettings().autoRun !== false)) &&
+      (settings.autoSend ?? this.caseSettings().autoSend !== false);
+  }
+
   setPaused(value) {
     this.resumeChallenge = null;
     this.caseStore.setRuntimeSetting("workers_paused", value ? "1" : "0");
@@ -362,6 +380,7 @@ export class CaseManager {
     if (owner && parseControlCommand(clean.text)) return null;
     const settings = this.chatSettingsForMessage(clean);
     if (settings.workersPaused || (settings.autoRun ?? (this.caseSettings().autoRun !== false)) === false ||
+        (decision.explicitSummon && !this.canAutoSend(clean, settings)) ||
         (settings.mode || this.config.assistant.mode) !== "codex") return null;
     const caseId = owner || policy?.supportInstructions
       ? this.caseStore.sessionCaseIdFor(clean) : caseIdFor(clean);
@@ -391,7 +410,8 @@ export class CaseManager {
   async receive(message) {
     if (!channelEnabled(this.config, message)) return { accepted: false, reason: "source-disabled" };
     message = { ...message, senderName: message.senderName || this.caseStore.directoryDisplayName(message.sourceId, message.senderId) };
-    const decision = acceptedMessage(message, this.config, this.chatSettingsForMessage(message));
+    const settings = this.chatSettingsForMessage(message);
+    const decision = acceptedMessage(message, this.config, settings);
     if (decision.retainGroupContext || (
       decision.accepted && message.chatType === "group"
     )) {
@@ -427,7 +447,11 @@ export class CaseManager {
     }
     if (!decision.accepted) return decision;
     if (!channelEnabled(this.config, message)) return { accepted: false, reason: "source-disabled" };
-    const clean = { ...message, text: decision.text || message.text };
+    const clean = { ...message, text: decision.text || message.text, explicitSummon: decision.explicitSummon === true };
+    const automatic = settings.autoRun ?? this.caseSettings().autoRun !== false;
+    // Persist the admission decision before stripping the trigger loses its meaning on restart.
+    clean.workerRequested = !settings.workersPaused && (automatic || clean.explicitSummon);
+    clean.draftOnly = !this.autoReply() || (clean.explicitSummon && !this.canAutoSend(clean, settings));
     const owner = this.requesterAccess(clean) === "owner";
     const command = owner ? parseControlCommand(clean.text) : null;
     const ingested = this.caseStore.ingest(clean, clean.text, {
@@ -501,8 +525,8 @@ export class CaseManager {
           0,
           `控制命令已处理，draft #${draftId} 已生成`,
         );
-        if (this.chatSettingsForMessage(clean).autoSend ?? (this.caseSettings().autoSend !== false)) {
-          await this.sendDraft(ingested.caseId, draftId);
+        if (!clean.draftOnly && this.canAutoSend(clean)) {
+          await this.sendDraft(ingested.caseId, draftId, { automatic: true });
         }
         return {
           accepted: true,
@@ -513,8 +537,7 @@ export class CaseManager {
       }
     }
     await this.sessionStore.append(ingested.caseId, "user", clean.text, ingested.messageRow);
-    const autoRun = channelEnabled(this.config, clean) && !this.held(ingested.caseId) &&
-      (this.chatSettingsForMessage(clean).autoRun ?? (this.caseSettings().autoRun !== false));
+    const autoRun = clean.workerRequested && channelEnabled(this.config, clean) && !this.held(ingested.caseId);
     if (autoRun) {
       const activeRun = this.running.get(ingested.caseId);
       if (groupBatchWindowMs(this.config, clean) > 0) {
@@ -558,6 +581,8 @@ export class CaseManager {
     let steered = false;
     if (
       activeRun &&
+      !this.paused() &&
+      (!clean.draftOnly || activeRun.draftOnly) &&
       activeRun.acceptingFollowups &&
       !activeRun.controller.signal.aborted &&
       !this.rerun.has(ingested.caseId) &&
@@ -670,12 +695,14 @@ export class CaseManager {
   async steerGroupBatch(caseId) {
     const activeRun = this.running.get(caseId);
     while (this.running.get(caseId) === activeRun) {
-      const pending = this.caseStore.pendingMessages(caseId, activeRun.inputCutoffMessageId());
+      const pending = this.automaticTasks(caseId, activeRun.inputCutoffMessageId());
       if (!pending.length) break;
       const access = this.requesterAccess(pending[0].message);
       const boundary = pending.findIndex((entry) => this.requesterAccess(entry.message) !== access);
-      const entry = pending.at(boundary > 0 ? boundary - 1 : -1);
-      const steered = await this.steerFollowup({ caseId, messageRow: entry.id }, entry.message, { batched: boundary < 0 });
+      const batch = boundary > 0 ? pending.slice(0, boundary) : pending;
+      const entry = batch.at(-1);
+      const steered = (activeRun.draftOnly || !batch.some(({ message }) => message.draftOnly)) &&
+        await this.steerFollowup({ caseId, messageRow: entry.id }, entry.message, { batched: boundary < 0 });
       if (activeRun.controller.signal.aborted || !channelEnabled(this.config, entry.message)) return;
       if (!steered) {
         if (this.running.has(caseId)) this.rerun.add(caseId);
@@ -754,12 +781,26 @@ export class CaseManager {
     return { queued: true };
   }
 
+  automaticTasks(caseId, cursor) {
+    const pending = this.caseStore.pendingMessages(caseId, cursor);
+    if (!pending.length) return [];
+    const settings = this.chatSettingsForMessage(pending.at(-1).message);
+    if (settings.workersPaused) return [];
+    const automatic = settings.autoRun ?? this.caseSettings().autoRun !== false;
+    return pending.filter(({ message }) => {
+      // Legacy self commands without a recorded queue decision stay available for manual review.
+      if (message.workerRequested == null && message.transport === "telegram" &&
+          message.direction === "outgoing" && !message.exactSelfChat) return false;
+      return message.workerRequested !== false && (automatic || message.explicitSummon === true);
+    });
+  }
+
   resumePending() {
     this.suspendDisabled();
     let queued = 0;
     for (const caseId of this.caseStore.pendingCaseIds()) {
-      const entry = this.caseStore.latestMessage(caseId);
-      if (!(this.chatSettingsForMessage(entry?.message || {}).autoRun ?? (this.caseSettings().autoRun !== false))) continue;
+      const cursor = this.caseStore.workerSession(caseId)?.last_processed_message_id || 0;
+      if (!this.automaticTasks(caseId, cursor).length) continue;
       const result = this.enqueue(caseId);
       if (result.queued) queued += 1;
     }
@@ -775,7 +816,7 @@ export class CaseManager {
     while (this.active < concurrency && this.queue.length) {
       const caseId = this.queue.shift();
       this.active += 1;
-      const operation = this.run(caseId)
+      const operation = this.run(caseId, { scheduled: true })
         .catch((error) => {
           this.logger.error("case worker failed", {
             caseId,
@@ -849,17 +890,16 @@ export class CaseManager {
     };
   }
 
-  async run(caseId) {
+  async run(caseId, { scheduled = false } = {}) {
     if (this.running.has(caseId)) return;
     const previousSession = this.caseStore.workerSession(caseId);
     const force = this.forced.delete(caseId);
     if (!channelEnabled(this.config, this.caseStore.latestMessage?.(caseId)?.message) ||
         (!force && this.held(caseId))) return;
     if (!force && this.skipAnsweredGroup(caseId)) return;
-    let pending = this.caseStore.pendingMessages(
-      caseId,
-      previousSession?.last_processed_message_id || 0,
-    ).filter((entry) => !this.controlCommandForMessage(entry));
+    const cursor = previousSession?.last_processed_message_id || 0;
+    let pending = (scheduled && !force ? this.automaticTasks(caseId, cursor)
+      : this.caseStore.pendingMessages(caseId, cursor)).filter((entry) => !this.controlCommandForMessage(entry));
     if (!pending.length && force) {
       const latest = this.latestTaskMessage(caseId);
       if (latest) pending = [latest];
@@ -878,7 +918,7 @@ export class CaseManager {
     }
     const trigger = pending[pending.length - 1];
     const chatSettings = this.chatSettingsForMessage(trigger.message);
-    if (chatSettings.workersPaused || (!force && chatSettings.autoRun === false)) return;
+    if (chatSettings.workersPaused || (!force && chatSettings.autoRun === false && !trigger.message.explicitSummon)) return;
     const previousMessage = previousSession?.last_processed_message_id
       ? this.caseStore.messageByRowId(
           caseId,
@@ -894,6 +934,8 @@ export class CaseManager {
     const namedSession = this.caseStore.sessionForTarget(caseId);
     this.running.set(caseId, {
       controller,
+      draftOnly: !this.autoReply() || pending.some(({ message }) => message.draftOnly ||
+        (message.explicitSummon && !this.canAutoSend(message, chatSettings))),
       sessionScopeCaseId: namedSession?.scope_case_id || caseId,
       sessionName: namedSession?.name || "main",
       labelOutputs: false,
@@ -925,7 +967,9 @@ export class CaseManager {
         access === "public" ? "live_public" : "live",
       );
       if (item.displayOnly || !channelEnabled(this.config, trigger.message)) return;
-      if (trigger.message.transport === "telegram" && this.chatSettingsForMessage(trigger.message).autoSend === false) return;
+      if (currentRun.draftOnly || !this.autoReply()) return;
+      if ((trigger.message.explicitSummon || trigger.message.transport === "telegram") &&
+          !this.canAutoSend(trigger.message)) return;
       const recipient = groupPolicyForMessage(this.config, trigger.message)?.intermediateRecipientId;
       let target = trigger.message;
       let output = this.sessionOutputText(caseId, text);
@@ -960,6 +1004,7 @@ export class CaseManager {
         const outbound = await transport.send(
           target,
           output,
+          { automatic: true },
         );
         if (target.chatType === "group") {
           try {
@@ -1061,7 +1106,7 @@ export class CaseManager {
         }).map((entry) => ({ ...entry.message,
           text: pending.find((item) => item.message_id === entry.message_id)?.text || entry.text,
         })) : null,
-        desktopSessionId: !force && pending.every(({ message, text }) =>
+        desktopSessionId: !force && !currentRun.draftOnly && pending.every(({ message, text }) =>
           message.transport === "pad" && message.chatType === "group" &&
           (String(text || message.text || "").trim() || message.attachments?.length)
         ) ? session.codex_session_id : "",
@@ -1186,9 +1231,9 @@ export class CaseManager {
           "",
           completionCutoffMessageId,
         );
-        if (this.chatSettingsForMessage(trigger.message).autoSend ?? (this.caseSettings().autoSend !== false)) {
+        if (!currentRun.draftOnly && this.canAutoSend(trigger.message)) {
           try {
-            await this.sendDraft(caseId, draftId);
+            await this.sendDraft(caseId, draftId, { automatic: true });
           } catch (error) {
             this.caseStore.finishRun(
               caseId,
@@ -1298,6 +1343,7 @@ export class CaseManager {
     if (!target) throw new Error("case has no reply target");
     const checkChannel = () => {
       if (!channelEnabled(this.config, target.message)) throw new Error("channel is disabled");
+      if (options.automatic && !this.canAutoSend(target.message)) throw new Error("自动回复已关闭");
     };
     checkChannel();
     const completedThrough = draft.input_cutoff_message_id
@@ -1323,7 +1369,7 @@ export class CaseManager {
       }
       try {
         artifactOutbounds.push(
-          await transport.sendArtifact(target.message, artifact),
+          await transport.sendArtifact(target.message, artifact, options),
         );
       } catch (error) {
         error.artifact ||= artifact;
@@ -1351,6 +1397,7 @@ export class CaseManager {
               },
             );
             await this.sendDraft(caseId, fallbackDraftId, {
+              automatic: options.automatic,
               allowOversizeFallback: false,
             });
             error.fallbackDraftId = fallbackDraftId;
@@ -1374,7 +1421,7 @@ export class CaseManager {
         draft.output_session_name || this.outputSessionName(caseId),
     );
     checkChannel();
-    const textOutbound = await transport.send(target.message, outboundText);
+    const textOutbound = await transport.send(target.message, outboundText, options);
     const outbound = {
       ok: true,
       dryRun:
@@ -1483,6 +1530,7 @@ export class CaseManager {
   status() {
     return {
       paused: this.paused(),
+      autoReply: this.autoReply(),
       draining: this.draining,
       active: this.active,
       queued: new Set([...this.queue, ...this.rerun, ...this.batchTimers.keys()]).size,

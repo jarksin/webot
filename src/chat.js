@@ -190,6 +190,10 @@ export class ChatWorkspace {
     const existing = this.overrides(account);
     if (!Object.keys(existing).length) return;
     if (transport === "telegram") {
+      if (previous.autoRun !== source.assistant?.autoRun || previous.autoSend !== source.assistant?.autoSend) {
+        delete existing.autoRun;
+        delete existing.autoSend;
+      }
       for (const key of Object.keys(existing)) {
         if (previous[key] !== source.assistant?.[key]) delete existing[key];
       }
@@ -263,7 +267,7 @@ export class ChatWorkspace {
   accountSummary(account, scopedAccount) {
     const binding = scopedAccount || this.portalBinding(account);
     const eff = this.effective(account, "", undefined, binding);
-    const aiState = !eff.autoRun ? "manual" : eff.autoSend ? "auto" : "draft";
+    const aiState = !eff.autoRun ? "manual" : eff.autoSend && this.app.caseManager.autoReply() ? "auto" : "draft";
     return {
       ...account,
       aiState,
@@ -317,6 +321,7 @@ export class ChatWorkspace {
     }
 
     if (action === "conversations") {
+      const autoReply = this.app.caseManager.autoReply();
       const rawConversations = this.app.caseStore.chatConversations(account, protocol);
       const unnamedPeers = rawConversations
         .filter((chat) => chat.type !== "official" && !chat.name)
@@ -336,7 +341,7 @@ export class ChatWorkspace {
         const convOverride = this.overrides(account, chat.id);
         return {
           ...chat,
-          aiState: !eff.autoRun ? "manual" : eff.autoSend ? "auto" : "draft",
+          aiState: !eff.autoRun ? "manual" : eff.autoSend && autoReply ? "auto" : "draft",
           hasOverride: Object.keys(convOverride).length > 0,
         };
       });

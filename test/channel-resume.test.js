@@ -37,8 +37,40 @@ async function fixture(t) {
   };
   const { caseId } = await app.caseManager.receive(message);
   assert.ok(caseId);
-  return { app, message, caseId, post };
+  return { app, message, caseId, post, origin: `http://127.0.0.1:${port}` };
 }
+
+test("the local auto-reply gate persists independently and never flushes a draft", async (t) => {
+  const { app, origin, post, caseId } = await fixture(t);
+  assert.equal((await post("auto-reply", { enabled: true })).status, 403);
+  const html = await (await fetch(origin)).text();
+  const token = html.match(/name="webot-restart-token" content="([^"]+)"/)[1];
+  const toggle = (enabled) => fetch(`${origin}/api/admin/auto-reply`, {
+    method: "POST", headers: { origin, "X-Webot-Restart-Token": token }, body: JSON.stringify({ enabled }),
+  });
+  assert.equal((await toggle("false")).status, 400);
+  const { workers } = await (await toggle(false)).json();
+  assert.equal(workers.autoReply, false);
+  assert.equal(workers.paused, true);
+  assert.equal((await app.chats.request("accounts", {})).accounts[0].aiState, "draft");
+  assert.equal((await (await post("telegram/test", { sourceId: "missing" })).json()).source.ready, false);
+  const sent = [];
+  app.transports.pad.send = async (_, text) => { sent.push(text); return { ok: true }; };
+  app.caseManager.setPaused(false);
+  await app.caseManager.runPromises.get(caseId);
+  const draft = app.caseStore.drafts(caseId)[0];
+  assert.equal(draft.status, "draft");
+  assert.deepEqual(sent, []);
+  await app.applySettings(app.settingsStore.current());
+  assert.equal(app.caseManager.autoReply(), false);
+  assert.equal((await (await toggle(true)).json()).workers.paused, false);
+  assert.equal(app.caseStore.drafts(caseId)[0].status, "draft");
+  assert.equal(app.caseManager.resumePending().queued, 0);
+  await toggle(false);
+  app.transports.pad.send = async (_, text) => { sent.push(text); return { ok: true }; };
+  await app.sendDraft(caseId, draft.id);
+  assert.equal(sent.length, 1);
+});
 
 test("disabled paused jobs survive rebuild as discardable, not runnable, including forced runs", async (t) => {
   const { app, message, caseId, post } = await fixture(t);

@@ -79,6 +79,13 @@ function canonicalValue(value) {
   return value;
 }
 
+function telegramPrefixes(config, source) {
+  return [
+    ...(source.triggerKeywords.size ? source.triggerKeywords : config.policy.groupTriggers),
+    ...(source.botNames.size ? source.botNames : config.identity.botNames),
+  ];
+}
+
 function connectorSignature(config) {
   return JSON.stringify(canonicalValue({
     channels: config.channels,
@@ -98,7 +105,12 @@ function connectorSignature(config) {
         accessTokenFile: source.accessTokenFile,
       })),
     },
-    telegram: config.telegram.sources.map(({ assistant, ...connector }) => connector),
+    telegram: config.telegram.sources.map((source) => ({
+      id: source.id, enabled: source.enabled, verifiedId: source.verifiedId,
+      pythonBin: source.pythonBin, bridgeScript: source.bridgeScript,
+      apiId: source.apiId, apiHash: source.apiHash, sessionPath: source.sessionPath,
+      listenSelf: source.listenSelf, prefixes: telegramPrefixes(config, source),
+    })),
     xianyu: config.xianyu,
   }));
 }
@@ -604,7 +616,7 @@ export class WebotApplication {
   }
 
   async generatePadAutoReply(message, operation, actionId) {
-    if (!channelEnabled(this.config, message)) return "";
+    if (!channelEnabled(this.config, message) || !this.caseManager.autoReply()) return "";
     const { provider } = this.providerFor(this.config, { publicOnly: true });
     // Pass only confirmed event facts. Request tickets, packet XML and incoming
     // instructions are not needed to compose a social acknowledgement.
@@ -624,6 +636,7 @@ export class WebotApplication {
         message: event, history: [], conversationContext: [], mediaContext: [],
         currentMessageCount: 1, signal: AbortSignal.timeout(120_000),
       });
+      if (!this.caseManager.autoReply()) return "";
       return String(typeof reply === "string" ? reply : reply?.text || "").trim();
     } finally {
       this.padAutomaticReplies -= 1;
@@ -685,6 +698,7 @@ export class WebotApplication {
         this.logger,
         this.fetch,
         {
+          autoReply: () => this.caseManager.autoReply(),
           scheduleBusinessRequest: (sourceId, operation, options) =>
             this.serializePadMediaRequest(sourceId, operation, options),
           resolveMentionDisplayName: (message) =>
@@ -704,6 +718,7 @@ export class WebotApplication {
       ),
     };
     this.transports = transports;
+    transports.xianyu.autoReply = () => this.caseManager.autoReply();
     for (const transport of ["pad", "telegram"]) {
       transports[transport].channelEnabled = () => this.config.channels.has(transport);
     }
@@ -771,14 +786,7 @@ export class WebotApplication {
                     if (!known) this.caseStore.setRuntimeSetting(`telegram_identity:${source.id}`, id);
                     return true;
                   },
-                  selfCommandPrefixes: [
-                    ...(source.triggerKeywords.size
-                      ? source.triggerKeywords
-                      : this.config.policy.groupTriggers),
-                    ...(source.botNames.size
-                      ? source.botNames
-                      : this.config.identity.botNames),
-                  ],
+                  selfCommandPrefixes: telegramPrefixes(this.config, source),
                 },
               ),
           )
@@ -1366,6 +1374,9 @@ export class WebotApplication {
     this.transports.pad.outboundMode = candidateConfig.outboundMode;
     this.transports.telegram.config = candidateConfig.telegram;
     this.transports.telegram.outboundMode = candidateConfig.outboundMode;
+    for (const client of this.telegramClients) {
+      client.source = candidateConfig.telegram.sources.find((source) => source.id === client.source.id);
+    }
     this.transports.xianyu.config = candidateConfig.xianyu;
     this.transports.xianyu.outboundMode = candidateConfig.outboundMode;
     this.caseManager.sessionStore.maxEntries = Math.max(
@@ -1460,6 +1471,15 @@ export class WebotApplication {
     return this.knowledgeBase.deleteDocument(file, { baseHash });
   }
 
+  async testTelegram(sourceId) {
+    const client = this.telegramClients.find((item) => item.source.id === sourceId);
+    if (!channelEnabled(this.config, { transport: "telegram", sourceId })) {
+      return { ready: false, lastError: "Telegram 通道未启用" };
+    }
+    if (!client) return { ready: false, lastError: "未启动 Telegram 连接，请检查授权和配置" };
+    return client.probe();
+  }
+
   async testOpt(sourceId) {
     const config = this.pendingSettings ? loadConfig(this.env, this.pendingSettings) : this.config;
     const source = config.pad.sources.find(
@@ -1485,6 +1505,10 @@ export class WebotApplication {
         client.status(),
       ]),
     );
+    const replyOverride = (transport, source) => {
+      const { autoRun, autoSend } = this.chats.overrides({ id: source.id, selfId: source.selfId || "", transport });
+      return autoRun === undefined && autoSend === undefined ? null : { autoRun, autoSend };
+    };
     const padSources = this.config.pad.sources.map((source) => {
       const websocket = websocketStatuses.get(source.id) || null;
       const health = this.padStatuses.get(source.id) || null;
@@ -1494,6 +1518,7 @@ export class WebotApplication {
         displayName: source.displayName,
         selfId: source.selfId,
         enabled: source.enabled,
+        replyOverride: replyOverride("pad", source),
         ready,
         credentialReady: Boolean(source.accessToken),
         credentialSource: source.credentialSource,
@@ -1523,6 +1548,7 @@ export class WebotApplication {
         displayName: source.displayName,
         enabled: source.enabled,
         ready,
+        replyOverride: replyOverride("telegram", source),
         credentialReady: Boolean(source.apiId && source.apiHash),
         credentialSource: source.credentialSource,
         sessionPath: source.sessionPath,

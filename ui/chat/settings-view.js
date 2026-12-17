@@ -131,7 +131,7 @@ export function renderAccountSettingsView(container, {
         id: "manual",
         iconName: "user-check",
         title: "仅人工回复",
-        desc: "暂停 AI 自动响应，所有消息由客服人员在界面手动处理",
+        desc: "普通消息由人工处理，召唤词触发 AI 草稿，确认后发送",
       },
     ];
     replyCardsWrap.replaceChildren(

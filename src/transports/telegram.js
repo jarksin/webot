@@ -351,6 +351,22 @@ export class TelegramBridgeClient {
     return this.requestForChild(this.child, payload, timeoutMs);
   }
 
+  async probe() {
+    if (!this.ready) return { ready: false, lastError: this.reconnectTimer ? "等待重连" : "尚未连接" };
+    if ([...this.pending.values()].some((request) => request.action !== "health")) {
+      return { ready: false, lastError: "连接忙，请稍后再检测" };
+    }
+    const started = Date.now();
+    try {
+      const result = await this.request({ action: "probe" }, 10_000);
+      if (!result.connected) return { ready: false, lastError: "无法验证当前账号，请检查登录授权" };
+      this.lastHealthCheckAt = Date.now();
+      return { ready: true, latencyMs: this.lastHealthCheckAt - started };
+    } catch {
+      return { ready: false, lastError: "Telegram 请求超时或失败，请检查网络和授权" };
+    }
+  }
+
   requestForChild(child, payload, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
     if (
       !child ||
@@ -482,7 +498,7 @@ export class TelegramBridgeClient {
         ? "stopped"
         : this.ready
           ? "connected"
-          : "connecting",
+          : this.reconnectTimer ? "reconnecting" : "connecting",
       connectedAt: this.connectedAt || null,
       lastMessageAt: this.lastMessageAt || null,
       lastHealthCheckAt: this.lastHealthCheckAt || null,

@@ -165,6 +165,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
     (message.selfId && message.mentions?.includes(message.selfId)) ||
     [...botNames].some((name) => message.text.toLowerCase().includes(`@${name.toLowerCase()}`)),
   );
+  const summonPrefix = hasBotNamePrefix(commandText, new Set([...triggerKeywords, ...botNames]));
   const outgoingPadGroupCommand =
     message.transport === "pad" &&
     message.direction === "outgoing" &&
@@ -174,7 +175,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
     String(message.senderId).trim().toLowerCase() ===
       String(source.selfId).trim().toLowerCase() &&
     hasCaseInsensitive(config.policy.ownerSenderIds, message.senderId) &&
-    hasBotNamePrefix(commandText, new Set([...triggerKeywords, ...botNames]));
+    summonPrefix;
   if (groupPolicy) {
     if (hasCaseInsensitive(groupPolicy.ignoredSenderIds, message.senderId) &&
         !outgoingPadGroupCommand) {
@@ -189,12 +190,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
   const privateBotPrefix =
     message.chatType === "private" &&
     hasBotNamePrefix(commandText, botNames);
-  const privateTriggerPrefix =
-    message.chatType === "private" &&
-    hasBotNamePrefix(
-      commandText,
-      new Set([...triggerKeywords, ...botNames]),
-    );
+  const privateTriggerPrefix = message.chatType === "private" && summonPrefix;
   const outgoingPrivateBotCommand =
     message.transport === "pad" &&
     message.direction === "outgoing" &&
@@ -420,6 +416,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
   return {
     accepted: true,
     text: stripMessageTrigger(message, triggerKeywords, botNames),
+    ...(summonPrefix && ["pad", "telegram"].includes(message.transport) ? { explicitSummon: true } : {}),
   };
 }
 

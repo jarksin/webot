@@ -70,9 +70,11 @@ test("replay uses the current policy and preserves the original captured envelop
   const stillRejected = await application.replayCapturedMessage("small", message.messageId);
   assert.equal(stillRejected.reason, "chat-not-allowed");
   source.allowedChatIds.add(message.chatId);
+  application.setWorkersPaused(true);
   const result = await application.replayCapturedMessage("small", message.messageId);
   assert.equal(result.accepted, true);
-  assert.equal(result.queued, false);
+  assert.equal(result.queued, true);
+  assert.equal(application.caseManager.status().active, 0);
   const stored = application.caseStore.messages(result.caseId);
   assert.equal(stored.length, 1);
   assert.equal(stored[0].message.messageId, message.messageId);

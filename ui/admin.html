@@ -28,6 +28,11 @@
         </nav>
       </div>
       <div class="header-actions">
+        <label id="auto-reply-control" class="switch-control" title="关闭后所有账号只生成草稿；开启后按账号和会话策略发送">
+          <input id="auto-reply-toggle" type="checkbox" data-action="auto-reply-toggle" disabled>
+          <span class="switch-track"><span class="switch-knob"></span></span>
+          <span class="switch-text">Auto Reply<span id="auto-reply-state"></span></span>
+        </label>
         <label id="worker-control" class="switch-control" title="开启或暂停本机所有账号的 Worker">
           <input id="worker-toggle" type="checkbox" data-action="workers-toggle">
           <span class="switch-track"><span class="switch-knob"></span></span>

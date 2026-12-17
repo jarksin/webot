@@ -217,7 +217,7 @@ export function createServer({
           return;
         }
         if (request.method === "POST" &&
-            ["/api/admin/service/restart", "/api/admin/telegram/login"].includes(url.pathname)) {
+            ["/api/admin/service/restart", "/api/admin/telegram/login", "/api/admin/auto-reply"].includes(url.pathname)) {
           const token = Buffer.from(String(request.headers["x-webot-restart-token"] || ""));
           const expected = Buffer.from(restartToken);
           let sameOrigin = false;
@@ -240,6 +240,14 @@ export function createServer({
             return;
           }
           const body = JSON.parse((await readBody(request)).toString("utf8"));
+          if (url.pathname === "/api/admin/auto-reply") {
+            if (typeof body?.enabled !== "boolean") {
+              respond(response, 400, { ok: false, error: "enabled must be a boolean" });
+              return;
+            }
+            respond(response, 200, { ok: true, workers: application.caseManager.setAutoReply(body.enabled) });
+            return;
+          }
           if (body.confirm !== true) {
             respond(response, 400, { ok: false, error: "请确认重载" });
             return;
@@ -380,14 +388,13 @@ export function createServer({
           respond(response, 200, { ok: true, ...result });
           return;
         }
-        if (
-          request.method === "POST" &&
-          url.pathname === "/api/admin/opt/test"
-        ) {
+        if (request.method === "POST" && ["/api/admin/opt/test", "/api/admin/telegram/test"].includes(url.pathname)) {
           const body = JSON.parse((await readBody(request)).toString("utf8"));
+          const sourceId = String(body.sourceId || "");
           respond(response, 200, {
             ok: true,
-            source: await application.testOpt(String(body.sourceId || "")),
+            source: url.pathname === "/api/admin/telegram/test"
+              ? await application.testTelegram(sourceId) : await application.testOpt(sourceId),
           });
           return;
         }

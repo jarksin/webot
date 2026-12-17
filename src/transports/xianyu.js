@@ -22,11 +22,14 @@ export class XianyuTransport {
     this.sendTails = new Map();
   }
 
-  send(message, text) {
+  send(message, text, { automatic = false } = {}) {
     const sourceId = message.sourceId;
     const previous = this.sendTails.get(sourceId) || Promise.resolve();
     const current = previous.catch(() => {})
-      .then(() => this.sendOne(message, text))
+      .then(() => {
+        if (automatic && this.autoReply?.() === false) throw new Error("自动回复已关闭");
+        return this.sendOne(message, text);
+      })
       .finally(() => {
         if (this.sendTails.get(sourceId) === current) this.sendTails.delete(sourceId);
       });

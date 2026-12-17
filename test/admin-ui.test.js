@@ -24,10 +24,15 @@ test("account picker exposes scoped rename and copy controls with escaped names"
   const context = vm.createContext({
     document: { querySelector: () => host }, icons() {},
     activeChatAccountKey: "pad:fixture",
+    status: { padSources: [{ id: "fixture", enabled: true, websocket: { connected: false } }] },
     chatAccounts: [{ key: "pad:fixture", name: 'A "quoted" <account>', transport: "pad", enabled: true, connected: true }],
     escapeHtml: (value) => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
   });
   vm.runInContext(`${source}; renderHeaderAccountSwitcher()`, context);
+  assert.match(host.innerHTML, /微信 · 离线/);
+  context.status.padSources[0].websocket.connected = true;
+  vm.runInContext("renderHeaderAccountSwitcher()", context);
+  assert.match(host.innerHTML, /微信 · 在线/);
   assert.match(host.innerHTML, /data-account-action="rename" data-account-key="pad:fixture"/);
   assert.match(host.innerHTML, /data-account-action="copy" data-account-name="A &quot;quoted&quot; &lt;account&gt;"/);
   assert.match(host.innerHTML, /aria-label="修改账号名称"/);
@@ -103,7 +108,9 @@ test("connection detection preserves settings edits made while the request is in
   let release;
   const settings = { pad: { sources: [{ id: "fixture", wsUrl: "wss://saved.invalid/ws/bot" }] } };
   const context = vm.createContext({ settings, selectedSource: 0, dirty: false,
-    readAccountForm() {}, showNotice() {}, status: {},
+    accountSources: () => settings.pad.sources, isTelegram: () => false,
+    event: { target: { closest: () => ({ querySelector: () => ({}) }) } },
+    refreshConnections() {}, showNotice() {}, status: {},
     load() { assert.fail("probe must not reload saved settings over local edits"); },
     api: async route => route.endsWith("/test") ? new Promise(resolve => { release = resolve; }) : { ok: true },
   });
@@ -124,8 +131,10 @@ test("global Discard shows pending count and requires paused workers", () => {
     if (!elements.has(selector)) elements.set(selector, { classList: { toggle() {} } });
     return elements.get(selector);
   };
-  const context = vm.createContext({ settings: {}, workers: { paused: false, discardable: 2 }, document: { querySelector: get } });
+  const context = vm.createContext({ settings: {}, workers: { paused: false, autoReply: false, discardable: 2 }, document: { querySelector: get } });
   vm.runInContext(`${source}; renderHeaderControls()`, context);
+  assert.equal(get("#auto-reply-toggle").checked, false);
+  assert.equal(get("#worker-toggle").checked, true);
   assert.equal(get("#discard-worker-queue").textContent, "Discard (2)");
   assert.equal(get("#discard-worker-queue").disabled, true);
   context.workers.paused = true;
@@ -442,11 +451,12 @@ test("account settings expose source blacklists and a searchable ID directory", 
   assert.match(css, /@keyframes directory-spin/);
 });
 
-test("account settings own assistant and auto reply while the header keeps worker control", () => {
+test("header has independent auto reply and worker controls alongside account defaults", () => {
   assert.match(html, /id="worker-toggle"/);
   assert.match(html, /data-action="workers-toggle"/);
   assert.match(html, /data-view="settings"/);
-  assert.doesNotMatch(html, /id="auto-reply-toggle"/);
+  assert.match(html, /id="auto-reply-toggle"/);
+  assert.match(javascript, /\/api\/admin\/auto-reply/);
   assert.doesNotMatch(javascript, /data-action="workers-paused"/);
   assert.match(javascript, /toggle\("自动发送 AI 回复", "case-auto-send"/);
   assert.match(javascript, /function renderSettings\(\)[\s\S]*\$\{assistantMarkup\(\)\}/);
@@ -516,7 +526,7 @@ test("a reloaded revision refreshes the console even while an unrelated account 
       dirty: false, knowledgeDirty: false, agentDirty: false,
       status: {}, pageRuntimeRevision: "old", runtimeUpdateNoticeRevision: "",
       window: { location: { reload() { reloads++; } } },
-      showNotice() {}, renderRuntimeIdentity() {}, workers: {}, renderHeaderControls() {},
+      showNotice() {}, renderRuntimeIdentity() {}, workers: {}, renderHeaderControls() {}, refreshConnections() {},
     });
     await vm.runInContext(`${source}; reloadForRuntimeRevisionChange()`, context);
     assert.equal(context.workers.discardable, 6);

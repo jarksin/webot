@@ -206,7 +206,7 @@ test("Telegram outgoing private summons require self identity and keep public ac
     direction: "outgoing", text: "@webot help",
   }, config.telegram.sources[0]);
   assert.deepEqual(acceptedMessage(message, config), {
-    accepted: true, text: "help",
+    accepted: true, explicitSummon: true, text: "help",
   });
   assert.equal(requesterAccess(message, new Set(), config), "public");
   assert.equal(message.replyTarget, "tg:99");
@@ -365,7 +365,13 @@ test("Telegram bridge client parses ready, inbound, and request responses", asyn
     message_id: 3,
   })}\n`);
   assert.equal((await response).message_id, 3);
+  const checking = client.probe();
+  const probe = JSON.parse(child.stdin.read().toString());
+  assert.equal(probe.action, "probe");
+  child.stdout.write(`${JSON.stringify({ type: "response", id: probe.id, ok: true, connected: true })}\n`);
+  assert.equal((await checking).ready, true);
   client.stop();
+  assert.equal((await client.probe()).ready, false);
 });
 
 test("Telegram bridge recycles fatal children and ignores their stale events", () => {
@@ -469,6 +475,7 @@ test("Telegram health does not queue a short deadline behind a media send", asyn
   child.stdout.write(`${JSON.stringify({ type: "ready", self_id: "tg:42" })}\n`);
   const send = client.request({ action: "send_file", chat_id: "42", path: "/fixture" });
   const command = JSON.parse(child.stdin.read().toString());
+  assert.match((await client.probe()).lastError, /连接忙/);
   await client.checkHealth(child);
   assert.equal(child.stdin.read(), null);
   assert.equal(child.kill.mock.callCount(), 0);

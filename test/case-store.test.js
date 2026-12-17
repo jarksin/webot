@@ -1606,16 +1606,14 @@ test("restores pending cases into the worker queue after startup", async () => {
     identity: { botNames: new Set(["Webot"]) },
   };
   const ingestOnly = new CaseManager({
-    config: {
-      ...config,
-      caseManagement: { ...config.caseManagement, autoRun: false },
-    },
+    config,
     provider: { async reply() { return "unused"; } },
     sessionStore: new SessionStore(path.join(directory, "sessions"), 4),
     caseStore,
     transports: {},
     logger: { info() {}, warn() {}, error() {} },
   });
+  ingestOnly.beginDrain();
   const received = await ingestOnly.receive(message());
   assert.equal(caseStore.detail(received.caseId).status, "new");
 
@@ -1725,7 +1723,7 @@ test("sends intermediate items only to owner self conversations", async () => {
     const config = {
       assistant: { mode: "codex", codexModel: "test-model", llmModel: "" },
       caseManagement: {
-        autoRun: false,
+        autoRun: true,
         autoSend: true,
         ownerIntermediateItems: true,
         workerConcurrency: 1,
@@ -1782,7 +1780,8 @@ test("sends intermediate items only to owner self conversations", async () => {
       logger: { info() {}, warn() {}, error() {} },
     });
     const received = await manager.receive(incoming);
-    manager.enqueue(received.caseId, true);
+    assert.equal(received.queued, true);
+    if (received.batched) manager.enqueue(received.caseId, true);
     await waitFor(() => manager.status().active === 0);
     const liveProgress = caseStore
       .detail(received.caseId)

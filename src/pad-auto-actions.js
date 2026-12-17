@@ -86,7 +86,7 @@ export async function handlePadAutoAction(message, { config, caseStore, transpor
         record("succeeded", "", "suppressed");
         return result("succeeded_reply_suppressed");
       }
-      await transport.send(replyMessage, replyText);
+      await transport.send(replyMessage, replyText, { automatic: true });
       record("succeeded", "", "succeeded");
     } catch (error) {
       record("succeeded", String(error.message || error).slice(0, 500), "failed_or_uncertain");

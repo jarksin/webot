@@ -508,6 +508,18 @@ test("queued Xianyu sends recheck channel enablement before dispatch", async () 
   assert.equal(calls, 1);
 });
 
+test("pending automatic Xianyu delivery respects the master gate without blocking manual replies", async () => {
+  const { xianyu } = configFor();
+  const transport = new XianyuTransport(xianyu, "dry-run");
+  let enabled = true;
+  transport.autoReply = () => enabled;
+  const message = normalizeXianyuEvent(event(), xianyu.sources[0]);
+  const pending = transport.send(message, "automatic", { automatic: true });
+  enabled = false;
+  await assert.rejects(pending, /自动回复已关闭/);
+  assert.equal((await transport.send(message, "manual")).dryRun, true);
+});
+
 test("incoming customer text resembling an empty assistant envelope is not discarded", async (t) => {
   const f = await fixture(t);
   const response = await f.post(event({ text: '{"reply_text":"","attachments":[]}' }));

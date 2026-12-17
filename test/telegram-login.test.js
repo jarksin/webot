@@ -56,9 +56,21 @@ test("QR login isolates three accounts, protects existing owner identity, and re
   const policy = app.chats.forMessage({ transport: "telegram", sourceId: sources[1].id });
   assert.equal(policy.autoRun, false);
   assert.equal(policy.autoSend, false);
+  await app.chats.request("settings", { transport: "telegram", sourceId: sources[1].id,
+    change: { autoRun: true, autoSend: true } });
+  assert.deepEqual(app.status().telegramSources[1].replyOverride, { autoRun: true, autoSend: true });
   const change = await app.updateSettings({ telegram: { sources: sources.map(({ id }) =>
     id === sources[1].id ? { id, assistant: { autoRun: true, autoSend: false } } : { id }) } });
   assert.equal(change.apply.mode, "dynamic");
+  assert.equal(app.status().telegramSources[1].replyOverride, null);
+  assert.equal(app.chats.forMessage({ transport: "telegram", sourceId: sources[1].id }).autoSend, false);
+  const bridge = app.telegramClients[1];
+  const renamed = await app.updateSettings({ telegram: { sources: sources.map(({ id }) =>
+    id === sources[1].id ? { id, displayName: "Updated", blockedSenderIds: ["tg:88"] } : { id }) } });
+  assert.equal(renamed.apply.mode, "dynamic");
+  assert.equal(bridge, app.telegramClients[1]);
+  assert.equal(bridge.source.displayName, "Updated");
+  assert.ok(bridge.source.blockedSenderIds.has("tg:88"));
   assert.equal(app.chats.forMessage({ transport: "telegram", sourceId: sources[1].id }).autoRun, true);
   assert.equal(app.chats.forMessage({ transport: "telegram", sourceId: sources[2].id }).autoRun, false);
   assert.doesNotMatch(JSON.stringify(settingsStore.current()), /temporary-2fa/);

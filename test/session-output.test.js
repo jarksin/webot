@@ -91,7 +91,7 @@ async function fixture(t, transport = "telegram", autoSend = true) {
     return received.caseId;
   }
   async function start(caseId, scheduled = false) {
-    if (scheduled) manager.enqueue(caseId);
+    if (scheduled) manager.enqueue(caseId, true);
     const promise = scheduled ? manager.runPromises.get(caseId) : manager.run(caseId);
     runs.add(promise);
     for (let index = 0; !requests.has(caseId) && index < 100; index += 1) {
@@ -111,6 +111,67 @@ async function fixture(t, transport = "telegram", autoSend = true) {
   }
   return { caseStore, sessionStore, manager, sent, ingest, start };
 }
+
+for (const transport of ["telegram", "pad"]) {
+  test(`${transport} manual mode resumes only explicit summons and never sends them automatically`, async (t) => {
+    const { manager, sent, caseStore } = await fixture(t, transport);
+    manager.config.identity.botNames = new Set(["Webot"]);
+    let policy = { autoRun: false, autoSend: true };
+    manager.chatSettingsForMessage = () => policy;
+    const received = [];
+    manager.provider.reply = async ({ message, onItem }) => {
+      received.push(message.text);
+      await onItem({ type: "agent_message", text: "progress" });
+      return { text: "answer" };
+    };
+    const message = {
+      transport, sourceId: "test-source", senderId: "test-self", selfId: "test-self",
+      chatType: "private", chatId: "peer", replyTarget: "peer", direction: "outgoing",
+      timestamp: Date.now(), text: "@Webot check", messageId: "command",
+    };
+    manager.config[transport].sources[0].ignoreAllowlist = true;
+    manager.setPaused(true);
+    const ordinary = { ...message, direction: "incoming", senderId: "peer", explicitSummon: true,
+      text: "ask @Webot later", messageId: "ordinary" };
+    assert.equal((await manager.receive(ordinary)).queued, false);
+    const { caseId, queued } = await manager.receive(message);
+    assert.equal(queued, true);
+    assert.equal((await manager.receive({ ...ordinary, messageId: "later" })).queued, false);
+    assert.deepEqual(received, []);
+    manager.stopAll();
+    assert.equal(manager.resumePending().queued, 1);
+    policy = { autoRun: true, autoSend: true };
+    manager.setPaused(false);
+    await manager.runPromises.get(caseId);
+    assert.deepEqual(received, ["check"]);
+    assert.deepEqual(sent, []);
+    assert.equal(caseStore.drafts(caseId)[0].status, "draft");
+    assert.equal(manager.resumePending().queued, 0);
+    policy = { workersPaused: true, autoRun: false, autoSend: false };
+    assert.equal((await manager.receive({ ...message, messageId: "paused" })).queued, false);
+    assert.equal(manager.resumePending().queued, 0);
+  });
+}
+
+test("legacy outgoing Telegram commands are not revived by an account policy change", async (t) => {
+  const { manager, caseStore } = await fixture(t);
+  manager.config.caseManagement.autoRun = true;
+  caseStore.ingest({ transport: "telegram", direction: "outgoing", sourceId: "test-source",
+    messageId: "old", chatType: "private", chatId: "peer", senderId: "self", text: "previous" });
+  assert.equal(manager.resumePending().queued, 0);
+});
+
+test("turning auto reply off during a run silences progress and final delivery even after re-enabling", async (t) => {
+  const f = await fixture(t, "pad");
+  const caseId = await f.ingest();
+  const run = await f.start(caseId);
+  f.manager.setAutoReply(false);
+  await run.progress("private progress");
+  f.manager.setAutoReply(true);
+  await run.finish();
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.caseStore.drafts(caseId)[0].status, "draft");
+});
 
 test("clear waits for an active task and resets only its continuation and context", async (t) => {
   const f = await fixture(t);

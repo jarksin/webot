@@ -794,15 +794,36 @@ function settingsRailMarkup(sources) {
     </aside>`;
 }
 
-function accountWorkspaceMarkup(source) {
+function connectionBadge(source) {
   const current = sourceStatus(source);
   const tg = isTelegram(source);
-  const connected = Boolean(current?.websocket?.connected || current?.bridge?.connected);
-  const statusBadge = !source.enabled
-    ? badge("已停用")
-    : connected
-      ? badge(tg ? "TG 已连接" : "WS 已连接", "good")
-      : badge(tg ? "TG 未连接" : "WS 未连接", "warn");
+  if (!source.enabled || current?.enabled === false) return badge("已停用");
+  if (current?.websocket?.connected || current?.bridge?.connected) {
+    return badge(tg ? "TG 已连接" : "WS 已连接", "good");
+  }
+  if (current?.bridge?.connectionState === "connecting") return badge("TG 连接中");
+  if (current?.bridge?.connectionState === "reconnecting") return badge("TG 重连中", "warn");
+  return badge(tg ? "TG 未连接" : "WS 未连接", "warn");
+}
+
+function refreshConnections() {
+  if (!settings) return;
+  renderHeaderAccountSwitcher();
+  if (activeView !== "settings") return;
+  const sources = accountSources();
+  for (const item of document.querySelectorAll(".rail-account-item")) {
+    const source = sources[item.dataset.sourceIndex];
+    const live = source && sourceStatus(source);
+    if (!live) continue;
+    const dot = !live.enabled ? "is-disabled" : live.websocket?.connected || live.bridge?.connected ? "is-online" : "is-idle";
+    item.querySelector(".rail-dot").className = `rail-dot ${dot}`;
+  }
+  const target = document.querySelector("#source-connection");
+  if (target && sources[selectedSource]) target.innerHTML = connectionBadge(sources[selectedSource]);
+}
+
+function accountWorkspaceMarkup(source) {
+  const tg = isTelegram(source);
   const agentDoc = accountAgentDocs.get(source.id);
   const agentCustomized = agentDoc?.custom === true;
   const assistantCustomized = Boolean(source.assistant && Object.keys(source.assistant).length);
@@ -826,15 +847,15 @@ function accountWorkspaceMarkup(source) {
         <div class="account-hero-copy">
           <div class="account-hero-title">
             <h2>${escapeHtml(source.displayName || source.id)}</h2>
-            ${statusBadge}
+            <span id="source-connection">${connectionBadge(source)}</span>
           </div>
           <p class="mono">${escapeHtml(accountIdentity(source))} · ${escapeHtml(source.id)}</p>
         </div>
       </div>
       <div class="inline-actions source-actions">
         <button class="button secondary" data-action="toggle-source" title="${source.enabled ? "停用通道" : "启用通道"}"><i data-lucide="power"></i><span>${source.enabled ? "停用通道" : "启用通道"}</span></button>
-        ${tg ? `<button class="button secondary" data-action="reauthorize-telegram"><i data-lucide="refresh-cw"></i><span>重新授权</span></button>` :
-          `<button class="button secondary" data-action="test-source" title="检测连接"><i data-lucide="activity"></i><span>检测连接</span></button>`}
+        <button class="button secondary" data-action="test-source" title="检测连接"><i data-lucide="activity"></i><span>检测连接</span></button>
+        ${tg ? `<button class="button secondary" data-action="reauthorize-telegram" title="重新授权"><i data-lucide="refresh-cw"></i><span>重新授权</span></button>` : ""}
         <button class="button danger icon-only" data-action="delete-source" title="删除账号"><i data-lucide="trash-2"></i></button>
       </div>
     </div>
@@ -1057,6 +1078,9 @@ function accountAssistantTabMarkup(source) {
   const globalCase = settings.caseManagement || {};
   const effectiveMode = sa.mode || globalAssistant.mode || "codex";
   const replyMode = accountReplyModeValue(sa);
+  const override = sourceStatus(source)?.replyOverride;
+  const effective = { ...globalCase, ...sa, ...override };
+  const accountMode = effective.autoRun === false ? "人工回复" : effective.autoSend === false ? "草稿审核" : "AI 自动回复";
   const globalReplyLabel = globalCase.autoRun === false
     ? "仅人工"
     : globalCase.autoSend === false ? "草稿审核" : "AI 自动回复";
@@ -1078,12 +1102,12 @@ function accountAssistantTabMarkup(source) {
       ${testResultHtml}
       <div class="form-grid">
         <div class="field">
-          <label for="source-assistant-reply"><span>自动回复策略</span><small>控制入站消息是否自动触发 AI</small></label>
+          <label for="source-assistant-reply"><span>默认回复策略</span><small>${override ? `聊天页账号设置已覆盖：${accountMode}` : "会话设置优先"}</small></label>
           <select id="source-assistant-reply" data-dirty>
             <option value="" ${replyMode === "" ? "selected" : ""}>继承全局（当前：${escapeHtml(globalReplyLabel)}）</option>
             <option value="auto" ${replyMode === "auto" ? "selected" : ""}>AI 自动回复（生成后直接发送）</option>
             <option value="draft" ${replyMode === "draft" ? "selected" : ""}>AI 生成草稿（人工确认后发送）</option>
-            <option value="manual" ${replyMode === "manual" ? "selected" : ""}>仅人工回复（不自动运行 AI）</option>
+            <option value="manual" ${replyMode === "manual" ? "selected" : ""}>仅人工回复（召唤词仍生成草稿）</option>
           </select>
         </div>
         <div class="field">
@@ -1431,8 +1455,8 @@ function assistantMarkup() {
     </details>
     <div class="section settings-card">
       <div class="section-head"><div><h2>Case 自动化</h2><p>入站先形成 Case，再由 worker 生成 draft</p></div></div>
-      ${toggle("自动发送 AI 回复", "case-auto-send", caseManagement.autoSend !== false, "关闭后保留生成的 draft") }
-      ${toggle("自动运行 Worker", "case-auto-run", caseManagement.autoRun !== false, "新消息进入后自动生成 draft")}
+      ${toggle("自动发送 AI 回复", "case-auto-send", caseManagement.autoSend !== false, "账号默认值，受顶部 Auto Reply 总开关限制") }
+      ${toggle("自动运行 Worker", "case-auto-run", caseManagement.autoRun !== false, "关闭后召唤词仍生成草稿")}
       ${toggle("本人私聊接收中间回复", "case-owner-intermediate-items", caseManagement.ownerIntermediateItems === true, "仅账号自聊和已配置关联账号私聊发送 Codex 中间 item；群聊及其他私聊不发送")}
       <div class="form-grid three">
         ${field("Worker 并发", "case-worker-concurrency", caseManagement.workerConcurrency || 2, { type: "number" })}
@@ -1554,7 +1578,13 @@ function renderHeaderAccountSwitcher() {
     host.innerHTML = "";
     return;
   }
-  const sorted = [...list].sort((a, b) => {
+  const sorted = list.map((account) => {
+    const sources = account.transport === "telegram" ? status?.telegramSources : status?.padSources;
+    const live = sources?.find((source) => source.id === account.id || `${account.transport}:${source.id}` === account.key);
+    if (!live) return account;
+    return { ...account, enabled: live.enabled, connected: Boolean(live.bridge?.connected || live.websocket?.connected),
+      connectionState: live.bridge?.connectionState };
+  }).sort((a, b) => {
     const score = (x) => (x.enabled && x.connected ? 0 : x.enabled ? 1 : 2);
     return score(a) - score(b);
   });
@@ -1562,7 +1592,8 @@ function renderHeaderAccountSwitcher() {
   const current = sorted.find((account) => account.key === activeKey) || sorted[0];
   const markup = `<select class="header-account-select" aria-label="切换 AI 客服账号" title="${escapeHtml(current.name)}">${sorted.map((account) => {
     const kind = account.transport === "telegram" ? "TG" : account.protocol === "qw_pad" || account.product === "wecom" ? "企微" : "微信";
-    const state = !account.enabled ? "已停用" : account.connected ? "在线" : "离线";
+    const state = !account.enabled ? "已停用" : account.connected ? "在线" :
+      account.connectionState === "connecting" ? "连接中" : account.connectionState === "reconnecting" ? "重连中" : "离线";
     return `<option value="${escapeHtml(account.key)}"${account.key === activeKey ? " selected" : ""}>${escapeHtml(account.name)} · ${kind} · ${state}</option>`;
   }).join("")}</select>
     <button type="button" class="button secondary icon-only compact-button" data-account-action="rename" data-account-key="${escapeHtml(current.key)}" title="修改账号名称" aria-label="修改账号名称"><i data-lucide="square-pen"></i></button>
@@ -1599,6 +1630,14 @@ function renderRuntimeIdentity() {
 
 function renderHeaderControls() {
   if (!settings || !workers) return;
+  const enabled = workers.autoReply === true;
+  const toggle = document.querySelector("#auto-reply-toggle");
+  const control = document.querySelector("#auto-reply-control");
+  toggle.checked = enabled;
+  toggle.disabled = typeof workers.autoReply !== "boolean";
+  control.classList.toggle("worker-on", enabled);
+  control.classList.toggle("worker-off", !enabled);
+  document.querySelector("#auto-reply-state").textContent = enabled ? " ON" : " OFF";
   const workerEnabled = !workers.paused;
   const workerToggle = document.querySelector("#worker-toggle");
   const workerControl = document.querySelector("#worker-control");
@@ -1854,9 +1893,9 @@ async function load() {
   accountAgentDirty = false;
   settings.pad ||= { sources: [] };
   settings.pad.sources ||= [];
-  if (!selectedSourceInitialized && settings.pad.sources.length) {
-    const preferred = settings.pad.sources.findIndex((src) => src.enabled && sourceStatus(src)?.websocket?.connected);
-    const enabledIdx = settings.pad.sources.findIndex((src) => src.enabled);
+  if (!selectedSourceInitialized && accountSources().length) {
+    const preferred = accountSources().findIndex((src) => src.enabled && (sourceStatus(src)?.websocket?.connected || sourceStatus(src)?.bridge?.connected));
+    const enabledIdx = accountSources().findIndex((src) => src.enabled);
     selectedSource = preferred >= 0 ? preferred : enabledIdx >= 0 ? enabledIdx : 0;
     selectedSourceInitialized = true;
   }
@@ -2172,14 +2211,26 @@ document.addEventListener("click", async (event) => {
         render();
       }
     } else if (action === "test-source") {
-      readAccountForm();
-      if (dirty) throw new Error("请先保存配置");
-      const result = await api("/api/admin/opt/test", {
-        method: "POST",
-        body: JSON.stringify({ sourceId: settings.pad.sources[selectedSource].id }),
-      });
-      showNotice(result.source.ready ? "连接检测通过" : `连接未就绪：${result.source.lastError || result.source.state}`);
-      status = await api("/api/admin/status");
+      const source = accountSources()[selectedSource];
+      const tg = isTelegram(source);
+      if (!tg && dirty) throw new Error("请先保存配置");
+      const button = event.target.closest("[data-action]");
+      button.disabled = true;
+      button.querySelector("span").textContent = "检测中…";
+      try {
+        const result = await api(tg ? "/api/admin/telegram/test" : "/api/admin/opt/test", {
+          method: "POST", body: JSON.stringify({ sourceId: source.id }),
+        });
+        const probe = result.source;
+        const detail = probe.ready ? `连接检测通过${tg ? ` · ${probe.latencyMs} ms` : ""}` :
+          `连接未就绪：${probe.lastError || probe.state}`;
+        showNotice(`${source.displayName || source.id}：${detail}`, !probe.ready);
+        status = await api("/api/admin/status");
+        refreshConnections();
+      } finally {
+        button.disabled = false;
+        button.querySelector("span").textContent = "检测连接";
+      }
     } else if (action === "directory-search") {
       directorySource = document.querySelector("#directory-source").value;
       directoryType = document.querySelector("#directory-type").value;
@@ -2467,6 +2518,20 @@ document.addEventListener("click", async (event) => {
       const result = await api("/api/admin/workers/discard", { method: "POST" });
       await refreshCases(true);
       showNotice(`已丢弃 ${result.discardedCaseIds.length} 个排队任务`);
+    } else if (action === "auto-reply-toggle") {
+      const enabled = event.target.checked;
+      event.target.disabled = true;
+      try {
+        const result = await api("/api/admin/auto-reply", {
+          method: "POST", body: JSON.stringify({ enabled }),
+          headers: { "X-Webot-Restart-Token": document.querySelector('meta[name="webot-restart-token"]').content },
+        });
+        workers = result.workers;
+        content.querySelector(".chat-frame")?.contentWindow?.postMessage({ type: "webot:refresh-accounts" }, location.origin);
+        showNotice(enabled ? "已恢复按账号和会话策略发送" : "自动回复已关闭，AI 回复将保留为草稿");
+      } finally {
+        renderHeaderControls();
+      }
     } else if (action === "workers-toggle") {
       const paused = !event.target.checked;
       event.target.disabled = true;
@@ -2616,6 +2681,7 @@ async function reloadForRuntimeRevisionChange() {
   const nextStatus = await api("/api/admin/status");
   const revision = String(nextStatus.runtime?.sourceRevision || "");
   status = nextStatus;
+  refreshConnections();
   if (status.workers) {
     workers = status.workers;
     renderHeaderControls();

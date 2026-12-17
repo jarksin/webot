@@ -273,6 +273,13 @@ class Bridge:
         action = str(command.get("action", ""))
         if not command_id:
             raise ValueError("command id is required")
+        if action == "probe":
+            me = await asyncio.wait_for(self.client.get_me(), timeout=8)
+            emit({
+                "type": "response", "id": command_id, "ok": True,
+                "connected": bool(me and me.id == self.self_id and self.client.is_connected()),
+            })
+            return
         if action == "health":
             emit({
                 "type": "response",

@@ -389,7 +389,7 @@ test("owner Pad group summons allow only explicit source-account commands", () =
   };
   for (const text of ["@webot hello", "webot hello", "@Webot\u2005hello"]) {
     assert.deepEqual(acceptedMessage({ ...message, text }, sourceConfig), {
-      accepted: true, text: "hello",
+      accepted: true, explicitSummon: true, text: "hello",
     });
   }
   assert.equal(requesterAccess(message, sourceConfig.policy.ownerSenderIds), "owner");
@@ -470,7 +470,7 @@ test("explicit owner group summons bypass only self-echo filtering and inspect t
   };
   for (const input of [quote, { ...quote, app: { title: "@webot 看看" } }]) {
     assert.deepEqual(acceptedMessage(input, c), {
-      accepted: true, text: "[引用回复] 看看\n引用：原问题",
+      accepted: true, explicitSummon: true, text: "[引用回复] 看看\n引用：原问题",
     });
   }
   for (const input of [
