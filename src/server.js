@@ -67,6 +67,8 @@ export function createServer({
 }) {
   const startedAt = Date.now();
   const restartToken = randomBytes(32).toString("hex");
+  // Binding changes replace the same persisted source list, even across instances.
+  let bindingWrites = Promise.resolve();
   const server = http.createServer(async (request, response) => {
     try {
       const url = new URL(request.url, "http://127.0.0.1");
@@ -123,14 +125,15 @@ export function createServer({
           respond(response, 403, { ok: false, error: "portal admin unauthorized" });
           return;
         }
-        if (request.method === "POST" && url.pathname === "/api/portal-admin/bindings/upsert") {
-          const body = JSON.parse((await readBody(request, 64 * 1024)).toString("utf8"));
-          respond(response, 200, { ok: true, binding: await application.upsertPortalBinding(body) });
-          return;
-        }
-        if (request.method === "POST" && url.pathname === "/api/portal-admin/bindings/remove") {
-          const body = JSON.parse((await readBody(request, 16 * 1024)).toString("utf8"));
-          respond(response, 200, { ok: true, ...(await application.removePortalBinding(body.instanceId)) });
+        const upsert = url.pathname === "/api/portal-admin/bindings/upsert";
+        if (request.method === "POST" && (upsert || url.pathname === "/api/portal-admin/bindings/remove")) {
+          const body = JSON.parse((await readBody(request, (upsert ? 64 : 16) * 1024)).toString("utf8"));
+          const write = bindingWrites.then(() => upsert
+            ? application.upsertPortalBinding(body)
+            : application.removePortalBinding(body.instanceId));
+          bindingWrites = write.catch(() => {});
+          const result = await write;
+          respond(response, 200, upsert ? { ok: true, binding: result } : { ok: true, ...result });
           return;
         }
         if (request.method === "POST" && url.pathname === "/api/portal-admin/trial-backend") {

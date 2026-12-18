@@ -1046,7 +1046,7 @@ export class CaseStore {
                (SELECT d.display_name FROM identity_directory d
                 WHERE d.source_id=s.source_id AND d.entity_id=s.chat_id COLLATE NOCASE AND d.display_name!='' LIMIT 1),
                (SELECT d2.display_name FROM identity_directory d2
-                WHERE d2.entity_id=s.chat_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
+                WHERE ?='' AND d2.entity_id=s.chat_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
                (SELECT sm2.chat_name FROM synced_messages sm2
                 WHERE sm2.source_id=s.source_id AND sm2.conversation_id=s.conversation_id AND sm2.chat_name!='' ORDER BY sm2.timestamp DESC LIMIT 1),
                CASE WHEN s.chat_type='private' THEN (
@@ -1065,7 +1065,7 @@ export class CaseStore {
                (SELECT d.display_name FROM identity_directory d
                 WHERE d.source_id=s.source_id AND d.entity_id=s.sender_id COLLATE NOCASE AND d.display_name!='' LIMIT 1),
                (SELECT d2.display_name FROM identity_directory d2
-                WHERE d2.entity_id=s.sender_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
+                WHERE ?='' AND d2.entity_id=s.sender_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
                ''
              ) AS sender,
              s.direction, ${chatTextSql} AS text,
@@ -1102,6 +1102,7 @@ export class CaseStore {
       ) s WHERE s.position=1
       ORDER BY s.timestamp DESC, s.id
     `).all(
+      protocol, protocol, // Only local views can fall back to names from other sources.
       account.transport, account.selfId, account.selfId, protocol, protocol,
       account.id, account.transport, account.selfId, account.selfId, protocol, protocol,
     ).map((row) => ({ ...row, hasDraft: Boolean(row.hasDraft) }));
@@ -1459,7 +1460,7 @@ export class CaseStore {
                (SELECT d.display_name FROM identity_directory d
                 WHERE d.source_id=s.source_id AND d.entity_id=s.sender_id COLLATE NOCASE AND d.display_name!='' LIMIT 1),
                (SELECT d2.display_name FROM identity_directory d2
-                WHERE d2.entity_id=s.sender_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
+                WHERE ?='' AND d2.entity_id=s.sender_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
                s.sender_id
              ) AS resolved_sender
       FROM synced_messages s
@@ -1474,7 +1475,7 @@ export class CaseStore {
         ))
       ORDER BY s.timestamp DESC, s.id DESC
       LIMIT 51
-    `).all(account.id, conversationId, account.transport, account.selfId, account.selfId,
+    `).all(protocol, account.id, conversationId, account.transport, account.selfId, account.selfId,
       protocol, protocol, until, until, account.id, conversationId).map(syncedMessageRow);
   }
 

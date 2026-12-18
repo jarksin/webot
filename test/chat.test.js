@@ -5,6 +5,7 @@ import { createServer as httpServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { WebSocketServer } from "ws";
 import { WebotApplication } from "../src/application.js";
 import { SettingsStore } from "../src/settings-store.js";
 import { createServer } from "../src/server.js";
@@ -1064,4 +1065,135 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   assert.equal(rem.status, 200);
   const afterRemove = await fetch(`${base}/api/portal-chat/accounts`, { headers: scope });
   assert.equal(afterRemove.status, 403);
+});
+
+test("Portal binds two protocols for one identity independently, including after disable and restart", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-portal-isolation-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  const admin = "admin-fixture-".repeat(3);
+  const selfId = "wxid_shared";
+  const gateway = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(gateway, "listening");
+  const connections = [];
+  gateway.on("connection", (_, req) => connections.push(req.url));
+  const legacy = { id: "old", selfId, enabled: false, accessToken: "archived", apiUrl: "https://old.invalid" };
+  await settingsStore.save({ channels: ["pad"], pad: { sources: [legacy] } });
+  const open = () => new WebotApplication({
+    settingsStore, logger: quiet,
+    env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo", WEBOT_PORTAL_ADMIN_TOKEN: admin },
+    fetchImpl: async () => Response.json({}),
+  });
+  let app = open();
+  await app.initialize();
+  t.after(async () => {
+    await app.stopConnectors();
+    for (const socket of gateway.clients) socket.terminate();
+    gateway.close();
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const base = await listen(createServer({ application: app, logger: quiet }).server, t);
+  const input = (node) => ({
+    instanceId: "identical-prefix-" + node, selfId, product: "personal", displayName: "Support",
+    apiUrl: `https://${node}.invalid/gw/api`,
+    wsUrl: `ws://127.0.0.1:${gateway.address().port}/${node}/gw/ws/${selfId}`,
+    accessToken: node + "-credential", token: node.repeat(32),
+  });
+  const bind = async (body, action = "upsert") => {
+    const res = await fetch(`${base}/api/portal-admin/bindings/${action}`, {
+      method: "POST", headers: { Authorization: `Bearer ${admin}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()).binding;
+  };
+  const mac = input("mac"), pad = input("pad");
+  const [a, b] = await Promise.all([bind(mac), bind(pad)]);
+  assert.notEqual(a.sourceId, b.sourceId);
+  assert.notEqual(a.sourceId, legacy.id);
+  assert.notEqual(b.sourceId, legacy.id);
+  assert.equal(app.config.pad.sources.find((s) => s.id === legacy.id).accessToken, "archived");
+  assert.notEqual(app.accountKnowledgeDir(a.sourceId), app.accountKnowledgeDir(b.sourceId));
+  const scope = (item) => app.portalChatAccount(item.instanceId, item.token, selfId, item.product);
+  assert.throws(() => scope({ ...mac, token: pad.token }), { statusCode: 403 });
+  for (const [item, binding] of [[mac, a], [pad, b]]) {
+    const source = app.transports.pad.source({ sourceId: binding.sourceId });
+    assert.equal(source.accessToken, item.accessToken);
+    assert.equal(source.wsUrl, item.wsUrl);
+    assert.equal(source.apiUrl, item.apiUrl);
+    assert.equal(scope(item).id, source.id);
+    app.caseStore.ingestSyncedMessage({
+      transport: "pad", protocol: "gw", sourceId: source.id, selfId, messageId: "same-id",
+      chatId: "peer", senderId: "peer", conversationId: "private:peer", text: item.instanceId,
+    });
+  }
+  app.caseStore.importDirectory([{
+    sourceId: a.sourceId, entityId: "peer", entityType: "user", displayName: "Mac-only name",
+    searchNames: ["Mac-only name"], origin: "contacts", lastSeen: Date.now(),
+  }]);
+  const history = (item) => app.chats.request("messages", { conversation: "private:peer" }, scope(item));
+  assert.equal((await history(mac)).messages[0].sender, "Mac-only name");
+  assert.equal((await history(pad)).messages[0].sender, "peer");
+  const list = await app.chats.request("conversations", {}, scope(pad));
+  assert.equal(list.conversations[0].text, pad.instanceId);
+  assert.equal(list.conversations[0].name, "");
+  const otherClient = app.padClients.find((c) => c.source.id === b.sourceId);
+  assert.ok(otherClient);
+  await app.startConnectors();
+  await Promise.all(app.padClients.map((client) => once(client.socket, "open", { signal: AbortSignal.timeout(3000) })));
+  assert.deepEqual(connections.sort(), ["/mac/gw/ws/wxid_shared?access_token=mac-credential",
+    "/pad/gw/ws/wxid_shared?access_token=pad-credential"]);
+  const otherSocket = otherClient.socket;
+  await bind(mac, "remove");
+  assert.throws(() => scope(mac), { statusCode: 403 });
+  assert.equal(scope(pad).enabled, true);
+  assert.equal(app.padClients[0], otherClient);
+  assert.equal(otherClient.socket, otherSocket);
+  assert.equal(otherClient.status().connected, true);
+  assert.equal(app.padClients.length, 1);
+  await app.stopConnectors();
+  app.caseStore.close();
+  app = open();
+  await app.initialize();
+  const rebound = await app.upsertPortalBinding({ ...mac, accessToken: "rotated" });
+  assert.equal(rebound.sourceId, a.sourceId);
+  assert.equal(app.transports.pad.source(a).accessToken, "rotated");
+  assert.equal(app.transports.pad.source(b).accessToken, pad.accessToken);
+  assert.deepEqual((await history(mac)).messages.map((m) => m.text), [mac.instanceId]);
+  assert.deepEqual((await history(pad)).messages.map((m) => m.text), [pad.instanceId]);
+});
+
+test("an existing WeCom binding keeps its source when another instance uses the same account", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "webot-portal-legacy-"));
+  const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
+  const first = {
+    instanceId: "old-pad", selfId: "123456789", product: "wecom", token: "legacy".repeat(8),
+    apiUrl: "https://pad.invalid/qw/api", wsUrl: "wss://pad.invalid/qw/ws/123456789", accessToken: "pad",
+  };
+  await settingsStore.save({ channels: ["pad"], pad: { sources: [{
+    id: "old-source", selfId: first.selfId, protocol: "qw_pad", apiUrl: first.apiUrl,
+    wsUrl: first.wsUrl, accessToken: first.accessToken, assistant: { systemPrompt: "pad only" },
+  }] } });
+  const app = new WebotApplication({
+    settingsStore, logger: quiet, env: {
+      WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo",
+      WEBOT_PORTAL_BINDINGS: JSON.stringify([{ ...first, sourceId: "old-source" }]),
+    },
+  });
+  await app.initialize();
+  t.after(async () => {
+    app.caseStore.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const second = { ...first, instanceId: "new-mac", token: "mac".repeat(16),
+    apiUrl: "https://mac.invalid/qw/api", wsUrl: "wss://mac.invalid/qw/ws/123456789", accessToken: "mac" };
+  const other = await app.upsertPortalBinding(second);
+  assert.notEqual(other.sourceId, "old-source");
+  assert.equal(app.transports.pad.source(other).assistant.systemPrompt, undefined);
+  await app.removePortalBinding(first.instanceId);
+  assert.throws(() => app.portalChatAccount(first.instanceId, first.token, first.selfId, first.product), { statusCode: 403 });
+  assert.equal(app.transports.pad.source(other).accessToken, "mac");
+  const restored = await app.upsertPortalBinding(first);
+  assert.equal(restored.sourceId, "old-source");
+  assert.equal(app.transports.pad.source(restored).assistant.systemPrompt, "pad only");
 });

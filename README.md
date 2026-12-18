@@ -233,6 +233,10 @@ entry contains `instanceId`, `sourceId`, `selfId`, `product` (`personal` or
 `trialLimit`, `extraQuota`, and `rechargeUrl` overrides). On Portal, set
 `PORTAL_WEBOT_BINDINGS` with the same instance and token, its Portal `codeId`,
 and Webot's HTTPS `origin`. Colocated deployments can use loopback HTTP.
+Use a distinct source for each Portal instance, including Mac and Pad instances
+of the same account. Managed sources retain their `portalInstanceId` when
+disabled so re-enabling restores that instance's history and settings. Webot
+keeps unassigned legacy sources separate when ownership cannot be established.
 Once bound, the instance's **AI 客服** tab embeds the single-account workspace
 with Antigravity CLI base-model free trial enabled by default
 (`WEBOT_PORTAL_TRIAL_LIMIT`, `WEBOT_PORTAL_TRIAL_MODEL`,

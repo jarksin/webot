@@ -1,4 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { MAX_MODEL_IMAGES } from "./inbound-images.js";
 import { markHydratedFile, MAX_MODEL_FILES } from "./inbound-files.js";
@@ -391,19 +392,22 @@ export class WebotApplication {
     ) {
       throw new Error("Portal 绑定参数无效");
     }
-    const existingBinding = this.portalBindings().find((item) => item.instanceId === instanceId);
+    const bindings = this.portalBindings();
+    const existingBinding = bindings.find((item) => item.instanceId === instanceId);
     const current = this.settingsStore.current();
     const existingSources = Array.isArray(current.pad?.sources) ? [...current.pad.sources] : [];
-    const matchedBySelf = existingSources.find(
-      (item) =>
-        (existingBinding && item.id === existingBinding.sourceId) ||
-        String(item.selfId || "").toLowerCase() === selfId.toLowerCase(),
-    );
-    const sourceId = existingBinding?.sourceId ||
-      matchedBySelf?.id ||
-      `portal-${instanceId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12)}`;
+    // An active legacy binding is authoritative. Disabled instances retain their
+    // owner on the source itself. A matching WeChat ID alone never proves ownership.
+    const prior = existingBinding
+      ? existingSources.find((item) => item.id === existingBinding.sourceId)
+      : existingSources.find((item) => item.portalInstanceId === instanceId);
+    const sourceId = prior?.id || existingBinding?.sourceId || `portal-${randomUUID()}`;
+    if ((prior?.portalInstanceId && prior.portalInstanceId !== instanceId) ||
+        bindings.some((item) => item.sourceId === sourceId && item.instanceId !== instanceId)) {
+      throw new Error("Portal 消息源已绑定其他实例");
+    }
     const defaultKbDir = this.accountKnowledgeDir(sourceId);
-    const baseSource = matchedBySelf || {
+    const baseSource = prior || {
       id: sourceId,
       displayName,
       selfId,
@@ -435,6 +439,7 @@ export class WebotApplication {
     const nextSource = {
       ...baseSource,
       id: sourceId,
+      portalInstanceId: instanceId,
       protocol: product === "wecom" ? "qw_pad" : "gw",
       displayName,
       selfId,
@@ -450,8 +455,8 @@ export class WebotApplication {
         ...(baseSource.knowledgeBase || {}),
       },
     };
-    const nextSources = matchedBySelf
-      ? existingSources.map((item) => (item.id === matchedBySelf.id ? nextSource : item))
+    const nextSources = prior
+      ? existingSources.map((item) => (item.id === sourceId ? nextSource : item))
       : [...existingSources, nextSource];
     const channels = [...new Set([...(current.channels || [...this.config.channels]), "pad"])];
     const nextDynamic = this.dynamicPortalBindings().filter((item) => item.instanceId !== instanceId);
@@ -463,36 +468,42 @@ export class WebotApplication {
       token,
       ...(input.trialLimit != null ? { trialLimit: Number(input.trialLimit) } : {}),
     });
-    this.caseStore.setRuntimeSetting("portal_dynamic_bindings", JSON.stringify(nextDynamic));
-    await this.updateSettings({
-      channels,
-      pad: {
-        ...(current.pad || {}),
-        sources: nextSources,
-      },
-    });
+    await this.savePortalSources(nextDynamic, { channels, pad: { ...current.pad, sources: nextSources } });
     return { instanceId, sourceId, selfId, product, enabled: true };
+  }
+
+  async savePortalSources(bindings, settings) {
+    const previous = this.caseStore.runtimeSetting("portal_dynamic_bindings", "[]");
+    this.caseStore.setRuntimeSetting("portal_dynamic_bindings", JSON.stringify(bindings));
+    try {
+      await this.updateSettings(settings);
+    } catch (error) {
+      this.caseStore.setRuntimeSetting("portal_dynamic_bindings", previous);
+      throw error;
+    }
   }
 
   async removePortalBinding(instanceId) {
     const id = String(instanceId || "").trim();
     if (!id) throw new Error("missing instanceId");
-    const existing = this.portalBindings().find((item) => item.instanceId === id);
+    const bindings = this.portalBindings();
+    const existing = bindings.find((item) => item.instanceId === id);
     const nextDynamic = this.dynamicPortalBindings().filter((item) => item.instanceId !== id);
-    this.caseStore.setRuntimeSetting("portal_dynamic_bindings", JSON.stringify(nextDynamic));
-    if (existing?.sourceId) {
-      const current = this.settingsStore.current();
-      const sources = Array.isArray(current.pad?.sources) ? current.pad.sources : [];
-      if (sources.some((source) => source.id === existing.sourceId)) {
-        await this.updateSettings({
-          pad: {
-            ...(current.pad || {}),
-            sources: sources.map((source) =>
-              source.id === existing.sourceId ? { ...source, enabled: false } : source,
-            ),
-          },
-        });
-      }
+    const current = this.settingsStore.current();
+    const sources = current.pad?.sources || [];
+    const target = sources.find((source) => source.id === existing?.sourceId);
+    if (target && (!target.portalInstanceId || target.portalInstanceId === id) &&
+        !bindings.some((item) => item.instanceId !== id && item.sourceId === target.id)) {
+      await this.savePortalSources(nextDynamic, {
+        pad: {
+          ...current.pad,
+          sources: sources.map((source) =>
+            source === target ? { ...source, portalInstanceId: id, enabled: false } : source,
+          ),
+        },
+      });
+    } else {
+      this.caseStore.setRuntimeSetting("portal_dynamic_bindings", JSON.stringify(nextDynamic));
     }
     return { instanceId: id, removed: true };
   }
@@ -598,10 +609,15 @@ export class WebotApplication {
   }
 
   portalChatAccount(instanceId, token, selfId, product) {
-    const binding = this.portalBindings().find((item) => item.instanceId === instanceId);
+    const bindings = this.portalBindings();
+    const binding = bindings.find((item) => item.instanceId === instanceId);
     if (!binding || !validChatToken(binding.token, token)) throw chatError(403, "Webot 绑定无效");
     const account = this.chats.account("pad", binding.sourceId);
-    if (!account?.selfId || account.selfId.toLowerCase() !== String(binding.selfId).toLowerCase() ||
+    const source = this.config.pad.sources.find((item) => item.id === binding.sourceId);
+    if (source?.enabled === false) throw chatError(403, "Webot 账号已停用");
+    if (bindings.some((item) => item !== binding && item.sourceId === binding.sourceId) ||
+      (source?.portalInstanceId && source.portalInstanceId !== instanceId) ||
+      !account?.selfId || account.selfId.toLowerCase() !== String(binding.selfId).toLowerCase() ||
       account.selfId.toLowerCase() !== String(selfId).toLowerCase() ||
       binding.product !== product || !["personal", "wecom"].includes(product) ||
       account.protocol !== (product === "wecom" ? "qw_pad" : "gw")) {
@@ -657,7 +673,15 @@ export class WebotApplication {
     const queued = this.caseManager?.paused()
       ? this.caseManager.queue.map((caseId) => ({ caseId, force: this.caseManager.forced.has(caseId) }))
       : [];
-    await this.stopConnectors();
+    // Changing one instance should not tear down unrelated Pad sockets.
+    const retained = new Map();
+    if (nextConfig.channels.has("pad")) {
+      for (const client of this.padClients) {
+        const next = nextConfig.pad.sources.find((source) => source.id === client.source.id);
+        if (next?.enabled && isDeepStrictEqual(next, client.source)) retained.set(next.id, client);
+      }
+    }
+    await this.stopConnectors(retained);
     this.config = nextConfig;
     if (!this.caseStore) {
       this.caseStore = new CaseStore(
@@ -761,7 +785,7 @@ export class WebotApplication {
           )
           .map(
             (source) =>
-              new PadWebSocketClient(
+              retained.get(source.id) || new PadWebSocketClient(
                 source,
                 source,
                 (message) => this.receive(message),
@@ -1001,7 +1025,7 @@ export class WebotApplication {
   async startConnectors() {
     this.connectorsStarted = true;
     this.knowledgeBase.start();
-    for (const client of this.padClients) client.start();
+    for (const client of this.padClients) if (client.stopped !== false) client.start();
     for (const client of this.telegramClients) client.start();
     const recovered = this.caseManager.resumePending();
     if (recovered.queued) {
@@ -1009,11 +1033,11 @@ export class WebotApplication {
     }
   }
 
-  async stopConnectors() {
+  async stopConnectors(retained = new Map()) {
     clearTimeout(this.settingsApplyTimer);
     this.settingsApplyTimer = null;
     this.knowledgeBase?.stop();
-    for (const client of this.padClients) client.stop();
+    for (const client of this.padClients) if (!retained.has(client.source.id)) client.stop();
     for (const client of this.telegramClients) client.stop();
     this.padClients = [];
     this.telegramClients = [];

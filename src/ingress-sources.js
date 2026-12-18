@@ -61,6 +61,7 @@ function normalizeSourceKnowledgeBase(value) {
 export function normalizeSource(value, env, defaults) {
   const id = String(value.id || value.source_id || "").trim();
   const selfId = String(value.self_wxid || value.selfId || "").trim();
+  const portalInstanceId = String(value.portalInstanceId || "").trim();
   if (!/^[A-Za-z0-9._-]+$/.test(id)) {
     throw new Error(`invalid Pad source id: ${id || "<empty>"}`);
   }
@@ -81,7 +82,7 @@ export function normalizeSource(value, env, defaults) {
     ? fs.readFileSync(path.resolve(accessTokenFile), "utf8").trim()
     : "";
   const defaultAccessToken =
-    selfId.toLowerCase() === String(defaults.selfId || "").trim().toLowerCase()
+    !portalInstanceId && selfId.toLowerCase() === String(defaults.selfId || "").trim().toLowerCase()
       ? String(defaults.accessToken || "").trim()
       : "";
   const accessToken =
@@ -91,6 +92,7 @@ export function normalizeSource(value, env, defaults) {
     defaultAccessToken;
   return {
     id,
+    ...(portalInstanceId ? { portalInstanceId } : {}),
     displayName: String(value.display_name || value.displayName || id).trim(),
     protocol: value.protocol === "qw_pad" || (!value.protocol &&
       /\/qw(?:\/|$)/i.test(String(value.api_url || value.apiUrl || defaults.apiUrl || "")))
@@ -221,15 +223,20 @@ export function loadPadSources(env, defaults, configuredSources) {
 function validateSources(sources) {
   const ids = new Set();
   const accounts = new Set();
+  const instances = new Set();
   for (const source of sources) {
     const id = source.id.toLowerCase();
     const account = source.selfId.toLowerCase();
     if (ids.has(id)) throw new Error(`duplicate Pad source id: ${source.id}`);
-    if (accounts.has(account)) {
+    if (source.portalInstanceId) {
+      if (instances.has(source.portalInstanceId)) throw new Error("duplicate Portal instance");
+      instances.add(source.portalInstanceId);
+    } else if (accounts.has(account)) {
       throw new Error(`duplicate Pad source self_wxid: ${source.selfId}`);
+    } else {
+      accounts.add(account);
     }
     ids.add(id);
-    accounts.add(account);
   }
   return sources;
 }

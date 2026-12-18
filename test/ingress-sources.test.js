@@ -157,3 +157,16 @@ test("an explicitly configured source token takes precedence over its token file
   assert.equal(config.pad.sources[0].accessToken, "inline-token");
   assert.equal(config.pad.sources[0].credentialSource, "inline");
 });
+
+test("duplicate identities still require separate Portal instances with their own credentials", () => {
+  const first = { id: "one", selfId: "bot" };
+  const second = { id: "two", selfId: "BOT" };
+  const load = (sources) => loadConfig({ WEBOT_SELF_WXID: "bot", WEBOT_PAD_ACCESS_TOKEN: "local" },
+    { pad: { sources } });
+  assert.throws(() => load([first, second]), /duplicate Pad source self_wxid/);
+  const managed = { ...second, portalInstanceId: "instance" };
+  assert.throws(() => load([{ ...first, portalInstanceId: "instance" }, managed]), /duplicate Portal instance/);
+  const { pad } = load([first, managed]);
+  assert.equal(pad.sources[0].accessToken, "local");
+  assert.equal(pad.sources[1].accessToken, "");
+});

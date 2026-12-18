@@ -152,6 +152,7 @@ export function serializeConfig(config) {
       requireWriteConfirmation: config.pad.requireWriteConfirmation,
       sources: config.pad.sources.map((source) => ({
         id: source.id,
+        ...(source.portalInstanceId ? { portalInstanceId: source.portalInstanceId } : {}),
         displayName: source.displayName,
         protocol: source.protocol,
         selfId: source.selfId,
