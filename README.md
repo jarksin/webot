@@ -245,6 +245,15 @@ introduction in the serving Webot workspace's **AGENTS.md**. Portal prompts
 and the effective document support `「账号昵称」` and `{{firstReply}}` (true until
 a reply has been sent in that conversation). Edit the trial exhaustion notice
 in the Portal admin AI backend settings.
+
+Portal trigger settings follow the same conversation, account and user order.
+The default accepts private messages and requires a mention or summon word
+in groups. Customer service mode also accepts ordinary messages in all or
+selected service groups. Other groups still require a mention or summon.
+Service group IDs are independent of allowlists. Summon mode honors any
+configured allowlist, while allowlist-only mode accepts no messages when the
+list is empty. Blocks and ignored group members take priority in every mode.
+Friend requests and red packets have separate account controls.
 Once bound, the instance's **AI 客服** tab embeds the single-account workspace
 with Antigravity CLI base-model free trial enabled by default
 (`WEBOT_PORTAL_TRIAL_LIMIT`, `WEBOT_PORTAL_TRIAL_MODEL`,

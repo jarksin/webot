@@ -88,6 +88,25 @@ export function avatarText(title) {
   return chars.slice(0, 2).join("").toUpperCase();
 }
 
+export const portalTriggers = {
+  default: ["全局自动回复", "私聊全部回复。群聊需 @ 机器人或以召唤词开头。忽略白名单。"],
+  all: ["自动客服模式", "私聊全部回复，客服群无需 @ 或召唤词。忽略白名单。"],
+  summon: ["召唤词触发", "需 @ 机器人或以召唤词开头。有白名单时仅名单内可触发。"],
+  allowlist: ["仅白名单触发", "名单内无需召唤，名单为空时不触发。"],
+};
+
+export function portalTriggerSelect(value, inherited) {
+  const select = el("select", { name: "triggerMode", className: "input" },
+    el("option", { value: "", text: inherited }),
+    ...Object.entries(portalTriggers).map(([value, [text]]) => el("option", { value, text })),
+  );
+  if (value === "keyword" || value === "mention") {
+    select.append(el("option", { value, text: value === "keyword" ? "原设置 · 仅触发词" : "原设置 · 仅 @ 或称呼" }));
+  }
+  select.value = value || "";
+  return select;
+}
+
 export function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props || {})) {

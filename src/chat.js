@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { directoryEntriesFromContacts, isDirectoryContactId } from "./contact-directory.js";
 import { createProvider } from "./providers.js";
-import { groupTriggerMode, TRIGGER_MODES } from "./group-policy.js";
+import { groupTriggerMode, PORTAL_TRIGGER_MODES, TRIGGER_MODES } from "./group-policy.js";
 import { trialProviderConfig } from "./portal-trial.js";
 
 const ALL_MODES = ["codex", "antigravity", "openai-compatible", "webhook", "echo"];
 const PORTAL_MODES = ["antigravity", "openai-compatible"];
-const TRIGGER_LABELS = { all: "全部消息", mention: "仅 @ 或机器人称呼", keyword: "仅触发词" };
+const PORTAL_TRIGGERS = { triggerMode: "default" };
+const TRIGGER_LABELS = { default: "全局自动回复", all: "全部消息", summon: "召唤词触发", allowlist: "仅白名单触发", mention: "仅 @ 或机器人称呼", keyword: "仅触发词" };
 const NICKNAME_PROBE_COOLDOWN_MS = 10 * 60_000;
 
 export function parseArticleMessage(text, sourceLabel = "") {
@@ -27,6 +28,17 @@ export function parseArticleMessage(text, sourceLabel = "") {
 export function chatError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
 }
+
+const parseStringList = (val) => Array.isArray(val)
+  ? [...new Set(val.map((item) => String(item || "").trim()).filter(Boolean))]
+  : [...new Set(String(val || "").split(/[,，;；\n]+/).map((item) => item.trim()).filter(Boolean))];
+const parseTriggerKeywords = (value) => {
+  const keywords = parseStringList(value);
+  if (keywords.length > 50 || keywords.some((item) => item.length > 100)) {
+    throw chatError(400, "触发词数量或长度超出限制");
+  }
+  return keywords;
+};
 
 export function chatSettingKey(account, conversation = "") {
   return `chat:${JSON.stringify([account.transport, account.id, account.selfId, conversation])}`;
@@ -196,16 +208,24 @@ export class ChatWorkspace {
     if (operation === "read") {
       const { autoRun, autoSend } = this.app.config.caseManagement;
       const replyMode = !autoRun ? "manual" : autoSend ? "auto" : "draft";
-      return { settings: this.portalDefaults(userId) || { replyMode, systemPrompt: "" } };
+      return { settings: { ...PORTAL_TRIGGERS, replyMode, systemPrompt: "", ...this.portalDefaults(userId) } };
     }
     if (operation === "save") {
       if (!["auto", "draft", "manual"].includes(settings?.replyMode) ||
           typeof settings.systemPrompt !== "string" || settings.systemPrompt.length > 12000) {
         throw chatError(400, "全局配置无效");
       }
-      this.app.caseStore.setRuntimeSetting(`portal-defaults:${userId}`, JSON.stringify({
-        replyMode: settings.replyMode, systemPrompt: settings.systemPrompt.trim(),
-      }));
+      const defaults = { replyMode: settings.replyMode, systemPrompt: settings.systemPrompt.trim() };
+      if (settings.triggerMode) {
+        if (!PORTAL_TRIGGER_MODES.includes(settings.triggerMode)) throw chatError(400, "触发规则无效");
+        defaults.triggerMode = settings.triggerMode;
+      }
+      if (settings.triggerKeywords) defaults.triggerKeywords = parseTriggerKeywords(settings.triggerKeywords);
+      if (settings.serviceChatIds) defaults.serviceChatIds = parseStringList(settings.serviceChatIds);
+      for (const key of ["allowedSenderIds", "allowedChatIds", "blockedSenderIds", "blockedChatIds"]) {
+        if (settings[key]) defaults[key] = parseStringList(settings[key]);
+      }
+      this.app.caseStore.setRuntimeSetting(`portal-defaults:${userId}`, JSON.stringify(defaults));
     } else if (operation !== "sync") throw chatError(400, "未知全局配置操作");
     const bindings = this.app.portalBindings();
     for (const profile of profiles) {
@@ -222,11 +242,23 @@ export class ChatWorkspace {
     if (!binding) return {};
     const { userId } = this.portalProfile(binding);
     const saved = this.portalDefaults(userId);
-    if (!saved) return {};
+    const source = this.app.padSourceFor(this.app.config, account.id);
+    // Preserve older custom admission rules until the user chooses a trigger.
+    const defaults = source?.portalInstanceId && source.ignoreAllowlist && !source.keywordOnly
+      ? PORTAL_TRIGGERS : {};
+    if (!saved) return defaults;
     return {
+      ...defaults,
       autoRun: saved.replyMode !== "manual",
       autoSend: saved.replyMode === "auto",
       ...(saved.systemPrompt ? { systemPrompt: saved.systemPrompt } : {}),
+      ...(saved.triggerMode ? { triggerMode: saved.triggerMode } : {}),
+      ...(saved.triggerKeywords?.length ? { triggerKeywords: saved.triggerKeywords } : {}),
+      ...(saved.serviceChatIds?.length ? { serviceChatIds: saved.serviceChatIds } : {}),
+      globalLists: {
+        allowedSenderIds: saved.allowedSenderIds, allowedChatIds: saved.allowedChatIds,
+        blockedSenderIds: saved.blockedSenderIds, blockedChatIds: saved.blockedChatIds,
+      },
     };
   }
 
@@ -297,8 +329,22 @@ export class ChatWorkspace {
       ...this.sourceAssistant(account),
       ...(binding ? this.portalAssistant(account) : {}),
       ...this.overrides(account),
-      ...(conversation ? this.overrides(account, conversation) : {}),
     };
+    if (conversation) {
+      if (binding && conversation.startsWith("group:")) {
+        const prefix = `group:${account.id}:`;
+        const groupId = conversation.slice(conversation.startsWith(prefix) ? prefix.length : "group:".length);
+        const group = this.app.padSourceFor(this.app.config, account.id)?.groupPolicies?.[groupId];
+        if (groupTriggerMode(group)) {
+          delete values.triggerMode;
+          delete values.triggerKeywords;
+        }
+      }
+      const local = this.overrides(account, conversation);
+      Object.assign(values, local);
+      // Selecting customer service directly in a group explicitly enrolls that group.
+      if (local.triggerMode === "all") delete values.serviceChatIds;
+    }
     if (values.mode === "antigravity" && !values.model && values.agyModel) {
       values.model = values.agyModel;
     }
@@ -874,16 +920,6 @@ export class ChatWorkspace {
       const existing = this.overrides(account, conversation);
       const groupOnly = Object.hasOwn(change, "groupTriggerRules") && Object.keys(change).length === 1;
       const settings = groupOnly ? { ...existing } : {};
-      const parseStringList = (val) => Array.isArray(val)
-        ? [...new Set(val.map((item) => String(item || "").trim()).filter(Boolean))]
-        : [...new Set(String(val || "").split(/[,;\n]+/).map((item) => item.trim()).filter(Boolean))];
-      const parseTriggerKeywords = (value) => {
-        const keywords = parseStringList(value);
-        if (keywords.length > 50 || keywords.some((item) => item.length > 100)) {
-          throw chatError(400, "触发词数量或长度超出限制");
-        }
-        return keywords;
-      };
       let sourcePatch = null;
       let groupTriggerPatch = null;
       let agentPolicyUpdate;
@@ -938,9 +974,19 @@ export class ChatWorkspace {
           settings[key] = value;
         } else if (conversation && key === "autoReceiveRedPackets" && typeof value === "boolean") {
           settings.autoReceiveRedPackets = value;
-        } else if (conversation && key === "triggerMode" && TRIGGER_MODES.includes(value)) {
+        } else if (scopedAccount && !conversation && key === "serviceChatIds" &&
+            Array.isArray(value) && value.every((id) => typeof id === "string")) {
+          settings.serviceChatIds = parseStringList(value);
+        } else if (scopedAccount && isGroupConv && key === "ignoredSenderIds" &&
+            (typeof value === "string" || Array.isArray(value) && value.every((id) => typeof id === "string"))) {
+          const ignored = parseStringList(value);
+          if (ignored.length) settings.ignoredSenderIds = ignored;
+        } else if (scopedAccount && conversation && key === "listStatus" && ["allowed", "blocked"].includes(value)) {
+          settings.listStatus = value;
+        } else if (key === "triggerMode" && (scopedAccount && PORTAL_TRIGGER_MODES.includes(value) ||
+            conversation && TRIGGER_MODES.includes(value))) {
           settings.triggerMode = value;
-        } else if (conversation && key === "triggerKeywords" && (typeof value === "string" || Array.isArray(value))) {
+        } else if ((conversation || scopedAccount) && key === "triggerKeywords" && (typeof value === "string" || Array.isArray(value))) {
           const keywords = parseTriggerKeywords(value);
           if (keywords.length) settings.triggerKeywords = keywords;
         } else if (!conversation && key === "llmBaseUrl" && typeof value === "string" && value.length <= 1000) {
@@ -958,7 +1004,7 @@ export class ChatWorkspace {
         delete settings.triggerMode;
         if (groupTriggerPatch.triggerMode !== "keyword") groupTriggerPatch.triggerKeywords = [];
       }
-      if (conversation && settings.triggerMode !== "keyword") {
+      if (conversation && !["keyword", "summon", "default"].includes(settings.triggerMode)) {
         delete settings.triggerKeywords;
       }
       // Preserve previously stored account-level API key unless explicitly cleared or replaced.
@@ -1045,6 +1091,7 @@ export class ChatWorkspace {
       const { assistant } = this.app.config;
       const trial = this.trialStatus(account, binding);
       const sourceDefaults = this.sourceAssistant(account);
+      const { globalLists, serviceChatIds, ...globalAssistant } = scopedAccount ? this.portalAssistant(account) : {};
       const source = account.transport === "pad"
         ? this.app.padSourceFor(this.app.config, account.id)
         : account.transport === "telegram"
@@ -1084,7 +1131,11 @@ export class ChatWorkspace {
       }
       const groupPolicy = isGroupConv ? source?.groupPolicies?.[groupId] : undefined;
       const groupMode = groupTriggerMode(groupPolicy);
-      const defaultTriggerMode = groupMode || (source?.keywordOnly ? "keyword" : "");
+      const parent = conversation ? this.effective(account, "", undefined, binding) : eff;
+      const outsideService = isGroupConv && parent.triggerMode === "all" && parent.serviceChatIds?.length &&
+        !parent.serviceChatIds.some((id) => id.toLowerCase() === groupId.toLowerCase());
+      const defaultTriggerMode = groupMode || (outsideService ? "default" : parent.triggerMode) ||
+        (source?.keywordOnly ? "keyword" : "");
       const accountTriggerLabel = source?.keywordOnly
         ? "仅触发词"
         : isGroupConv
@@ -1092,7 +1143,7 @@ export class ChatWorkspace {
           : source?.ignoreAllowlist
             ? "全部私聊消息"
             : account.transport === "pad" ? "普通消息（限准入私聊）" : "账号默认规则";
-      const accountTriggerKeywords = [
+      const accountTriggerKeywords = parent.triggerKeywords || [
         ...(source?.triggerKeywords?.size ? source.triggerKeywords : this.app.config.policy.groupTriggers),
       ];
       return {
@@ -1108,9 +1159,13 @@ export class ChatWorkspace {
           llmApiKeySource: eff.llmApiKey ? "account" : !binding && assistant.llmApiKey ? "global" : "none",
           llmApiKeyMask: eff.llmApiKey ? maskSecret(eff.llmApiKey) : "",
           ...(conversation ? {
-            triggerMode: eff.triggerMode || defaultTriggerMode,
+            triggerMode: overrides.triggerMode || defaultTriggerMode,
             triggerKeywords: (eff.triggerMode ? eff.triggerKeywords : groupPolicy?.triggerKeywords) || accountTriggerKeywords,
-            accountTriggerLabel: TRIGGER_LABELS[groupMode] || accountTriggerLabel,
+            accountTriggerLabel: scopedAccount && !groupMode && defaultTriggerMode === "all" ? "自动客服模式"
+              : TRIGGER_LABELS[defaultTriggerMode] || accountTriggerLabel,
+            inheritedTriggerMode: defaultTriggerMode,
+            accountAutoRun: parent.autoRun,
+            accountAutoSend: parent.autoSend,
             triggerDefaultSource: groupMode ? "group" : "account",
             accountTriggerKeywords,
             groupHasMentionOnlySenders: Boolean(groupPolicy?.mentionOnlySenderIds?.length),
@@ -1125,7 +1180,10 @@ export class ChatWorkspace {
           ...(scopedAccount ? {
             autoRun: sourceDefaults.autoRun ?? this.app.config.caseManagement.autoRun,
             autoSend: sourceDefaults.autoSend ?? this.app.config.caseManagement.autoSend,
-            ...this.portalAssistant(account),
+            ...globalAssistant,
+            serviceGroupCount: serviceChatIds?.length || 0,
+            hasGlobalAllowlist: Boolean(globalLists?.allowedSenderIds?.length || globalLists?.allowedChatIds?.length),
+            hasGlobalBlocklist: Boolean(globalLists?.blockedSenderIds?.length || globalLists?.blockedChatIds?.length),
           } : {}),
           mode: binding ? "antigravity" : assistant.mode,
           llmBaseUrl: assistant.llmBaseUrl,

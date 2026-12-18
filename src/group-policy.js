@@ -1,5 +1,6 @@
 // Group-specific behavior is installation configuration, never message metadata.
 export const TRIGGER_MODES = ["all", "mention", "keyword"];
+export const PORTAL_TRIGGER_MODES = ["default", "all", "summon", "allowlist"];
 
 export function groupTriggerMode(policy) {
   return policy?.triggerMode || (policy?.listenAll ? "all" : "");

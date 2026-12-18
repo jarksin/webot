@@ -1,6 +1,8 @@
 import {
   aiStateMeta,
   channelBadge,
+  portalTriggerSelect,
+  portalTriggers,
   el,
   icon,
   MODE_META,
@@ -414,6 +416,35 @@ export function renderAccountSettingsView(container, {
     );
     return { input, row };
   };
+  const inherited = portalTriggers[globalDefaults.triggerMode]?.[0] || "原准入规则";
+  const trigger = portalTriggerSelect(overrides.triggerMode, `跟随全局配置（${inherited}）`);
+  const triggerHint = el("p", { className: "settings-note" });
+  const serviceScope = el("select", { name: "serviceScope", className: "input" },
+    el("option", { value: "inherit", text: globalDefaults.serviceGroupCount
+      ? `跟随全局配置（${globalDefaults.serviceGroupCount} 个客服群）` : "跟随全局配置（全部群聊）" }),
+    el("option", { value: "all", text: "全部群聊" }),
+    el("option", { value: "selected", text: "指定客服群" }),
+  );
+  serviceScope.value = overrides.serviceChatIds?.length ? "selected" : overrides.serviceChatIds ? "all" : "inherit";
+  const serviceIds = el("textarea", {
+    name: "serviceChatIds", className: "input textarea", rows: 3,
+    value: (overrides.serviceChatIds || []).join("\n"), placeholder: "每行一个客服群 ID",
+  });
+  const serviceRow = el("div", { className: "form-row" },
+    el("label", { text: "客服群范围" }), serviceScope, serviceIds,
+    el("small", { text: "客服群名单独立于白名单。未选中的群仍需 @ 或召唤词。" }),
+  );
+  function describeTrigger() {
+    const mode = trigger.value || globalDefaults.triggerMode;
+    const selected = portalTriggers[mode];
+    serviceRow.hidden = mode !== "all";
+    serviceIds.hidden = serviceScope.value !== "selected";
+    serviceIds.required = !serviceRow.hidden && !serviceIds.hidden;
+    triggerHint.textContent = (selected?.[1] || "保留当前账号的准入设置。") + " 黑名单始终拦截。";
+  }
+  trigger.addEventListener("change", describeTrigger);
+  serviceScope.addEventListener("change", describeTrigger);
+  describeTrigger();
   const ruleIgnoreAllowlist = makeSwitch(
     "跳过私聊和群聊白名单",
     "消息可从白名单外进入触发判断，黑名单仍生效。",
@@ -449,8 +480,8 @@ export function renderAccountSettingsView(container, {
     : null;
   const triggersInput = el("input", {
     className: "input",
-    value: (rules?.triggerKeywords || []).join(", "),
-    placeholder: "例如：客服, 咨询, 报价, webot（逗号分隔）",
+    value: ((scoped ? overrides.triggerKeywords : rules?.triggerKeywords) || []).join(", "),
+    placeholder: scoped ? `沿用：${(globalDefaults.triggerKeywords || rules?.triggerKeywords || []).join(", ")}` : "例如：客服, 咨询, 报价, webot（逗号分隔）",
   });
   const botNamesInput = el("input", {
     className: "input",
@@ -613,14 +644,28 @@ export function renderAccountSettingsView(container, {
       if (clearApiKey) change.clearLlmApiKey = true;
     }
     if (rules) {
+      if (scoped) {
+        change.triggerMode = trigger.value || null;
+        const ids = serviceIds.value.split(/[,，;；\n]+/).map((id) => id.trim()).filter(Boolean);
+        if (serviceIds.required && !ids.length) {
+          feedbackEl.className = "settings-feedback is-error";
+          feedbackEl.textContent = "请至少填写一个客服群 ID。";
+          return;
+        }
+        change.serviceChatIds = serviceScope.value === "inherit" ? null :
+          serviceScope.value === "all" ? [] : ids.length ? ids : null;
+        change.triggerKeywords = triggersInput.value.trim() || null;
+      }
       change.rules = {
-        ignoreAllowlist: ruleIgnoreAllowlist.input.checked,
-        groupMentionAnywhere: ruleGroupMention.input.checked,
-        keywordOnly: ruleKeywordOnly.input.checked,
-        allowlistOnly: ruleAllowlistOnly.input.checked,
+        ...(!scoped ? {
+          ignoreAllowlist: ruleIgnoreAllowlist.input.checked,
+          groupMentionAnywhere: ruleGroupMention.input.checked,
+          keywordOnly: ruleKeywordOnly.input.checked,
+          allowlistOnly: ruleAllowlistOnly.input.checked,
+          triggerKeywords: triggersInput.value,
+        } : {}),
         autoAcceptFriends: ruleAutoFriends.input.checked,
         ...(ruleAutoRedPackets ? { autoReceiveRedPackets: ruleAutoRedPackets.input.checked } : {}),
-        triggerKeywords: triggersInput.value,
         botNames: botNamesInput.value,
         allowedSenderIds: allowedSendersInput.value,
         allowedChatIds: allowedGroupsInput.value,
@@ -731,29 +776,25 @@ export function renderAccountSettingsView(container, {
         el(
           "div",
           { className: "settings-section-head" },
-          el("h2", { text: "3. 消息准入与默认触发" }),
-          el("p", { text: "白名单决定哪些消息进入触发判断。单个群的触发方式和成员过滤在群会话设置中配置。" }),
+          el("h2", { text: "3. 触发规则" }),
+          scoped ? null : el("p", { text: "白名单决定哪些消息进入触发判断。单个群的触发方式和成员过滤在群会话设置中配置。" }),
         ),
-        el(
-          "div",
-          { className: "rules-switch-grid" },
-          ruleIgnoreAllowlist.row,
-          ruleGroupMention.row,
-          ruleAllowlistOnly.row,
-          ruleAutoFriends.row,
-          ruleAutoRedPackets?.row || null,
+        scoped ? el("div", { className: "form-row" }, trigger, triggerHint, serviceRow) : el("div", { className: "rules-switch-grid" },
+          ruleIgnoreAllowlist.row, ruleGroupMention.row, ruleAllowlistOnly.row, ruleKeywordOnly.row,
         ),
-        el("div", { className: "rules-switch-grid" }, ruleKeywordOnly.row),
         el(
           "div",
           { className: "form-grid two" },
-          el("div", { className: "form-row" }, el("label", { text: "群聊/私聊触发词" }), triggersInput),
-          el("div", { className: "form-row" }, el("label", { text: "机器人称呼（被叫到自动触发）" }), botNamesInput),
+          el("div", { className: "form-row" }, el("label", { text: "召唤词（多个词用逗号分隔）" }), triggersInput),
+          el("div", { className: "form-row" }, el("label", { text: "机器人称呼" }), botNamesInput),
         ),
         el(
           "details",
           { className: "rules-advanced-fold" },
           el("summary", { text: "白名单与黑名单" }),
+          scoped ? el("p", { className: "settings-note", text: "账号名单和全局名单合并。黑名单优先，单个会话不能绕过。" +
+            (globalDefaults.hasGlobalAllowlist ? " 已有全局白名单。" : "") +
+            (globalDefaults.hasGlobalBlocklist ? " 已有全局黑名单。" : "") }) : null,
           el(
             "div",
             { className: "form-grid two rules-advanced-body" },
@@ -846,6 +887,20 @@ export function renderAccountSettingsView(container, {
         kbNotesList,
       )
       : null,
+    rules ? el("section", { className: "settings-section" },
+      el("div", { className: "settings-section-head" },
+        el("h2", { text: "附加功能" }),
+        el("p", { text: "单独设置，不影响 AI 消息触发规则。" }),
+      ),
+      el("div", { className: "rules-switch-grid" }, ruleAutoFriends.row, ruleAutoRedPackets?.row),
+      scoped ? el("div", { className: "rule-switch-row" },
+        el("span", { className: "rule-switch-copy" },
+          el("strong", { text: "自动 @所有人机器人" }),
+          el("small", { text: "由脚本执行，不调用 AI。暂未开放，可联系平台定制。" }),
+        ),
+        el("span", { className: "pill", text: "可定制" }),
+      ) : null,
+    ) : null,
   );
 
   container.replaceChildren(el("div", { className: "settings-scroll" }, form));

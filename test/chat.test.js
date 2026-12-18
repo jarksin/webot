@@ -957,7 +957,7 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   });
   assert.equal((await defaults("alpha", null, bindingToken)).status, 403);
   assert.equal((await defaults("alpha", { replyMode: "invalid", systemPrompt: "" })).status, 400);
-  const preset = { replyMode: "auto", systemPrompt: "" };
+  const preset = { replyMode: "auto", systemPrompt: "", triggerMode: "default" };
   assert.deepEqual((await (await defaults("alpha")).json()).settings, preset);
   const account = app.chats.account("pad", (await upsert.json()).binding.sourceId);
   const current = () => app.chats.effective(account);
@@ -988,6 +988,60 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   assert.deepEqual(texts, ["原样回复", "原样回复", "原样回复"]);
   assert.deepEqual(prompts.map((p) => p.match(/称呼=「秋秋」，首次=(true|false)/)?.[1]), ["true", "false", "true"]);
   assert.equal((await app.chats.request("workers", {}, account)).quotaNotice, "请联系平台增加额度");
+  const group = "group:room";
+  assert.equal(current().triggerMode, "default");
+  assert.equal(app.chats.effective(account, group).triggerMode, "default");
+  const customized = {
+    ...preset, triggerMode: "all", serviceChatIds: ["room"],
+    triggerKeywords: ["报价"], allowedSenderIds: ["alice"], blockedSenderIds: ["blocked"],
+  };
+  assert.equal((await defaults("alpha", customized)).status, 200);
+  assert.equal(current().triggerMode, "all");
+  assert.equal(app.chats.effective(account, group).triggerMode, "all");
+  const writeRules = async (change, conversation = "") => {
+    const response = await fetch(routeForSettings, {
+      method: "PUT", headers: { ...scope, "Content-Type": "application/json" },
+      body: JSON.stringify({ change, conversation }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const routeForSettings = `${base}/api/portal-chat/settings`;
+  const outside = "group:another";
+  assert.equal((await writeRules({}, outside)).effective.triggerMode, "default");
+  const service = await writeRules({ ignoredSenderIds: "bot1，bot2" }, group);
+  assert.equal(service.effective.triggerMode, "all");
+  assert.deepEqual(service.overrides.ignoredSenderIds, ["bot1", "bot2"]);
+  assert.deepEqual(app.chats.effective(account, group).ignoredSenderIds, ["bot1", "bot2"]);
+  assert.equal(app.chats.effective(account, outside).ignoredSenderIds, undefined);
+  await writeRules({ triggerMode: "all" }, outside);
+  assert.equal(app.chats.effective(account, outside).serviceChatIds, undefined);
+  await writeRules({ triggerMode: null }, outside);
+  await writeRules({ serviceChatIds: ["another"] });
+  assert.equal((await writeRules({}, group)).effective.triggerMode, "default");
+  assert.equal((await writeRules({}, outside)).effective.triggerMode, "all");
+  await writeRules({ serviceChatIds: [] });
+  assert.equal((await writeRules({}, group)).effective.triggerMode, "all");
+  const accountForm = await writeRules({
+    triggerMode: "default", triggerKeywords: "售后",
+  });
+  assert.equal(accountForm.globalDefaults.triggerMode, "all");
+  assert.equal(accountForm.globalDefaults.serviceGroupCount, 1);
+  assert.equal(accountForm.globalDefaults.serviceChatIds, undefined);
+  assert.equal(accountForm.globalDefaults.hasGlobalBlocklist, true);
+  assert.equal(accountForm.globalDefaults.globalLists, undefined);
+  assert.equal(current().triggerMode, "default");
+  const conv = await writeRules({ triggerMode: "allowlist", listStatus: "allowed" }, group);
+  assert.equal(conv.effective.accountTriggerLabel, "全局自动回复");
+  assert.equal(app.chats.effective(account, group).triggerMode, "allowlist");
+  assert.equal(app.chats.effective(account, group).listStatus, "allowed");
+  assert.equal(app.chats.effective(account, "group:another").triggerMode, "default");
+  assert.deepEqual(app.chats.effective(account, "group:another").triggerKeywords, ["售后"]);
+  await writeRules({ triggerMode: null, listStatus: null }, group);
+  assert.equal(app.chats.effective(account, group).triggerMode, "default");
+  await writeRules({ triggerMode: null });
+  assert.equal(app.chats.effective(account, group).triggerMode, "all");
+  assert.deepEqual(current().triggerKeywords, ["报价"]);
   const manual = { replyMode: "manual", systemPrompt: "我是「账号昵称」的助理" };
   assert.equal((await defaults("alpha", manual)).status, 200);
   assert.deepEqual((await (await defaults("beta")).json()).settings, preset);

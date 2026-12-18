@@ -1,4 +1,4 @@
-import { aiStateMeta, copyText, el, icon, makeAvatar, MODE_META } from "./utils.js";
+import { aiStateMeta, portalTriggers, portalTriggerSelect, copyText, el, icon, makeAvatar, MODE_META } from "./utils.js";
 
 export function renderConversationDrawer(container, {
   open,
@@ -33,10 +33,11 @@ export function renderConversationDrawer(container, {
 
   const form = el("form", { className: "drawer-form" });
 
+  const parentMode = !(eff.accountAutoRun ?? eff.autoRun) ? "manual" : (eff.accountAutoSend ?? eff.autoSend) ? "auto" : "draft";
   const replyModeSelect = el(
     "select",
     { name: "replyMode", className: "input" },
-    el("option", { value: "inherit", text: `继承账号默认（${aiStateMeta(!eff.autoRun ? "manual" : eff.autoSend ? "auto" : "draft").label}）` }),
+    el("option", { value: "inherit", text: `继承账号默认（${aiStateMeta(parentMode).label}）` }),
     el("option", { value: "auto", text: "AI 自动回复（自动生成并发送）" }),
     el("option", { value: "draft", text: "AI 草稿审核（生成后人工确认）" }),
     el("option", { value: "manual", text: "人工接管（召唤词仍生成草稿）" }),
@@ -50,7 +51,9 @@ export function renderConversationDrawer(container, {
       ? `沿用账号默认（${groupRules.accountTriggerLabel}）`
       : `沿用${triggerDefault}（${eff.accountTriggerLabel || "默认"}）`,
   });
-  const triggerModeSelect = el(
+  const triggerModeSelect = scoped
+    ? portalTriggerSelect(ov.triggerMode, inheritTriggerOption.textContent)
+    : el(
     "select",
     { name: "triggerMode", className: "input" },
     inheritTriggerOption,
@@ -60,6 +63,24 @@ export function renderConversationDrawer(container, {
   );
   const initialTriggerMode = ov.triggerMode || (editingGroupRules ? groupRules.triggerMode : "");
   triggerModeSelect.value = initialTriggerMode;
+  const membership = el("select", { name: "listStatus", className: "input" },
+    el("option", { value: "", text: "沿用全局和账号名单" }),
+    el("option", { value: "allowed", text: "加入本会话白名单" }),
+    el("option", { value: "blocked", text: "屏蔽此会话" }),
+  );
+  membership.value = ov.listStatus || "";
+  const ignored = scoped && isGroup ? el("textarea", {
+    className: "input textarea", name: "ignoredSenderIds", rows: 3,
+    placeholder: "每行一个群成员 ID", value: (ov.ignoredSenderIds || []).join("\n"),
+  }) : null;
+  const needsWords = () => ["keyword", "summon"].includes(triggerModeSelect.value) ||
+    (triggerModeSelect.value === "default" && isGroup);
+  const triggerHint = el("span", { className: "drawer-field-note" });
+  function describeTrigger() {
+    const selected = portalTriggers[triggerModeSelect.value || eff.inheritedTriggerMode];
+    triggerHint.textContent = (selected?.[1] || "") + " 黑名单始终拦截。";
+  }
+  describeTrigger();
   const initialKeywords = (ov.triggerMode ? ov.triggerKeywords : editingGroupRules ? groupRules.triggerKeywords : [])?.join(", ") || "";
 
   const accountKwHint = Array.isArray(eff.accountTriggerKeywords) && eff.accountTriggerKeywords.length
@@ -74,13 +95,14 @@ export function renderConversationDrawer(container, {
   });
   const triggerKeywordsField = el(
     "div",
-    { className: "drawer-field drawer-sub-field", hidden: triggerModeSelect.value !== "keyword" },
+    { className: "drawer-field drawer-sub-field", hidden: !needsWords() },
     el("label", { text: "会话专属触发词（可选）" }),
     triggerKeywordsInput,
     el("span", { className: "drawer-field-note", text: "多个触发词用逗号或换行分隔，留空则沿用账号触发词。" }),
   );
   triggerModeSelect.addEventListener("change", () => {
-    triggerKeywordsField.hidden = triggerModeSelect.value !== "keyword";
+    triggerKeywordsField.hidden = !needsWords();
+    describeTrigger();
   });
 
   let groupRulesSection = null;
@@ -179,7 +201,9 @@ export function renderConversationDrawer(container, {
       autoRun: replyMode === "inherit" ? null : replyMode !== "manual",
       autoSend: replyMode === "inherit" || replyMode === "manual" ? null : replyMode === "auto",
       triggerMode,
-      triggerKeywords: triggerMode === "keyword" ? (editingGroupRules ? ov.triggerKeywords || null : triggerKeywords || null) : null,
+      ...(scoped ? { listStatus: membership.value || null } : {}),
+      ...(ignored ? { ignoredSenderIds: ignored.value.trim() || null } : {}),
+      triggerKeywords: needsWords() ? (editingGroupRules ? ov.triggerKeywords || null : triggerKeywords || null) : null,
       ...(supportsRedPackets ? {
         autoReceiveRedPackets: redPacket === "on" ? true : redPacket === "off" ? false : null,
       } : {}),
@@ -230,6 +254,7 @@ export function renderConversationDrawer(container, {
         { className: "drawer-field" },
         el("label", { text: isGroup ? "群聊触发方式" : "私聊触发方式" }),
         triggerModeSelect,
+        scoped ? triggerHint : null,
         editingGroupRules ? el("span", {
           className: "drawer-field-note",
           text: "优先级：会话配置 > 账号配置 > 全局配置。选择全部消息后无需 @；下方本群消息过滤仍生效。",
@@ -239,10 +264,18 @@ export function renderConversationDrawer(container, {
           : null,
       ),
       triggerKeywordsField,
-      redPacketSelect
-        ? el("div", { className: "drawer-field" }, el("label", { text: "自动抢红包" }), redPacketSelect)
-        : null,
+      ignored ? el("div", { className: "drawer-field" },
+        el("label", { text: "本群忽略的人" }), ignored,
+        el("span", { className: "drawer-field-note", text: "这些成员即使 @ 机器人或使用召唤词也不会触发回复。仅对本群生效。" }),
+      ) : null,
+      scoped ? el("div", { className: "drawer-field" },
+        el("label", { text: "会话名单" }), membership,
+      ) : null,
     ),
+    redPacketSelect ? el("div", { className: "drawer-group" },
+      el("div", { className: "drawer-group-title", text: "附加功能" }),
+      el("div", { className: "drawer-field" }, el("label", { text: "自动领取红包" }), redPacketSelect),
+    ) : null,
     ...(groupRulesSection ? [groupRulesSection] : []),
     el(
       "div",

@@ -1011,6 +1011,64 @@ test("proactive group replies require both explicit room and sender opt-in", () 
   assert.equal(own.retainGroupContext, true);
 });
 
+test("Portal triggers merge lists, enforce blocks and keep whitelists distinct from summoning", () => {
+  const cfg = loadConfig({}, {
+    pad: { sources: [{ id: "main", selfId: "bot", botNames: ["助手"], triggerKeywords: ["客服"],
+      blockedSenderIds: ["banned"], blockedChatIds: ["denied"], ignoreAllowlist: true }] },
+  });
+  const source = cfg.pad.sources[0];
+  const message = { transport: "pad", sourceId: "main", selfId: "bot", chatType: "private",
+    chatId: "alice", senderId: "alice", direction: "incoming", text: "你好", mentions: [] };
+  const group = { chatType: "group", chatId: "room" };
+  const accept = (triggerMode, fields = {}, settings = {}) =>
+    acceptedMessage({ ...message, ...fields }, cfg, { triggerMode, ...settings }).accepted;
+  const call = { text: "客服 帮我" };
+  assert.equal(accept("all"), true);
+  assert.equal(accept("default"), true);
+  assert.equal(accept("default", group), false);
+  assert.equal(accept("default", { ...group, mentions: ["bot"] }), true);
+  assert.equal(accept("default", { ...group, ...call }), true);
+  assert.equal(accept("all", group), true);
+  const service = { serviceChatIds: ["room"], globalLists: { allowedChatIds: ["ordinary"] } };
+  assert.equal(accept("all", group, service), true);
+  assert.equal(accept("all", { ...group, chatId: "ordinary" }, service), false);
+  assert.equal(accept("all", { ...group, chatId: "ordinary", mentions: ["bot"] }, service), true);
+  assert.equal(accept("all", {}, service), true);
+  assert.equal(accept("allowlist", group, service), false);
+  assert.equal(accept("allowlist", { ...group, chatId: "ordinary" }, service), true);
+  assert.equal(accept("summon"), false);
+  assert.equal(accept("summon", call), true);
+  assert.equal(accept("summon", { ...group, mentions: ["bot"] }), true);
+  assert.equal(accept("summon", { ...group, text: "助手 你好" }), false);
+  assert.equal(accept("summon", { ...group, text: "咨询 报价" }, { triggerKeywords: ["咨询"] }), true);
+  assert.equal(accept("summon", call, { triggerKeywords: ["咨询"] }), false);
+  assert.equal(accept("allowlist"), false);
+  assert.equal(accept("allowlist", group), false);
+  assert.equal(accept("allowlist", group, { listStatus: "allowed" }), true);
+  source.allowedSenderIds.add("other");
+  assert.equal(accept("all"), true);
+  assert.equal(accept("default", { ...group, ...call }), true);
+  assert.equal(accept("all", group), true);
+  assert.equal(accept("summon", call), false);
+  assert.equal(accept("summon", { ...group, mentions: ["bot"] }), false);
+  assert.equal(accept("allowlist", { senderId: "other" }), true);
+  const globalLists = { allowedSenderIds: ["ALICE"], allowedChatIds: ["room"],
+    blockedSenderIds: ["excluded"], blockedChatIds: ["restricted"] };
+  assert.equal(accept("allowlist", group, { globalLists }), true);
+  assert.equal(accept("summon", group, { globalLists }), false);
+  assert.equal(accept("summon", call, { globalLists }), true);
+  for (const mode of ["default", "all", "summon", "allowlist"]) {
+    const prefs = { globalLists, listStatus: "allowed" };
+    assert.equal(accept(mode, { ...group, ...call, mentions: ["bot"] },
+      { ...prefs, ignoredSenderIds: ["ALICE"] }), false);
+    for (const blocked of [{ senderId: "banned" }, { senderId: "excluded" },
+      { ...group, chatId: "restricted" }, { ...group, chatId: "denied" }]) {
+      assert.equal(accept(mode, { ...call, ...blocked }, prefs), false);
+    }
+    assert.equal(accept(mode, call, { listStatus: "blocked" }), false);
+  }
+});
+
 test("conversation-level triggerMode and triggerKeywords override account rules without bypassing blocks", () => {
   const cfg = loadConfig({}, {
     pad: {

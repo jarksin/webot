@@ -1,7 +1,7 @@
 import { sourceForMessage } from "./ingress-sources.js";
 import { telegramSourceForMessage } from "./telegram-sources.js";
 import { xianyuMessageDecision } from "./xianyu-sources.js";
-import { groupPolicyForMessage, groupTriggerMode, isAcknowledgement, TRIGGER_MODES } from "./group-policy.js";
+import { groupPolicyForMessage, groupTriggerMode, isAcknowledgement, PORTAL_TRIGGER_MODES, TRIGGER_MODES } from "./group-policy.js";
 
 function has(set, value) {
   return value && set.has(String(value));
@@ -142,12 +142,15 @@ export function acceptedMessage(message, config, chatSettings = null) {
     : message.transport === "telegram"
       ? telegramSourceForMessage(config, message)
       : null;
-  const triggerOverride = TRIGGER_MODES.includes(chatSettings?.triggerMode)
+  const triggerOverride = TRIGGER_MODES.includes(chatSettings?.triggerMode) ||
+      (message.transport === "pad" && PORTAL_TRIGGER_MODES.includes(chatSettings?.triggerMode))
     ? chatSettings.triggerMode
     : "";
   const groupPolicy = groupPolicyForMessage(config, message);
   // Both storage forms are conversation overrides: resolve them before account/global admission.
-  const triggerMode = triggerOverride || groupTriggerMode(groupPolicy);
+  const outsideService = triggerOverride === "all" && message.chatType === "group" &&
+    chatSettings.serviceChatIds?.length && !hasCaseInsensitive(chatSettings.serviceChatIds, message.chatId);
+  const triggerMode = outsideService ? "default" : triggerOverride || groupTriggerMode(groupPolicy);
   const customKeywords = triggerOverride ? chatSettings.triggerKeywords : groupPolicy?.triggerKeywords;
   const overrideKeywords = Array.isArray(customKeywords)
     ? new Set(customKeywords.map((item) => String(item || "").trim()).filter(Boolean))
@@ -155,7 +158,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
   const botNames = source?.botNames?.size
     ? source.botNames
     : config.identity.botNames;
-  const triggerKeywords = triggerMode === "keyword" && overrideKeywords?.size
+  const triggerKeywords = ["keyword", "summon", "default"].includes(triggerMode) && overrideKeywords?.size
     ? overrideKeywords
     : source?.triggerKeywords?.size
       ? source.triggerKeywords
@@ -176,11 +179,12 @@ export function acceptedMessage(message, config, chatSettings = null) {
       String(source.selfId).trim().toLowerCase() &&
     hasCaseInsensitive(config.policy.ownerSenderIds, message.senderId) &&
     summonPrefix;
+  if (message.chatType === "group" && !outgoingPadGroupCommand &&
+      (hasCaseInsensitive(groupPolicy?.ignoredSenderIds, message.senderId) ||
+       hasCaseInsensitive(chatSettings?.ignoredSenderIds, message.senderId))) {
+    return { accepted: false, reason: "group-sender-ignored" };
+  }
   if (groupPolicy) {
-    if (hasCaseInsensitive(groupPolicy.ignoredSenderIds, message.senderId) &&
-        !outgoingPadGroupCommand) {
-      return { accepted: false, reason: "group-sender-ignored" };
-    }
     if (groupPolicy.ignoreAcknowledgements && isAcknowledgement(
       stripMessageTrigger(message, triggerKeywords, botNames),
     ) && !message.attachments?.length && !message.reference) {
@@ -265,6 +269,13 @@ export function acceptedMessage(message, config, chatSettings = null) {
   if (has(config.policy.blockedSenderIds, message.senderId)) {
     return { accepted: false, reason: "blocked" };
   }
+  const lists = chatSettings?.globalLists;
+  if (chatSettings?.listStatus === "blocked" || hasCaseInsensitive(lists?.blockedChatIds, message.chatId)) {
+    return { accepted: false, reason: "chat-blocked" };
+  }
+  if (hasCaseInsensitive(lists?.blockedSenderIds, message.senderId)) {
+    return { accepted: false, reason: "sender-blocked" };
+  }
   if (source?.strictPolicy) {
     if (hasCaseInsensitive(source.blockedChatIds, message.chatId)) {
       return { accepted: false, reason: "chat-blocked" };
@@ -335,6 +346,20 @@ export function acceptedMessage(message, config, chatSettings = null) {
     return { accepted: false, reason: "sender-not-allowed" };
   }
 
+  if (triggerMode === "allowlist" || triggerMode === "summon") {
+    const group = message.chatType === "group";
+    const id = group || message.direction === "outgoing" ? message.chatId : message.senderId;
+    const key = group ? "allowedChatIds" : "allowedSenderIds";
+    const listed = chatSettings?.listStatus === "allowed" ||
+      hasCaseInsensitive(source?.[key], id) || hasCaseInsensitive(lists?.[key], id) ||
+      (!group && hasCaseInsensitive(source?.privateNicknameAllowlist, message.senderName));
+    const hasList = source?.allowedSenderIds?.size || source?.allowedChatIds?.size ||
+      source?.privateNicknameAllowlist?.size || lists?.allowedSenderIds?.length || lists?.allowedChatIds?.length;
+    if (!listed && (triggerMode === "allowlist" || hasList)) {
+      return { accepted: false, reason: group ? "chat-not-allowed" : "sender-not-allowed" };
+    }
+  }
+
   // Retain non-triggering contributions only after source/chat access checks.
   if (groupPolicy &&
       hasCaseInsensitive(groupPolicy.mentionOnlySenderIds, message.senderId) &&
@@ -352,7 +377,15 @@ export function acceptedMessage(message, config, chatSettings = null) {
     message.exactSelfChat === true &&
     source?.allowSelf === true &&
     source?.selfChatWithoutPrefix === true;
-  if (triggerMode === "mention") {
+  const needsSummon = triggerMode === "summon" || triggerMode === "default" && message.chatType === "group";
+  if (needsSummon) {
+    if (!mentioned && !hasBotNamePrefix(commandText, triggerKeywords)) {
+      return {
+        accepted: false, reason: `${message.chatType}-not-triggered`,
+        ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
+      };
+    }
+  } else if (triggerMode === "mention") {
     const triggerText = message.chatType === "private" || outgoingPadGroupCommand
       ? commandText
       : message.text.trim();
@@ -374,7 +407,7 @@ export function acceptedMessage(message, config, chatSettings = null) {
         ...(message.chatType === "group" ? { retainGroupContext: true } : {}),
       };
     }
-  } else if (triggerMode !== "all") {
+  } else if (!PORTAL_TRIGGER_MODES.includes(triggerMode)) {
     if (source?.keywordOnly && !selfChatWithoutPrefix) {
       const triggerText = message.chatType === "private" || outgoingPadGroupCommand
         ? commandText
@@ -416,7 +449,8 @@ export function acceptedMessage(message, config, chatSettings = null) {
   return {
     accepted: true,
     text: stripMessageTrigger(message, triggerKeywords, botNames),
-    ...(summonPrefix && ["pad", "telegram"].includes(message.transport) ? { explicitSummon: true } : {}),
+    ...((summonPrefix || needsSummon && mentioned) &&
+      ["pad", "telegram"].includes(message.transport) ? { explicitSummon: true } : {}),
   };
 }
 

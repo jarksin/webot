@@ -19,8 +19,10 @@ export async function handlePadAutoAction(message, { config, caseStore, transpor
   const source = config.pad.sources.find((item) => item.id === message.sourceId);
   const sender = message.messageType === 37
     ? message.friendRequest?.from_user_name || message.senderId : message.senderId;
-  if (!source?.enabled || source.blockedSenderIds.has(sender) ||
-      source.blockedChatIds.has(message.chatId)) return null;
+  const lists = chatSettings?.globalLists;
+  if (!source?.enabled || source.blockedSenderIds.has(sender) || source.blockedChatIds.has(message.chatId) ||
+      chatSettings?.listStatus === "blocked" || lists?.blockedSenderIds?.includes(sender) ||
+      lists?.blockedChatIds?.includes(message.chatId)) return null;
   const friend = message.messageType === 37 && source.autoAcceptFriends;
   const autoReceiveRedPackets = typeof chatSettings?.autoReceiveRedPackets === "boolean"
     ? chatSettings.autoReceiveRedPackets
