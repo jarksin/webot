@@ -474,7 +474,7 @@ export class ChatWorkspace {
           const article = isOfficial ? parseArticleMessage(row.text, sender) : null;
           return {
             id: row.id,
-            text: row.text,
+            text: row.display_text ?? row.text,
             at: row.timestamp,
             direction: row.direction,
             sender,

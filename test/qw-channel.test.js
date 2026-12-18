@@ -168,3 +168,46 @@ test("a scoped replay store leaves other live workers untouched", async (t) => {
     replay.close();
   }
 });
+
+test("QW chat hides app notices before paging and labels unsupported content only in chat", async (t) => {
+  const directory = await temporary(t);
+  const app = new WebotApplication({
+    env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo" },
+    settingsStore: new SettingsStore(path.join(directory, "settings.json")),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  await app.initialize();
+  t.after(() => app.caseStore.close());
+  const account = { ...source, transport: "pad", product: "wecom", protocol: "qw_pad" };
+  let id = 0;
+  function capture(kind, extra, legacy = false) {
+    const [message] = normalizePadEnvelope(frame({
+      id: String(++id), created_at: Math.floor(Date.now() / 1000) - 100 + id, kind, content: "", ...extra,
+    }), source);
+    if (legacy) delete message.qwConversationType;
+    app.caseStore.ingestSyncedMessage(message);
+    return message;
+  }
+  const notice = capture("raw", { sender_id: "10219" }, true);
+  capture("text_card", { sender_id: "10067" }, true);
+  const peer = capture("raw", { sender_id: "12345" }, true);
+  const group = capture("emotion", { is_group: true, sender_id: "10219" }, true);
+  const card = capture("text_card", {
+    sender_id: "10067", text_card: { title: "标题", description: "说明", url: "private-url" },
+  });
+  for (let i = 0; i < 52; i++) capture("raw", { sender_id: "10067", conversation_type: 3 });
+  const { conversations } = await app.chats.request("conversations", {}, account);
+  assert.deepEqual(conversations.map((item) => item.text), ["标题\n说明", "[表情]", "[暂不支持的企微消息]"]);
+  const history = (message) => app.chats.request("messages", {
+    conversation: message.conversationId, allowEmpty: true,
+  }, account);
+  assert.deepEqual((await history(notice)).messages, []);
+  assert.equal((await history(peer)).messages[0].text, "[暂不支持的企微消息]");
+  assert.equal((await history(group)).messages[0].text, "[表情]");
+  const page = await history(card);
+  assert.equal(page.more, false);
+  assert.deepEqual(page.messages.map((item) => item.text), ["标题\n说明"]);
+  assert.equal(app.caseStore.syncedMessageByMessageId(source.id, notice.messageId).text, "");
+  assert.equal(card.text, "");
+  assert.equal((await app.padSenderClassifier.classify(card)).reason, "unsupported-message-type");
+});

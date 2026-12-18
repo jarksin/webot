@@ -20,6 +20,37 @@ import {
 import { isDirectoryContactId } from "./contact-directory.js";
 import { ANTIGRAVITY_QUOTA_MESSAGE } from "./antigravity-provider.js";
 
+// Older captures omitted the QW conversation type. Only suppress empty incoming
+// notices from known app accounts in those rows, never arbitrary numeric peers.
+const visibleChatSql = `NOT (
+  text LIKE '<msg>%<op id=%' OR text LIKE '<?xml%<sysmsg%' OR text LIKE '<sysmsg%'
+  OR (json_extract(metadata_json, '$.protocol') IS 'qw_pad' AND chat_type='private'
+    AND direction='incoming' AND (
+      json_extract(metadata_json, '$.qwConversationType') IS 3
+      OR (json_extract(metadata_json, '$.qwConversationType') IS NULL
+        AND chat_id IN ('10011', '10060', '10067', '10219')
+        AND text='' AND attachments_json='[]'
+        AND COALESCE(json_extract(metadata_json, '$.messageKind'), '') IN ('raw', 'text_card'))
+    ))
+)`;
+
+// Only the chat views get labels. Captures and AI inputs retain their original text.
+const chatTextSql = `CASE WHEN s.text='' AND s.attachments_json='[]'
+  AND json_extract(s.metadata_json, '$.protocol')='qw_pad'
+  THEN CASE json_extract(s.metadata_json, '$.messageKind')
+    WHEN 'text_card' THEN COALESCE(NULLIF(json_extract(s.metadata_json, '$.qwCardText'), ''), '[文本卡片]')
+    WHEN 'emotion' THEN '[表情]'
+    WHEN 'image' THEN '[图片]'
+    WHEN 'voice' THEN '[语音]'
+    WHEN 'video' THEN '[视频]'
+    WHEN 'file' THEN '[文件]'
+    WHEN 'link' THEN '[链接]'
+    WHEN 'location' THEN '[位置]'
+    WHEN 'business_card' THEN '[名片]'
+    WHEN 'miniapp' THEN '[小程序]'
+    ELSE '[暂不支持的企微消息]'
+  END ELSE s.text END`;
+
 function json(value, fallback = null) {
   try {
     return JSON.parse(String(value || ""));
@@ -1006,7 +1037,6 @@ export class CaseStore {
   }
 
   chatConversations(account, protocol) {
-    const noiseSql = `NOT (text LIKE '<msg>%<op id=%' OR text LIKE '<?xml%<sysmsg%' OR text LIKE '<sysmsg%')`;
     const officialSql = `(LOWER(chat_id) LIKE 'gh_%' OR LOWER(chat_id) IN ('officialaccounts', 'brandsessionholder'))`;
     const systemNoiseSql = `LOWER(chat_id) IN ('newsapp', 'weixin', 'fmessage', 'qqmail', 'qmessage', 'tmessage', 'floatbottle', 'shakeapp', 'lbsapp', 'masssendapp', 'medianote', 'blogapp', 'feedsapp', 'voip', 'voipapp', 'notification_messages', 'helper_entry', 'weixinreminder')`;
     const regular = this.db.prepare(`
@@ -1038,7 +1068,7 @@ export class CaseStore {
                 WHERE d2.entity_id=s.sender_id COLLATE NOCASE AND d2.display_name!='' ORDER BY d2.last_seen DESC LIMIT 1),
                ''
              ) AS sender,
-             s.direction, s.text,
+             s.direction, ${chatTextSql} AS text,
              s.timestamp AS at,
              COALESCE(json_extract(s.metadata_json, '$.outboundOrigin'), '') AS origin,
              COALESCE(json_extract(s.attachments_json, '$[0].kind'), '') AS attachmentKind,
@@ -1066,7 +1096,7 @@ export class CaseStore {
           AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
           AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
           AND chat_type IN ('private', 'group') AND chat_id!=''
-          AND ${noiseSql}
+          AND ${visibleChatSql}
           AND NOT ${officialSql}
           AND NOT ${systemNoiseSql}
       ) s WHERE s.position=1
@@ -1086,7 +1116,7 @@ export class CaseStore {
         AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
         AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
         AND ${officialSql}
-        AND ${noiseSql}
+        AND ${visibleChatSql}
     `).get(account.id, account.transport, account.selfId, account.selfId, protocol, protocol);
 
     if (official && Number(official.articleCount || 0) > 0) {
@@ -1097,7 +1127,7 @@ export class CaseStore {
           AND (?='' OR LOWER(json_extract(metadata_json, '$.selfId'))=LOWER(?))
           AND (?='' OR COALESCE(json_extract(metadata_json, '$.protocol'), 'gw')=?)
           AND ${officialSql}
-          AND ${noiseSql}
+          AND ${visibleChatSql}
         ORDER BY timestamp DESC, id DESC
         LIMIT 1
       `).get(account.id, account.transport, account.selfId, account.selfId, protocol, protocol);
@@ -1396,7 +1426,6 @@ export class CaseStore {
 
   chatMessages(account, conversationId, protocol, before) {
     const until = Number(before) || 0;
-    const noiseSql = `NOT (text LIKE '<msg>%<op id=%' OR text LIKE '<?xml%<sysmsg%' OR text LIKE '<sysmsg%')`;
     const officialSql = `(LOWER(chat_id) LIKE 'gh_%' OR LOWER(chat_id) IN ('officialaccounts', 'brandsessionholder'))`;
     if (conversationId === "official:subscriptions") {
       return this.db.prepare(`
@@ -1413,7 +1442,7 @@ export class CaseStore {
           AND (?='' OR LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?))
           AND (?='' OR COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?)
           AND ${officialSql}
-          AND ${noiseSql}
+          AND ${visibleChatSql}
           AND (?=0 OR (s.timestamp, s.id)<(
             SELECT timestamp, id FROM synced_messages
             WHERE id=? AND source_id=?
@@ -1424,7 +1453,7 @@ export class CaseStore {
         protocol, protocol, until, until, account.id).map(syncedMessageRow);
     }
     return this.db.prepare(`
-      SELECT s.*,
+      SELECT s.*, ${chatTextSql} AS display_text,
              COALESCE(
                NULLIF(s.sender_name, ''),
                (SELECT d.display_name FROM identity_directory d
@@ -1438,7 +1467,7 @@ export class CaseStore {
         AND json_extract(s.metadata_json, '$.transport')=?
         AND (?='' OR LOWER(json_extract(s.metadata_json, '$.selfId'))=LOWER(?))
         AND (?='' OR COALESCE(json_extract(s.metadata_json, '$.protocol'), 'gw')=?)
-        AND ${noiseSql}
+        AND ${visibleChatSql}
         AND (?=0 OR (s.timestamp, s.id)<(
           SELECT timestamp, id FROM synced_messages
           WHERE id=? AND source_id=? AND conversation_id=?

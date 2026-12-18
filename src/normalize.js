@@ -742,7 +742,15 @@ function normalizePadMessage(message, sourceValue, protocol = "") {
 
   return {
     transport: "pad",
-    ...(qw ? { protocol, messageKind: String(message.kind || "") } : {}),
+    ...(qw ? {
+      protocol,
+      messageKind: String(message.kind || ""),
+      qwConversationType: message.conversation_type ?? 0,
+      ...(message.kind === "text_card" ? {
+        qwCardText: [message.text_card?.title, message.text_card?.description]
+          .filter((part) => typeof part === "string" && part.trim()).join("\n"),
+      } : {}),
+    } : {}),
     sourceId: source.id,
     sourceName: source.displayName,
     messageType: Number.isInteger(messageType) ? messageType : null,
