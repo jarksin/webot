@@ -197,6 +197,25 @@ test("a deferred console reload keeps its exact candidate revision pinned", asyn
   assert.equal(submitted.expected_source_revision, waiting.revision);
 });
 
+test("a deferred launchd reload does not label a changed checkout with the pinned revision", async () => {
+  let idle = false;
+  let poll, failure;
+  const activator = createSourceActivator({
+    env: {}, idle: () => idle,
+    candidate: async ({ includeCurrent }) => {
+      assert.equal(includeCurrent, true);
+      return { version: "0.6.44", revision: (idle ? "b" : "a").repeat(40) };
+    },
+    schedule(callback) { poll = callback; return {}; },
+    launchdReload: () => assert.fail("stale candidate"),
+    onDeferredResult(_context, _result, error) { failure = error; },
+  });
+  assert.equal((await activator.restartFromConsole({})).pending, true);
+  idle = true;
+  await poll();
+  assert.match(failure.message, /本地提交已变更/);
+});
+
 test("a raced idle reservation defers submission without losing the reload", async () => {
   const callbacks = [];
   let canReserve = false;

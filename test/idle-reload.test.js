@@ -212,3 +212,40 @@ test("Telegram follow-ups reach a real worker and draft while a reload waits", a
   assert.equal(submissions, 1);
   manager.idleDrain.release();
 });
+
+test("idle reload restores a paused automatic queue without running or discarding it", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "webot-paused-reload-"));
+  const file = path.join(directory, "cases.sqlite");
+  const config = loadConfig({ WEBOT_CHANNELS: "telegram" }, {
+    caseManagement: { autoRun: true }, telegram: { sources: [{ id: "fixture", enabled: true }] },
+  });
+  const open = () => new CaseManager({ config, caseStore: new CaseStore(file) });
+  let manager = open();
+  t.after(async () => {
+    manager.caseStore.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  manager.setPaused(true);
+  const { caseId } = manager.caseStore.ingest({
+    transport: "telegram", sourceId: "fixture", messageId: "pending", chatId: "tg:peer",
+    senderId: "tg:peer", chatType: "private", direction: "incoming", text: "hello",
+  });
+  manager.enqueue(caseId);
+  assert.deepEqual(manager.queue, [caseId]);
+  assert.equal(manager.idle(), true);
+  const lease = manager.reserveIdle();
+  assert.ok(lease);
+  assert.equal(manager.reserveIdle(), lease);
+  lease.release(false);
+  manager.caseStore.close();
+  manager = open();
+  manager.resumePending();
+  assert.equal(manager.paused(), true);
+  assert.equal(manager.active, 0);
+  assert.deepEqual(manager.queue, [caseId]);
+  manager.draftSends.set("sending", true);
+  assert.equal(manager.reserveIdle(), null);
+  manager.draftSends.clear();
+  manager.forced.add(caseId);
+  assert.equal(manager.reserveIdle(), null);
+});

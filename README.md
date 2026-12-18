@@ -332,7 +332,7 @@ There is no `/restart` slash command. In the local console:
 
 | Action | Behavior |
 | --- | --- |
-| Idle reload | Waits for running and queued work to finish. |
+| Idle reload | Loads the local Git HEAD without fetching. Waits for active work and runnable queues. Persisted automatic tasks on a paused queue stay paused across the restart. |
 | Confirmed console Restart | Stops running tasks and reloads the service. Queued work is retained. |
 | `/stop` | Stops the selected session's task. |
 

@@ -217,7 +217,7 @@ export class WebotApplication {
           stopRunning,
           message: stopRunning
             ? "手动重启已受理，正在停止运行任务，随后重启；排队消息会保留。"
-            : "重启已受理，等待任务空闲；新任务继续正常运行。",
+            : result.pending ? "正在等待任务空闲，随后加载本地提交。" : "已提交重启请求，等待验证本地版本。",
         };
         return this.restartResult;
       } catch (error) {

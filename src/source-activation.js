@@ -144,9 +144,13 @@ export function createSourceActivator({
               throw new Error("Webot activation readiness timed out");
             }
           } else {
-            const next = includeCurrent
+            // launchd runs the working checkout. It cannot launch an older pinned commit.
+            const next = includeCurrent && brokerUrl
               ? pinnedCandidate
-              : await candidate({ env });
+              : await candidate({ env, includeCurrent });
+            if (pinnedCandidate && next?.revision !== pinnedCandidate.revision) {
+              throw new Error("等待期间本地提交已变更，请重新点击自动更新重启。");
+            }
             const result = next
               ? await submitWhenIdle(next, context)
               : { requested: false, reason: "source-current" };

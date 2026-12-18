@@ -202,15 +202,24 @@ export class CaseManager {
     return this.status();
   }
 
+  hasReloadBlockers() {
+    if (this.active || this.draftSends.size || this.rerun.size || this.batchTimers.size) return true;
+    if (!this.queue.length) return false;
+    // resumePending restores persisted automatic work while the pause remains in effect.
+    // Manual reruns depend on in-memory state and must finish before an idle reload.
+    if (!this.paused() || this.forced.size) return true;
+    const pending = new Set(this.caseStore.pendingCaseIds());
+    return this.queue.some((id) => !pending.has(id));
+  }
+
   idle() {
-    return this.active === 0 && this.draftSends.size === 0 && this.queue.length === 0 &&
-      this.rerun.size === 0 && this.batchTimers.size === 0 && !this.draining;
+    return !this.draining && !this.hasReloadBlockers();
   }
 
   reserveIdle({ leaseMs = 60_000, schedule = setTimeout, cancel = clearTimeout } = {}) {
     if (this.idleDrain) {
       if (this.idleDrain.mode !== "idle") return null;
-      if (this.active > 0 || this.queue.length || this.rerun.size) {
+      if (this.hasReloadBlockers()) {
         this.idleDrain.release();
         return null;
       }

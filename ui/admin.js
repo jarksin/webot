@@ -2771,7 +2771,7 @@ async function requestConsoleRestart(mode) {
   const stopRunning = mode === "stop_running";
   const prompt = stopRunning
     ? "停止正在运行的任务并立即重启 Webot？被停止的任务不会自动重跑，排队消息、账号、配置和聊天记录会保留。"
-    : "任务空闲后自动更新并重启 Webot？运行中的任务会继续完成，排队消息会保留。";
+    : "任务空闲后自动更新并重启 Webot？将加载本地最新提交，不拉取远程代码。已暂停的自动任务会保留，重启后仍暂停。";
   if (!window.confirm(prompt)) return;
   const button = document.querySelector(
     stopRunning ? "#restart-button" : "#auto-update-button",
