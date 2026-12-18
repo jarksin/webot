@@ -68,7 +68,7 @@ export function renderAccountSettingsView(container, {
       ? "auto"
       : overrides.autoRun === true && overrides.autoSend === false
         ? "draft"
-        : effState;
+        : scoped && overrides.autoRun == null && overrides.autoSend == null ? "inherit" : effState;
   let selectedMode = overrides.mode || effective.mode || modes[0] || "antigravity";
   if (!modes.includes(selectedMode) && modes.length) selectedMode = modes[0];
   let clearApiKey = false;
@@ -105,12 +105,12 @@ export function renderAccountSettingsView(container, {
     rows: 5,
     value: overrides.systemPrompt || "",
     maxLength: 12000,
-    placeholder: "定义该账号的 AI 客服角色、语气、业务知识和回复边界。留空将使用默认人设。",
+    placeholder: scoped ? globalDefaults.systemPrompt || "留空继承 Webot 的 AGENTS.md" : "定义该账号的 AI 客服角色、语气、业务知识和回复边界。留空将使用默认人设。",
   });
 
   const feedbackEl = el("div", { className: "settings-feedback" });
   const backendDetailEl = el("div", { className: "backend-detail" });
-  const replyCardsWrap = el("div", { className: "choice-grid three" });
+  const replyCardsWrap = el("div", { className: scoped ? "choice-grid four" : "choice-grid three" });
   const backendCardsWrap = el("div", { className: "backend-grid" });
 
   function buildReplyCards() {
@@ -134,6 +134,10 @@ export function renderAccountSettingsView(container, {
         desc: "普通消息由人工处理，召唤词触发 AI 草稿，确认后发送",
       },
     ];
+    if (scoped) {
+      const mode = !globalDefaults.autoRun ? "manual" : globalDefaults.autoSend ? "auto" : "draft";
+      items.unshift({ id: "inherit", title: "跟随全局配置", iconName: "settings", desc: aiStateMeta(mode).label });
+    }
     replyCardsWrap.replaceChildren(
       ...items.map((item) =>
         el(
@@ -175,7 +179,7 @@ export function renderAccountSettingsView(container, {
           { className: "trial-title" },
           icon("sparkles"),
           el("strong", { text: "内置 AI 客服引擎 · 免费试用" }),
-          el("span", { className: `pill ${exhausted ? "red" : "blue"}`, text: exhausted ? "需升级/配置 Key" : "开箱可用" }),
+          el("span", { className: `pill ${exhausted ? "red" : "blue"}`, text: exhausted ? "免费次数已用完" : "开箱可用" }),
         ),
       ),
       el(
@@ -183,7 +187,7 @@ export function renderAccountSettingsView(container, {
         { className: "trial-foot" },
         el("p", {
           text: exhausted
-            ? (trial.rechargeHint || "试用已达上限，请配置自有 API Key 接入高级模型或联系升级方案。")
+            ? trial.rechargeHint
             : "免费试用即可体验智能回复、多模式触发与个性化知识库；随时可切换自有 API Key 接入 GPT / Claude / DeepSeek / Gemini 等各类高级模型。",
         }),
         el(
@@ -598,8 +602,8 @@ export function renderAccountSettingsView(container, {
     event?.preventDefault();
     const change = {
       mode: selectedMode,
-      autoRun: replyMode !== "manual",
-      autoSend: replyMode === "auto",
+      autoRun: replyMode === "inherit" ? null : replyMode !== "manual",
+      autoSend: replyMode === "inherit" ? null : replyMode === "auto",
       model: modelInput.value.trim() || null,
       systemPrompt: promptInput.value.trim() || null,
     };
@@ -793,6 +797,7 @@ export function renderAccountSettingsView(container, {
         }),
       ),
       promptInput,
+      scoped ? el("p", { className: "settings-note", text: "留空跟随全局提示词。" }) : null,
       !scoped ? el("p", {
         className: "settings-note",
         text: "模型通道协议提示词在全局「聊天设置 → 助手后端 → 模型通道提示词」中统一查看和编辑。账号人设、会话覆盖和 AGENTS.md 仍分别生效。",

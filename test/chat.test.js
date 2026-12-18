@@ -576,6 +576,7 @@ printf '%s\\n' '{"status":"SUCCESS","response":"trial reply"}'
       WEBOT_ASSISTANT: "echo",
       WEBOT_AGY_BIN: agyBin,
       WEBOT_AGY_HOME: directory,
+      WEBOT_PORTAL_RECHARGE_HINT: "免费试用次数已用完，请联系平台增加额度或配置自有 API Key。",
       WEBOT_PORTAL_TRIAL_LIMIT: "1",
       WEBOT_PORTAL_TRIAL_MODEL: "trial-base-model",
       WEBOT_PORTAL_RECHARGE_URL: "https://example.invalid/billing",
@@ -657,6 +658,9 @@ printf '%s\\n' '{"status":"SUCCESS","response":"trial reply"}'
     /API Key/,
   );
 
+  const quotaNotice = async () => (await (await fetch(route("workers"), { headers: scope })).json()).quotaNotice;
+  assert.match(await quotaNotice(), /免费试用次数已用完，请联系平台增加额度/);
+
   // 4. User switches to BYOK API Key (masked on read, preserved on subsequent saves)
   const saveByok = await fetch(route("settings"), {
     method: "PUT",
@@ -674,6 +678,7 @@ printf '%s\\n' '{"status":"SUCCESS","response":"trial reply"}'
   });
   assert.equal(saveByok.status, 200);
   const byokSettings = await saveByok.json();
+  assert.equal(await quotaNotice(), undefined);
   assert.equal(byokSettings.overrides.llmApiKey, undefined);
   assert.equal(byokSettings.overrides.llmApiKeyConfigured, true);
   assert.match(byokSettings.overrides.llmApiKeyMask, /9999$/);
@@ -909,7 +914,7 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   const adminToken = "admin-secret-token-".repeat(3);
   const bindingToken = "binding-secret-token-".repeat(2);
   const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
-  await settingsStore.save({ channels: ["pad"], caseManagement: { autoRun: false }, pad: { sources: [] } });
+  await settingsStore.save({ channels: ["pad"], pad: { sources: [] } });
   const app = new WebotApplication({
     settingsStore, logger: quiet,
     env: { WEBOT_DATA_DIR: directory, WEBOT_ASSISTANT: "echo", WEBOT_PORTAL_ADMIN_TOKEN: adminToken },
@@ -930,6 +935,8 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
       selfId: "wxid_alpha",
       product: "personal",
       displayName: "销售客服号",
+      nickname: "秋秋",
+      userId: "alpha",
       apiUrl: "http://127.0.0.1:1/api",
       wsUrl: "ws://127.0.0.1:1/ws/wxid_alpha",
       accessToken: "gw-token-1",
@@ -943,6 +950,49 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
     "x-webot-account": "wxid_alpha",
     "x-webot-product": "personal",
   };
+
+  const defaults = (userId, settings, token = adminToken) => fetch(`${base}/api/portal-admin/defaults`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ userId, operation: settings ? "save" : "read", settings }),
+  });
+  assert.equal((await defaults("alpha", null, bindingToken)).status, 403);
+  assert.equal((await defaults("alpha", { replyMode: "invalid", systemPrompt: "" })).status, 400);
+  const preset = { replyMode: "auto", systemPrompt: "" };
+  assert.deepEqual((await (await defaults("alpha")).json()).settings, preset);
+  const account = app.chats.account("pad", (await upsert.json()).binding.sourceId);
+  const current = () => app.chats.effective(account);
+  assert.equal(current().autoRun && current().autoSend, true);
+  const texts = [], prompts = [];
+  const api = await listen(httpServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    prompts.push(JSON.parse(body).messages[0].content);
+    res.end(JSON.stringify({ choices: [{ message: { content: "原样回复" } }] }));
+  }), t);
+  await app.portalTrialBackend("save", {
+    mode: "openai-compatible", baseUrl: api, model: "mock", apiKey: "fixture-key",
+    rechargeHint: "请联系平台增加额度", limit: 3,
+  });
+  await app.saveAgentDocument("称呼=「账号昵称」，首次={{firstReply}}");
+  assert.doesNotMatch(JSON.stringify(await app.chats.request("settings", {}, account)), /称呼=/);
+  app.caseManager.transports.pad.send = async (_, text) => { texts.push(text); return { ok: true }; };
+  for (const [messageId, peer] of [["1", "alice"], ["2", "alice"], ["3", "bob"]]) {
+    const received = await app.caseManager.receive({
+      messageId, transport: "pad", sourceId: account.id, selfId: account.selfId, protocol: "gw",
+      chatType: "private", chatId: peer, senderId: peer, conversationId: "private:" + peer,
+      direction: "incoming", text: "你好", timestamp: Date.now(),
+    });
+    assert.equal(received.queued, true, JSON.stringify(received));
+    await app.caseManager.runPromises.get(received.caseId);
+  }
+  assert.deepEqual(texts, ["原样回复", "原样回复", "原样回复"]);
+  assert.deepEqual(prompts.map((p) => p.match(/称呼=「秋秋」，首次=(true|false)/)?.[1]), ["true", "false", "true"]);
+  assert.equal((await app.chats.request("workers", {}, account)).quotaNotice, "请联系平台增加额度");
+  const manual = { replyMode: "manual", systemPrompt: "我是「账号昵称」的助理" };
+  assert.equal((await defaults("alpha", manual)).status, 200);
+  assert.deepEqual((await (await defaults("beta")).json()).settings, preset);
+  assert.equal(current().autoRun || current().autoSend, false);
+  assert.equal(current().systemPrompt, manual.systemPrompt);
 
   // Update trigger rules & AGENTS.md through portal-chat settings
   const putSettings = await fetch(`${base}/api/portal-chat/settings`, {
@@ -965,6 +1015,8 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   });
   assert.equal(putSettings.status, 200);
   const s = await putSettings.json();
+  assert.equal(current().autoRun, true);
+  assert.equal(current().autoSend, false);
   assert.equal(s.rules.ignoreAllowlist, false);
   assert.deepEqual(s.rules.triggerKeywords, ["报价", "咨询"]);
   assert.deepEqual(s.rules.allowedSenderIds, ["wxid_vip1"]);
@@ -1137,6 +1189,21 @@ test("Portal binds two protocols for one identity independently, including after
   const list = await app.chats.request("conversations", {}, scope(pad));
   assert.equal(list.conversations[0].text, pad.instanceId);
   assert.equal(list.conversations[0].name, "");
+  const profiles = [mac, pad].map(({ instanceId, selfId, product }, i) => ({
+    instanceId, selfId, product, userId: "owner", nickname: i ? "Pad" : "Mac",
+  }));
+  app.chats.managePortalDefaults({ operation: "sync", profiles });
+  app.chats.managePortalDefaults({
+    operation: "save", userId: "owner", settings: { replyMode: "draft", systemPrompt: "欢迎使用「账号昵称」" },
+  });
+  assert.equal(app.chats.effective(scope(mac)).systemPrompt, "欢迎使用「账号昵称」");
+  assert.equal(app.chats.effective(scope(pad)).systemPrompt, "欢迎使用「账号昵称」");
+  assert.equal(app.chats.effective(scope(pad)).autoSend, false);
+  await app.chats.request("settings", {
+    change: { autoRun: true, autoSend: true, systemPrompt: "仅 Mac" },
+  }, scope(mac));
+  assert.equal(app.chats.effective(scope(mac)).autoSend, true);
+  assert.equal(app.chats.effective(scope(pad)).autoSend, false);
   const otherClient = app.padClients.find((c) => c.source.id === b.sourceId);
   assert.ok(otherClient);
   await app.startConnectors();
@@ -1157,6 +1224,13 @@ test("Portal binds two protocols for one identity independently, including after
   await app.initialize();
   const rebound = await app.upsertPortalBinding({ ...mac, accessToken: "rotated" });
   assert.equal(rebound.sourceId, a.sourceId);
+  assert.equal(app.chats.effective(scope(mac)).systemPrompt, "仅 Mac");
+  assert.equal(app.chats.effective(scope(pad)).systemPrompt, "欢迎使用「账号昵称」");
+  await app.chats.request("settings", {
+    change: { autoRun: null, autoSend: null, systemPrompt: null },
+  }, scope(mac));
+  assert.equal(app.chats.effective(scope(mac)).systemPrompt, "欢迎使用「账号昵称」");
+  assert.equal(app.chats.effective(scope(mac)).autoSend, false);
   assert.equal(app.transports.pad.source(a).accessToken, "rotated");
   assert.equal(app.transports.pad.source(b).accessToken, pad.accessToken);
   assert.deepEqual((await history(mac)).messages.map((m) => m.text), [mac.instanceId]);

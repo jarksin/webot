@@ -426,10 +426,6 @@ export class WebotApplication {
       blockedChatIds: [],
       triggerKeywords: ["webot"],
       botNames: [displayName, "Webot"],
-      assistant: {
-        autoRun: false,
-        autoSend: false,
-      },
       knowledgeBase: {
         enabled: true,
         localDir: defaultKbDir,
@@ -469,6 +465,7 @@ export class WebotApplication {
       ...(input.trialLimit != null ? { trialLimit: Number(input.trialLimit) } : {}),
     });
     await this.savePortalSources(nextDynamic, { channels, pad: { ...current.pad, sources: nextSources } });
+    if (input.userId) this.chats.savePortalProfile({ instanceId, selfId, product }, input.userId, input.nickname);
     return { instanceId, sourceId, selfId, product, enabled: true };
   }
 
@@ -549,6 +546,21 @@ export class WebotApplication {
           systemPrompt: chat.systemPrompt ?? settings.systemPrompt,
           ...(binding ? { platformSystemPrompt: config.portal.systemPrompt } : {}),
         };
+        let providerOptions = options;
+        if (binding) {
+          const { nickname } = this.chats.portalProfile(binding);
+          const variables = {
+            "「账号昵称」": `「${nickname || account.name}」`,
+            "{{firstReply}}": String(!this.caseStore.hasSentReply(request.caseId)),
+          };
+          const render = (text) => text.replace(/「账号昵称」|\{\{firstReply\}\}/g, (key) => variables[key]);
+          variant.systemPrompt = render(variant.systemPrompt || "");
+          providerOptions = {
+            ...options,
+            requesterAccess: () => "public",
+            readAgentPolicy: async () => render((await this.workspacePolicy.readEffective(account.id)).content),
+          };
+        }
         if (mode === "openai-compatible") {
           if (binding) variant.llmApiKey = "";
           if (chat.model) variant.llmModel = chat.model;
@@ -565,8 +577,7 @@ export class WebotApplication {
         );
         const provider = mode === "codex" ? codex :
           !binding && mode === settings.mode && !hasOverrides
-            ? defaultProvider : createProvider(variant,
-              binding ? { ...options, requesterAccess: () => "public" } : options);
+            ? defaultProvider : createProvider(variant, providerOptions);
         const result = await provider.reply(mode === "codex" ? {
           ...request,
           codexSessionId: lastMode === "codex" ? request.codexSessionId : "",

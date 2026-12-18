@@ -237,6 +237,14 @@ Use a distinct source for each Portal instance, including Mac and Pad instances
 of the same account. Managed sources retain their `portalInstanceId` when
 disabled so re-enabling restores that instance's history and settings. Webot
 keeps unassigned legacy sources separate when ownership cannot be established.
+Portal users can set a default reply mode and prompt in **AI 客服设置 → 全局配置**.
+New bindings inherit Webot's automatic run and send switches until the user
+sets their own defaults. Conversation settings override account settings,
+which override user defaults. Configure the assistant's identity and
+introduction in the serving Webot workspace's **AGENTS.md**. Portal prompts
+and the effective document support `「账号昵称」` and `{{firstReply}}` (true until
+a reply has been sent in that conversation). Edit the trial exhaustion notice
+in the Portal admin AI backend settings.
 Once bound, the instance's **AI 客服** tab embeds the single-account workspace
 with Antigravity CLI base-model free trial enabled by default
 (`WEBOT_PORTAL_TRIAL_LIMIT`, `WEBOT_PORTAL_TRIAL_MODEL`,

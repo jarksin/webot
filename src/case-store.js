@@ -2188,6 +2188,10 @@ export class CaseStore {
     `).run(messageRowId, caseId);
   }
 
+  hasSentReply(caseId) {
+    return Boolean(this.db.prepare("SELECT 1 FROM drafts WHERE case_id=? AND status='sent' LIMIT 1").get(caseId));
+  }
+
   drafts(caseId, limit = 50) {
     return this.db.prepare(`
       SELECT * FROM drafts

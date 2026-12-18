@@ -1148,6 +1148,12 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 .settings-section-head h2 { font-size: 15px; font-weight: 700; color: var(--ink); }
 .settings-section-head p { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
 
+.choice-grid.four {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
 .choice-grid.three {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1544,7 +1550,7 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
     z-index: 30;
     box-shadow: var(--shadow-md);
   }
-  .choice-grid.three { grid-template-columns: 1fr; }
+  .choice-grid.three, .choice-grid.four { grid-template-columns: 1fr; }
   .form-grid.two { grid-template-columns: 1fr; }
 }
 

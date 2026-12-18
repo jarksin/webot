@@ -136,6 +136,15 @@ export function createServer({
           respond(response, 200, upsert ? { ok: true, binding: result } : { ok: true, ...result });
           return;
         }
+        if (request.method === "POST" && url.pathname === "/api/portal-admin/defaults") {
+          try {
+            const body = JSON.parse((await readBody(request, 512 * 1024)).toString("utf8"));
+            respond(response, 200, { ok: true, ...application.chats.managePortalDefaults(body) });
+          } catch (error) {
+            respond(response, error.statusCode || 400, { ok: false, error: error.message });
+          }
+          return;
+        }
         if (request.method === "POST" && url.pathname === "/api/portal-admin/trial-backend") {
           try {
             const body = JSON.parse((await readBody(request, 64 * 1024)).toString("utf8"));

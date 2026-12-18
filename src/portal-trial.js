@@ -14,7 +14,7 @@ export function publicTrialSettings(config) {
     mode: trial.trialBackend, model: trial.trialModel,
     baseUrl: trial.trialBaseUrl, apiKeyConfigured: Boolean(trial.trialApiKey),
     limit: trial.trialLimit,
-    systemPrompt: trial.systemPrompt,
+    systemPrompt: trial.systemPrompt, rechargeHint: trial.rechargeHint,
   };
 }
 
@@ -22,7 +22,7 @@ export function trialSettingsPatch(input, current) {
   const fail = (message) => { throw Object.assign(new Error(message), { statusCode: 400 }); };
   if (!input || typeof input !== "object" || Array.isArray(input)) fail("试用后端配置无效");
   const fields = { mode: "trialBackend", model: "trialModel", baseUrl: "trialBaseUrl",
-    apiKey: "trialApiKey", limit: "trialLimit", systemPrompt: "systemPrompt" };
+    apiKey: "trialApiKey", limit: "trialLimit", systemPrompt: "systemPrompt", rechargeHint: "rechargeHint" };
   const next = { ...current };
   for (const [key, value] of Object.entries(input)) {
     if (!Object.hasOwn(fields, key)) fail("未知试用后端配置");

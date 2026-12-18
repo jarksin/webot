@@ -32,6 +32,10 @@ export function chatSettingKey(account, conversation = "") {
   return `chat:${JSON.stringify([account.transport, account.id, account.selfId, conversation])}`;
 }
 
+function portalProfileKey({ instanceId, product, selfId }) {
+  return "portal-profile:" + JSON.stringify([instanceId, product, selfId]);
+}
+
 export function messageConversation(message) {
   return message.conversationId || `${message.chatType || "private"}:${message.chatId}`;
 }
@@ -172,6 +176,60 @@ export class ChatWorkspace {
     return JSON.parse(this.app.caseStore.runtimeSetting(chatSettingKey(account, conversation), "{}"));
   }
 
+  portalDefaults(userId) {
+    const saved = userId && this.app.caseStore.runtimeSetting(`portal-defaults:${userId}`);
+    return saved ? JSON.parse(saved) : null;
+  }
+
+  portalProfile(binding) {
+    return JSON.parse(this.app.caseStore.runtimeSetting(portalProfileKey(binding), "{}"));
+  }
+
+  savePortalProfile(binding, userId, nickname) {
+    const key = portalProfileKey(binding);
+    const value = JSON.stringify({ userId, nickname });
+    if (this.app.caseStore.runtimeSetting(key) !== value) this.app.caseStore.setRuntimeSetting(key, value);
+  }
+
+  managePortalDefaults({ operation, userId, settings, profiles = [] }) {
+    if (operation !== "sync" && !userId) throw chatError(400, "缺少 Portal 用户");
+    if (operation === "read") {
+      const { autoRun, autoSend } = this.app.config.caseManagement;
+      const replyMode = !autoRun ? "manual" : autoSend ? "auto" : "draft";
+      return { settings: this.portalDefaults(userId) || { replyMode, systemPrompt: "" } };
+    }
+    if (operation === "save") {
+      if (!["auto", "draft", "manual"].includes(settings?.replyMode) ||
+          typeof settings.systemPrompt !== "string" || settings.systemPrompt.length > 12000) {
+        throw chatError(400, "全局配置无效");
+      }
+      this.app.caseStore.setRuntimeSetting(`portal-defaults:${userId}`, JSON.stringify({
+        replyMode: settings.replyMode, systemPrompt: settings.systemPrompt.trim(),
+      }));
+    } else if (operation !== "sync") throw chatError(400, "未知全局配置操作");
+    const bindings = this.app.portalBindings();
+    for (const profile of profiles) {
+      const binding = bindings.find((b) => b.instanceId === profile.instanceId);
+      if (binding && binding.selfId === profile.selfId && binding.product === profile.product) {
+        this.savePortalProfile(binding, userId || profile.userId, profile.nickname);
+      }
+    }
+    return operation === "save" ? { settings: this.portalDefaults(userId) } : {};
+  }
+
+  portalAssistant(account) {
+    const binding = this.portalBinding(account);
+    if (!binding) return {};
+    const { userId } = this.portalProfile(binding);
+    const saved = this.portalDefaults(userId);
+    if (!saved) return {};
+    return {
+      autoRun: saved.replyMode !== "manual",
+      autoSend: saved.replyMode === "auto",
+      ...(saved.systemPrompt ? { systemPrompt: saved.systemPrompt } : {}),
+    };
+  }
+
   sourceAssistant(account) {
     if (!account) return {};
     const source = this.app.config[account.transport]?.sources?.find((item) => item.id === account.id);
@@ -225,19 +283,19 @@ export class ChatWorkspace {
       exhausted: limit === 0 || used >= limit,
       model,
       rechargeUrl: binding?.rechargeUrl || portal.rechargeUrl || "",
-      rechargeHint: portal.rechargeHint || "试用已达上限，请配置自有 API Key 或联系升级方案继续使用",
+      rechargeHint: portal.rechargeHint,
     };
   }
 
   effective(account, conversation = "", overrides, binding = this.portalBinding(account)) {
     const { assistant, caseManagement } = this.app.config;
     const defaultMode = binding ? "antigravity" : assistant.mode;
-    const sourceDefaults = this.sourceAssistant(account);
     const values = {
       mode: defaultMode,
       autoRun: caseManagement.autoRun !== false,
       autoSend: caseManagement.autoSend !== false,
-      ...sourceDefaults,
+      ...this.sourceAssistant(account),
+      ...(binding ? this.portalAssistant(account) : {}),
       ...this.overrides(account),
       ...(conversation ? this.overrides(account, conversation) : {}),
     };
@@ -374,7 +432,12 @@ export class ChatWorkspace {
     }
 
     if (action === "workers") {
-      return this.workerControls(account, protocol, input);
+      const controls = this.workerControls(account, protocol, input);
+      if (scopedAccount && this.effective(account).mode === "antigravity") {
+        const trial = this.trialStatus(account, scopedAccount);
+        if (trial.exhausted) controls.quotaNotice = trial.rechargeHint;
+      }
+      return controls;
     }
 
     if (action === "conversations") {
@@ -981,6 +1044,7 @@ export class ChatWorkspace {
       }
       const { assistant } = this.app.config;
       const trial = this.trialStatus(account, binding);
+      const sourceDefaults = this.sourceAssistant(account);
       const source = account.transport === "pad"
         ? this.app.padSourceFor(this.app.config, account.id)
         : account.transport === "telegram"
@@ -1058,6 +1122,11 @@ export class ChatWorkspace {
           } : {}),
         },
         globalDefaults: {
+          ...(scopedAccount ? {
+            autoRun: sourceDefaults.autoRun ?? this.app.config.caseManagement.autoRun,
+            autoSend: sourceDefaults.autoSend ?? this.app.config.caseManagement.autoSend,
+            ...this.portalAssistant(account),
+          } : {}),
           mode: binding ? "antigravity" : assistant.mode,
           llmBaseUrl: assistant.llmBaseUrl,
           llmModel: assistant.llmModel,
