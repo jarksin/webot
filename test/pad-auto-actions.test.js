@@ -177,6 +177,8 @@ test("event reply uses the policy-aware provider with public access and no raw g
   let request;
   const application = {
     config: {},
+    chats: { forMessage: () => ({}) },
+    padAutoReplyEnabled: WebotApplication.prototype.padAutoReplyEnabled,
     caseManager: { autoReply: () => true },
     padAutomaticReplies: 0,
     providerFor(config, options) {

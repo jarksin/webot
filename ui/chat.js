@@ -171,6 +171,8 @@ const state = {
   selectedCaseDetail: null,
   sessionDraftOpen: new Map(),
   caseBusy: false,
+  caseListRev: 0,
+  caseDetailRev: 0,
   contacts: [],
   canSyncContacts: false,
   contactFilter: "",
@@ -301,7 +303,7 @@ function renderFilterBar() {
     draftBadge.hidden = draftCount === 0;
     draftBadge.textContent = draftCount > 99 ? "99+" : String(draftCount);
   } else if (state.activeTab === "ai-sessions") {
-    const runningCount = state.aiCases.filter((c) => c.status === "running" || c.status === "waiting").length;
+    const runningCount = state.aiCases.filter((item) => ["new", "waiting", "running"].includes(item.status)).length;
     const draftCount = state.aiCases.filter((c) => c.status === "draft_ready").length;
     const failedCount = state.aiCases.filter((c) => c.status === "failed").length;
     const filters = [
@@ -455,6 +457,7 @@ function caseStatusText(status) {
     replied: "已回复",
     failed: "失败",
     stopped: "已停止",
+    discarded: "已丢弃",
   }[status] || status || "空闲";
 }
 
@@ -557,13 +560,20 @@ function renderSessionDrafts(detail) {
 }
 
 function renderCaseActions(detail) {
-  if (!detail || (state.scoped && !detail.retryable)) return null;
-  const running = detail.worker?.status === "running";
+  if (!detail) return null;
+  const running = detail.status === "running" && detail.worker?.status === "running";
+  const queued = ["new", "waiting"].includes(detail.status);
+  const runnable = !state.scoped || detail.retryable;
+  if (!running && !queued && !runnable) return null;
   return el("div", { className: "case-inline-actions" },
-    el("button", { type: "button", className: `btn ${running ? "btn-danger-soft" : "btn-primary"} btn-sm`,
+    running || runnable ? el("button", { type: "button", className: `btn ${running ? "btn-danger-soft" : "btn-primary"} btn-sm`,
       disabled: state.caseBusy,
       onClick: () => { void handleCaseAction(running ? "stop" : "run"); },
-    }, icon(running ? "square" : "play"), el("span", { text: running ? "停止 Worker" : detail.status === "failed" ? "重跑" : "重新生成" })),
+    }, icon(running ? "square" : "play"), el("span", { text: running ? "停止运行" : detail.status === "failed" ? "重跑" : "重新生成" })) : null,
+    queued ? el("button", { type: "button", className: "btn btn-danger-soft btn-sm",
+      disabled: state.caseBusy,
+      onClick: () => { void handleCaseAction("discard"); },
+    }, icon("x"), el("span", { text: "丢弃" })) : null,
     !state.scoped && !running ? el("button", { type: "button", className: "btn btn-ghost btn-sm",
       disabled: state.caseBusy,
       title: "清空此会话的 AI 上下文",
@@ -576,7 +586,7 @@ function renderAiSessions() {
   const scrollTop = aiSessionsStage.querySelector(".ai-session-scroll")?.scrollTop || 0;
   const query = state.searchQuery.trim().toLowerCase();
   const visible = state.aiCases.filter((item) => {
-    if (state.aiSessionFilter === "running" && !["running", "waiting"].includes(item.status)) return false;
+    if (state.aiSessionFilter === "running" && !["new", "running", "waiting"].includes(item.status)) return false;
     if (state.aiSessionFilter === "draft" && item.status !== "draft_ready") return false;
     if (state.aiSessionFilter === "failed" && item.status !== "failed") return false;
     if (!query) return true;
@@ -729,11 +739,13 @@ function renderAiSessions() {
   hydrateIcons();
 }
 
-async function loadAiSessions() {
+async function loadAiSessions(background = false) {
   const account = activeAccount();
   if (!account) return;
+  const rev = ++state.caseListRev;
   const { cases } = await chatApi(account, "case-list");
-  if (accountKey(account) !== state.activeAccountKey || state.activeTab !== "ai-sessions") return;
+  if (rev !== state.caseListRev || accountKey(account) !== state.activeAccountKey || state.activeTab !== "ai-sessions") return;
+  if (background && JSON.stringify(state.aiCases) === JSON.stringify(cases)) return;
   state.aiCases = cases || [];
   renderFilterBar();
   renderAiSessions();
@@ -750,10 +762,12 @@ async function selectCaseSession(conversation, showDetail = true) {
     renderAiSessions();
   }
   if (showDetail) workspace.classList.add("show-detail");
+  const rev = ++state.caseDetailRev;
   try {
     const { caseDetail } = await chatApi(account, "case-detail", { conversation });
-    if (accountKey(account) !== state.activeAccountKey || conversation !== state.selectedCaseConversation ||
+    if (rev !== state.caseDetailRev || accountKey(account) !== state.activeAccountKey || conversation !== state.selectedCaseConversation ||
         state.activeTab !== "ai-sessions") return;
+    if (!showDetail && JSON.stringify(state.selectedCaseDetail) === JSON.stringify(caseDetail)) return;
     state.selectedCaseDetail = caseDetail;
     renderAiSessions();
     if (state.drawerOpen && !state.convSettings) await loadConversationSettings();
@@ -1516,19 +1530,23 @@ async function handleDraftAction(action) {
 async function handleCaseAction(action) {
   if (!state.selectedCaseConversation || state.caseBusy) return;
   if (action === "clear" && !confirm("确认清空此会话的 AI 上下文（Clear）？")) return;
+  if (action === "discard" && !confirm("丢弃本会话的待处理任务？聊天记录和已生成的草稿将保留。")) return;
+  state.caseDetailRev++;
+  state.caseListRev++;
   state.caseBusy = true;
   renderAiSessions();
   try {
     await chatApi(activeAccount(), "case-action", {
       conversation: state.selectedCaseConversation,
+      updatedAt: state.selectedCaseDetail?.updatedAt,
       action,
     }, "POST");
-    showToast({ run: "已触发重新生成", stop: "已停止当前 Worker", clear: "已清空会话上下文" }[action] || "操作完成");
-    await loadAiSessions();
-    await selectCaseSession(state.selectedCaseConversation, false);
+    showToast({ run: "已触发重新生成", stop: "已请求停止运行", discard: "已丢弃本会话排队任务", clear: "已清空会话上下文" }[action] || "操作完成");
+    if (state.scoped) window.parent.postMessage({ type: "webot:workers-changed" }, location.origin);
   } catch (error) {
     showToast(error.message, true);
   } finally {
+    await Promise.allSettled([loadAiSessions(true), selectCaseSession(state.selectedCaseConversation, false)]);
     state.caseBusy = false;
     renderAiSessions();
   }
@@ -1579,6 +1597,8 @@ window.addEventListener("message", (event) => {
   if (event.origin !== location.origin || event.source !== window.parent) return;
   if (event.data?.type === "webot:refresh-accounts") {
     void refreshAccountsMetadata().catch((error) => showToast(error.message, true));
+    if (state.activeTab === "ai-sessions") void refreshAiSessions();
+    if (state.activeTab === "messages") void loadConversations().catch(() => {});
   }
   if (event.data?.type === "webot:select-account" && typeof event.data.key === "string") {
     void switchAccount(event.data.key)
@@ -1641,6 +1661,17 @@ $("draft-send").addEventListener("click", () => { void handleDraftAction("send")
 $("draft-edit").addEventListener("click", () => { void handleDraftAction("edit"); });
 $("draft-discard").addEventListener("click", () => { void handleDraftAction("discard"); });
 
+let refreshingSessions = false;
+async function refreshAiSessions() {
+  if (refreshingSessions || document.hidden || state.activeTab !== "ai-sessions" || state.caseBusy) return;
+  refreshingSessions = true;
+  try {
+    await Promise.allSettled([loadAiSessions(true), selectCaseSession(state.selectedCaseConversation, false)]);
+  } finally {
+    refreshingSessions = false;
+  }
+}
+
 // Initialize
 async function bootstrap() {
   hydrateIcons();
@@ -1660,11 +1691,10 @@ async function bootstrap() {
         if (state.selectedConvId && !state.pendingContactChat) {
           void loadMessages().catch(() => {});
         }
-      } else if (state.activeTab === "ai-sessions" && !state.caseBusy) {
-        void loadAiSessions().catch(() => {});
-        if (state.selectedCaseConversation) void selectCaseSession(state.selectedCaseConversation, false);
       }
     }, 3500);
+    setInterval(refreshAiSessions, 1000);
+    document.addEventListener("visibilitychange", refreshAiSessions);
   } catch (error) {
     showToast(error.message, true);
   }

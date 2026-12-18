@@ -137,8 +137,8 @@ export class CaseManager {
     return this.caseStore.runtimeSetting("workers_paused", "0") === "1";
   }
 
-  autoReply() {
-    return this.caseStore.runtimeSetting("auto_reply", "1") === "1";
+  autoReply(settings) {
+    return settings?.autoReply !== false && this.caseStore.runtimeSetting("auto_reply", "1") === "1";
   }
 
   setAutoReply(enabled) {
@@ -150,7 +150,7 @@ export class CaseManager {
   }
 
   canAutoSend(message, settings = this.chatSettingsForMessage(message)) {
-    return this.autoReply() && !settings.workersPaused &&
+    return this.autoReply(settings) && !settings.workersPaused &&
       (!message.explicitSummon || (settings.autoRun ?? this.caseSettings().autoRun !== false)) &&
       (settings.autoSend ?? this.caseSettings().autoSend !== false);
   }
@@ -450,8 +450,8 @@ export class CaseManager {
     const clean = { ...message, text: decision.text || message.text, explicitSummon: decision.explicitSummon === true };
     const automatic = settings.autoRun ?? this.caseSettings().autoRun !== false;
     // Persist the admission decision before stripping the trigger loses its meaning on restart.
-    clean.workerRequested = !settings.workersPaused && (automatic || clean.explicitSummon);
-    clean.draftOnly = !this.autoReply() || (clean.explicitSummon && !this.canAutoSend(clean, settings));
+    clean.workerRequested = automatic || clean.explicitSummon;
+    clean.draftOnly = !this.autoReply(settings) || (clean.explicitSummon && !this.canAutoSend(clean, settings));
     const owner = this.requesterAccess(clean) === "owner";
     const command = owner ? parseControlCommand(clean.text) : null;
     const ingested = this.caseStore.ingest(clean, clean.text, {
@@ -537,7 +537,8 @@ export class CaseManager {
       }
     }
     await this.sessionStore.append(ingested.caseId, "user", clean.text, ingested.messageRow);
-    const autoRun = clean.workerRequested && channelEnabled(this.config, clean) && !this.held(ingested.caseId);
+    const autoRun = clean.workerRequested && !settings.workersPaused &&
+      channelEnabled(this.config, clean) && !this.held(ingested.caseId);
     if (autoRun) {
       const activeRun = this.running.get(ingested.caseId);
       if (groupBatchWindowMs(this.config, clean) > 0) {
@@ -934,7 +935,8 @@ export class CaseManager {
     const namedSession = this.caseStore.sessionForTarget(caseId);
     this.running.set(caseId, {
       controller,
-      draftOnly: !this.autoReply() || pending.some(({ message }) => message.draftOnly ||
+      trigger: trigger.message,
+      draftOnly: !this.autoReply(chatSettings) || pending.some(({ message }) => message.draftOnly ||
         (message.explicitSummon && !this.canAutoSend(message, chatSettings))),
       sessionScopeCaseId: namedSession?.scope_case_id || caseId,
       sessionName: namedSession?.name || "main",
@@ -967,7 +969,8 @@ export class CaseManager {
         access === "public" ? "live_public" : "live",
       );
       if (item.displayOnly || !channelEnabled(this.config, trigger.message)) return;
-      if (currentRun.draftOnly || !this.autoReply()) return;
+      const liveSettings = this.chatSettingsForMessage(trigger.message);
+      if (currentRun.draftOnly || liveSettings.workersPaused || !this.autoReply(liveSettings)) return;
       if ((trigger.message.explicitSummon || trigger.message.transport === "telegram") &&
           !this.canAutoSend(trigger.message)) return;
       const recipient = groupPolicyForMessage(this.config, trigger.message)?.intermediateRecipientId;
@@ -1487,7 +1490,7 @@ export class CaseManager {
       throw new Error("当前 case 不在等待运行，请刷新状态。");
     }
     this.stop(caseId);
-    this.caseStore.discardPending(caseId, latest.id);
+    this.caseStore.discardPending(caseId, row.last_message_id);
     this.caseStore.addProgress(caseId, 0, "已丢弃本批待处理消息；历史上下文保留，可手动重新运行");
     return { text: "已丢弃本批待处理消息" };
   }

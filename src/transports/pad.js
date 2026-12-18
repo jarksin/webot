@@ -482,7 +482,7 @@ export class PadTransport {
     let retryAllowed = useRuntimeInterval;
     for (;;) {
       this.source(message);
-      if (options.automatic && this.autoReply?.() === false) throw new Error("自动回复已关闭");
+      if (options.automatic && this.autoReply?.(message) === false) throw new Error("自动回复已关闭");
       const response = await this.fetch(url, request);
       const raw = await response.text();
       let result = {};

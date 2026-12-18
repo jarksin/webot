@@ -603,7 +603,8 @@ export class WebotApplication {
     const account = this.chats.account("pad", binding.sourceId);
     if (!account?.selfId || account.selfId.toLowerCase() !== String(binding.selfId).toLowerCase() ||
       account.selfId.toLowerCase() !== String(selfId).toLowerCase() ||
-      binding.product !== product || !["personal", "wecom"].includes(product)) {
+      binding.product !== product || !["personal", "wecom"].includes(product) ||
+      account.protocol !== (product === "wecom" ? "qw_pad" : "gw")) {
       throw chatError(409, "Webot 账号与实例绑定不一致");
     }
     return {
@@ -615,8 +616,13 @@ export class WebotApplication {
     };
   }
 
+  padAutoReplyEnabled(message) {
+    const settings = this.chats.forMessage(message);
+    return !settings.workersPaused && this.caseManager.autoReply(settings);
+  }
+
   async generatePadAutoReply(message, operation, actionId) {
-    if (!channelEnabled(this.config, message) || !this.caseManager.autoReply()) return "";
+    if (!channelEnabled(this.config, message) || !this.padAutoReplyEnabled(message)) return "";
     const { provider } = this.providerFor(this.config, { publicOnly: true });
     // Pass only confirmed event facts. Request tickets, packet XML and incoming
     // instructions are not needed to compose a social acknowledgement.
@@ -636,7 +642,7 @@ export class WebotApplication {
         message: event, history: [], conversationContext: [], mediaContext: [],
         currentMessageCount: 1, signal: AbortSignal.timeout(120_000),
       });
-      if (!this.caseManager.autoReply()) return "";
+      if (!this.padAutoReplyEnabled(message)) return "";
       return String(typeof reply === "string" ? reply : reply?.text || "").trim();
     } finally {
       this.padAutomaticReplies -= 1;
@@ -698,7 +704,7 @@ export class WebotApplication {
         this.logger,
         this.fetch,
         {
-          autoReply: () => this.caseManager.autoReply(),
+          autoReply: (message) => this.padAutoReplyEnabled(message),
           scheduleBusinessRequest: (sourceId, operation, options) =>
             this.serializePadMediaRequest(sourceId, operation, options),
           resolveMentionDisplayName: (message) =>

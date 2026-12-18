@@ -86,7 +86,7 @@ test('AI settings select the AI session instead of the last message chat', async
   assert.equal(vm.runInContext('settingsConversation().peer', context), 'group-id');
 });
 
-test('Portal offers only retry for a retryable failure', () => {
+test('Portal limits session actions to retry, stop or discard by state', () => {
   const actions = [];
   const context = view({ state: { scoped: true, caseBusy: false },
     handleCaseAction: action => actions.push(action) });
@@ -100,6 +100,13 @@ test('Portal offers only retry for a retryable failure', () => {
   buttons[0].onClick();
   assert.deepEqual(actions, ['run']);
   assert.equal(render({ status: 'running', retryable: false }), null);
+  for (const [status, label] of [['running', '停止运行'], ['new', '丢弃'], ['waiting', '丢弃']]) {
+    const controls = all(render({ status, worker: { status } })).filter(node => node.tag === 'button');
+    assert.equal(controls.length, 1);
+    assert.equal(text(controls[0]).trim(), label);
+    controls[0].onClick();
+  }
+  assert.deepEqual(actions, ['run', 'stop', 'discard', 'discard']);
   assert.equal(render({ status: 'draft_ready', retryable: false }), null);
   assert.equal(render({ status: 'failed', retryable: false }), null);
 });

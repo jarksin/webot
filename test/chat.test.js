@@ -160,7 +160,8 @@ test("chat scopes its history, policies, and manual sends to the selected instan
     method: "POST", headers: { ...scope, "Content-Type": "application/json" },
     body: JSON.stringify({ action, conversation, ...extra }),
   });
-  for (const action of ["stop", "clear"]) assert.equal((await retry(action)).status, 403);
+  assert.equal((await retry("clear")).status, 403);
+  for (const action of ["stop", "discard"]) assert.equal((await retry(action)).status, 409);
   assert.equal((await retry("run", "private:old")).status, 404);
   const originalRunCase = app.runCase;
   let retried = "";
@@ -226,10 +227,13 @@ test("chat scopes its history, policies, and manual sends to the selected instan
   });
   assert.equal((await workers("yes")).status, 400);
   assert.equal((await (await workers(true)).json()).paused, true);
-  assert.equal((await (await fetch(route("workers?paused=false"), { headers: scope })).json()).paused, true);
+  const gates = await (await fetch(route("workers?paused=false&autoReply=false&discard=true"), { headers: scope })).json();
+  assert.equal(gates.paused, true);
+  assert.equal(gates.autoReply, true);
+  assert.equal(gates.discarded, undefined);
   assert.deepEqual(
     app.chats.forMessage({ transport: "pad", sourceId: "one", conversationId: "private:peer" }),
-    { ...effective, workersPaused: true, autoRun: false, autoSend: false },
+    { ...effective, workersPaused: true },
   );
   assert.equal(app.chats.workersPaused(app.chats.account("pad", "two")), false);
   assert.equal(app.caseManager.paused(), false);
@@ -498,14 +502,22 @@ printf '%s\\n' '{"event":"init","init":{"model":"reported-model"}}' \
   '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":1,"text_delta":"intermediate "}}' \
   '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":1,"text_delta":"turn"}}' \
   '{"event":"step_update","step_update":{"step_type":"reasoning","step_index":2,"text_delta":"not user-visible"}}' \
-  '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":3,"text_delta":"agy reply"}}' \
-  '{"event":"result","result":{"status":"SUCCESS","response":"agy reply"}}'
+  '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":3,"text_delta":"agy reply"}}'
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  [ -f progress-seen ] && break
+  sleep 0.1
+done
+[ -f progress-seen ] || exit 4
+printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","response":"agy reply"}}'
 `, { mode: 0o700 });
   const cli = createProvider({
     mode: "antigravity", agyBin: binary, agyHome: directory, workingDirectory: directory, agyModel: "fixture-ags",
   }, { requesterAccess: () => "owner" });
   const intermediate = [];
-  assert.deepEqual(await cli.reply({ message: { text: "current" }, onItem: (item) => intermediate.push(item) }),
+  assert.deepEqual(await cli.reply({ message: { text: "current" }, onItem: async (item) => {
+    intermediate.push(item);
+    await writeFile(path.join(directory, "progress-seen"), "");
+  } }),
     { text: "agy reply", model: "reported-model" });
   assert.deepEqual(intermediate, [{ type: "agent_message", text: "intermediate turn", displayOnly: true }]);
   await writeFile(binary, `#!/bin/sh

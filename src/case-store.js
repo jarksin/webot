@@ -2069,13 +2069,13 @@ export class CaseStore {
     return this.db.prepare("SELECT * FROM cases WHERE case_id=?").get(caseId);
   }
 
-  pendingCaseIds(limit = -1) {
+  pendingCaseIds(limit = -1, sourceId = "") {
     return this.db.prepare(`
       SELECT case_id FROM cases
-      WHERE status IN ('new', 'waiting')
-      ORDER BY updated_at ASC
+      WHERE status IN ('new', 'waiting') AND (?='' OR source_id=?)
+      ORDER BY updated_at ASC, case_id ASC
       LIMIT ?
-    `).all(limit)
+    `).all(sourceId, sourceId, limit)
       .map((row) => row.case_id);
   }
 

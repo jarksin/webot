@@ -2,6 +2,7 @@ import { assistantPrompts } from "./assistant-prompts.js";
 import { execFile } from "node:child_process";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createInterface } from "node:readline";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -51,13 +52,38 @@ export function createAntigravityProvider(config, options = {}) {
       ];
       const cwd = access === "owner" ? config.workingDirectory : await mkdtemp(path.join(tmpdir(), "webot-agy-"));
       try {
-        const { stdout } = await run(config.agyBin, args, {
+        const execution = run(config.agyBin, args, {
           cwd, signal, timeout: config.timeoutMs || 120_000, maxBuffer: 1024 * 1024,
           env: {
             PATH: process.env.PATH, HOME: home, LANG: process.env.LANG,
             ...(process.env.GEMINI_API_KEY ? { GEMINI_API_KEY: process.env.GEMINI_API_KEY } : {}),
           },
-        }).catch((error) => {
+        });
+        const lines = createInterface({ input: execution.child.stdout, crlfDelay: Infinity });
+        let model = "";
+        let result;
+        let turn;
+        const progress = async () => {
+          for await (const line of lines) {
+            if (!line.trimStart().startsWith("{")) continue;
+            const event = JSON.parse(line);
+            if (event.event === "init") model = event.init?.model || "";
+            if (event.event === "result") result = event.result;
+            if (!event.event && event.status) result = event;
+            const step = event.step_update;
+            if (step?.step_type !== "agent_response" || typeof step.text_delta !== "string") continue;
+            if (!turn || turn.index !== step.step_index) {
+              // The last response is the final draft, not a progress item.
+              if (turn?.text.trim() && !signal?.aborted) {
+                await onItem?.({ type: "agent_message", text: turn.text, displayOnly: true });
+              }
+              turn = { index: step.step_index, text: "" };
+            }
+            turn.text += step.text_delta;
+          }
+        };
+        await Promise.all([execution, progress()]).catch((error) => {
+          if (execution.child.exitCode === null) execution.child.kill();
           if (signal?.aborted) signal.throwIfAborted();
           // Classify the CLI error without exposing stderr, prompts or credentials.
           const output = `${error.stderr || ""}\n${error.stdout || ""}`;
@@ -68,28 +94,9 @@ export function createAntigravityProvider(config, options = {}) {
             ? "Antigravity CLI 不可用，请检查 agy 路径"
             : "Antigravity CLI 调用失败，请检查认证、模型和工具权限");
         });
-        let model = "";
-        let result;
-        const turns = new Map();
-        for (const line of stdout.split(/\r?\n/)) {
-          if (!line.trimStart().startsWith("{")) continue;
-          const event = JSON.parse(line);
-          if (event.event === "init") model = event.init?.model || "";
-          if (event.event === "result") result = event.result;
-          if (!event.event && event.status) result = event;
-          const step = event.step_update;
-          if (step?.step_type === "agent_response" && typeof step.text_delta === "string") {
-            turns.set(step.step_index, (turns.get(step.step_index) || "") + step.text_delta);
-          }
-        }
         const reply = String(result?.response || "").trim();
         if (result?.status !== "SUCCESS" || !reply) {
           throw new Error("Antigravity CLI 未返回回复");
-        }
-        for (const text of [...turns.values()].slice(0, -1)) {
-          if (text.trim() && text.trim() !== reply) {
-            await onItem?.({ type: "agent_message", text, displayOnly: true });
-          }
         }
         return { text: reply, model: model || config.agyModel || "" };
       } finally {

@@ -72,6 +72,84 @@ test("the local auto-reply gate persists independently and never flushes a draft
   assert.equal(sent.length, 1);
 });
 
+test("Portal discard checks the account, current batch and individual conversation", async (t) => {
+  const { app, message, caseId } = await fixture(t);
+  const account = { ...app.chats.account("pad", "small"), product: "personal" };
+  const controls = (input = {}) => app.chats.request("workers", input, account);
+  const conversation = "private:user";
+  app.caseStore.ingestSyncedMessage({ ...message, conversationId: conversation });
+  const foreign = ["other", "retired", "qw_pad"].map((name) => app.caseStore.ingest({
+    ...message, chatId: name, messageId: name,
+    sourceId: name === "other" ? name : "small",
+    selfId: name === "retired" ? name : "self",
+    protocol: name === "qw_pad" ? name : "gw",
+  }).caseId);
+  await assert.rejects(controls({ discard: true }), { statusCode: 409 });
+  const first = await controls({ paused: true });
+  assert.equal(first.discardable, 1);
+  await app.caseManager.receive({ ...message, messageId: "second", timestamp: message.timestamp - 1 });
+  await assert.rejects(controls({ discard: true, snapshot: first.snapshot }), { statusCode: 409 });
+  await assert.rejects(controls({ paused: false, snapshot: first.snapshot }), { statusCode: 409 });
+  const current = await controls();
+  assert.equal((await controls({ discard: true, snapshot: current.snapshot })).discarded, 1);
+  assert.equal(app.caseStore.pendingMessages(caseId).length, 0);
+  assert.equal(app.caseStore.messages(caseId).length, 2);
+  assert.equal((await controls()).discardable, 0);
+  for (const id of foreign) assert.equal(app.caseStore.pendingMessages(id).length, 1);
+  await app.caseManager.receive({ ...message, messageId: "third" });
+  const { caseDetail } = await app.chats.request("case-detail", { conversation }, account);
+  const discard = (updatedAt) => app.chats.request("case-action", { conversation, action: "discard", updatedAt }, account);
+  await assert.rejects(discard(0), { statusCode: 409 });
+  assert.equal((await discard(caseDetail.updatedAt)).discarded, true);
+  assert.equal(app.caseStore.caseRow(caseId).status, "discarded");
+});
+
+test("Portal resume, auto-reply and stop apply to live work without sending late results", async (t) => {
+  const { app, message, caseId } = await fixture(t);
+  const account = { ...app.chats.account("pad", "small"), product: "personal" };
+  const controls = (input = {}) => app.chats.request("workers", input, account);
+  const conversation = "private:user";
+  app.caseStore.ingestSyncedMessage({ ...message, conversationId: conversation });
+  const manager = app.caseManager;
+  const sent = [];
+  app.transports.pad.send = async (_, text) => { sent.push(text); return { ok: true }; };
+  await controls({ paused: true });
+  manager.setPaused(false);
+  await manager.runPromises.get(caseId);
+  assert.equal(manager.running.size, 0);
+  await controls({ autoReply: false });
+  await manager.receive({ ...message, messageId: "second" });
+  assert.equal(manager.queue.length, 0);
+  assert.equal(app.padAutoReplyEnabled(message), false);
+  assert.equal(manager.autoReply(), true);
+  await controls({ paused: false, snapshot: (await controls()).snapshot });
+  await manager.runPromises.get(caseId);
+  assert.equal(app.caseStore.drafts(caseId)[0].status, "draft");
+  await controls({ autoReply: true });
+  const ready = Promise.withResolvers();
+  const result = Promise.withResolvers();
+  manager.provider.reply = ({ signal }) => {
+    ready.resolve(signal);
+    return result.promise;
+  };
+  await manager.receive({ ...message, messageId: "third" });
+  const signal = await ready.promise;
+  await controls({ autoReply: false });
+  await controls({ autoReply: true });
+  assert.equal(manager.running.get(caseId).draftOnly, true);
+  assert.equal((await controls()).discardable, 0);
+  const { caseDetail } = await app.chats.request("case-detail", { conversation }, account);
+  const action = { conversation, updatedAt: caseDetail.updatedAt };
+  await assert.rejects(app.chats.request("case-action", { ...action, action: "discard" }, account), { statusCode: 409 });
+  assert.equal((await app.chats.request("case-action", { ...action, action: "stop" }, account)).stopped, true);
+  assert.equal(signal.aborted, true);
+  result.resolve({ text: "too late" });
+  await manager.runPromises.get(caseId);
+  assert.equal(app.caseStore.caseRow(caseId).status, "stopped");
+  assert.deepEqual(sent, []);
+  assert.equal(app.caseStore.drafts(caseId).length, 1);
+});
+
 test("disabled paused jobs survive rebuild as discardable, not runnable, including forced runs", async (t) => {
   const { app, message, caseId, post } = await fixture(t);
   app.caseManager.forced.add(caseId);

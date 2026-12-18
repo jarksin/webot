@@ -189,13 +189,16 @@ export function createServer({
           // GET requests cannot submit settings.
           if (!input || typeof input !== "object" || Array.isArray(input) ||
             (write && action === "settings" && !Object.hasOwn(input, "change")) ||
-            (write && action === "workers" && typeof input.paused !== "boolean")) {
+            (write && action === "workers" &&
+              ["paused", "autoReply", "discard"].filter((key) => Object.hasOwn(input, key)).length !== 1)) {
             respond(response, 400, { ok: false, error: "invalid chat request" });
             return;
           }
           if (!write) {
             delete input.change;
             delete input.paused;
+            delete input.autoReply;
+            delete input.discard;
           }
           respond(response, 200, { ok: true, ...await application.chats.request(action, input, scoped) });
         } catch (error) {

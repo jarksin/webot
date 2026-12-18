@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { directoryEntriesFromContacts, isDirectoryContactId } from "./contact-directory.js";
 import { createProvider } from "./providers.js";
 import { groupTriggerMode, TRIGGER_MODES } from "./group-policy.js";
@@ -34,6 +34,12 @@ export function chatSettingKey(account, conversation = "") {
 
 export function messageConversation(message) {
   return message.conversationId || `${message.chatType || "private"}:${message.chatId}`;
+}
+
+function belongsToAccount(message, account, protocol) {
+  return message?.sourceId === account.id && message.transport === account.transport &&
+    String(message.selfId || "").toLowerCase() === account.selfId.toLowerCase() &&
+    (!protocol || (message.protocol || "gw") === protocol);
 }
 
 export function maskSecret(secret) {
@@ -247,13 +253,69 @@ export class ChatWorkspace {
     return this.app.caseStore.runtimeSetting(`workers-paused:${chatSettingKey(account)}`, "0") === "1";
   }
 
+  autoReply(account) {
+    return this.app.caseStore.runtimeSetting(`auto-reply:${chatSettingKey(account)}`, "1") === "1";
+  }
+
+  ownsPending(caseId, account, protocol) {
+    const { caseStore } = this.app;
+    const cursor = caseStore.workerSession(caseId)?.last_processed_message_id;
+    const messages = caseStore.pendingMessages(caseId, cursor);
+    return messages.length > 0 && messages.every(({ message }) => belongsToAccount(message, account, protocol));
+  }
+
+  workerControls(account, protocol, input) {
+    const { caseManager, caseStore } = this.app;
+    const key = chatSettingKey(account);
+    const paused = this.workersPaused(account);
+    const pending = [];
+    for (const id of caseStore.pendingCaseIds(-1, account.id)) {
+      if (caseManager.running.has(id) || !this.ownsPending(id, account, protocol)) continue;
+      pending.push([id, caseStore.caseRow(id).last_message_id]);
+    }
+    const snapshot = createHash("sha256").update(JSON.stringify([key, pending])).digest("hex");
+    if (Object.hasOwn(input, "autoReply")) {
+      if (typeof input.autoReply !== "boolean") throw chatError(400, "Auto Reply 开关无效");
+      caseStore.setRuntimeSetting(`auto-reply:${key}`, input.autoReply ? "1" : "0");
+      if (!input.autoReply) {
+        for (const run of caseManager.running.values()) {
+          if (belongsToAccount(run.trigger, account, protocol)) run.draftOnly = true;
+        }
+      }
+    }
+    if (Object.hasOwn(input, "discard") && (input.discard !== true || !paused)) {
+      throw chatError(409, "请先关闭 Workers，再丢弃排队任务");
+    }
+    if ((input.discard || (paused && input.paused === false)) && pending.length && input.snapshot !== snapshot) {
+      throw chatError(409, "排队任务已变化，请刷新后重新确认");
+    }
+    if (input.discard) {
+      for (const [id] of pending) caseManager.discardCase(id);
+    }
+    if (Object.hasOwn(input, "paused")) {
+      if (typeof input.paused !== "boolean") throw chatError(400, "Worker 开关无效");
+      caseStore.setRuntimeSetting(`workers-paused:${key}`, input.paused ? "1" : "0");
+      if (paused && !input.paused) {
+        for (const [id] of pending) {
+          const cursor = caseStore.workerSession(id)?.last_processed_message_id || 0;
+          if (caseManager.automaticTasks(id, cursor).length) caseManager.enqueue(id);
+        }
+      }
+    }
+    return {
+      paused: this.workersPaused(account), autoReply: this.autoReply(account),
+      discardable: input.discard ? 0 : pending.length, snapshot,
+      ...(input.discard ? { discarded: pending.length } : {}),
+    };
+  }
+
   forMessage(message) {
     const account = this.account(message.transport, message.sourceId);
     if (!account) return {};
     const settings = this.effective(account, messageConversation(message));
-    return this.workersPaused(account)
-      ? { ...settings, workersPaused: true, autoRun: false, autoSend: false }
-      : settings;
+    if (!this.autoReply(account)) settings.autoReply = false;
+    if (this.workersPaused(account)) settings.workersPaused = true;
+    return settings;
   }
 
   sanitizeOverrides(raw = {}) {
@@ -267,7 +329,8 @@ export class ChatWorkspace {
   accountSummary(account, scopedAccount) {
     const binding = scopedAccount || this.portalBinding(account);
     const eff = this.effective(account, "", undefined, binding);
-    const aiState = !eff.autoRun ? "manual" : eff.autoSend && this.app.caseManager.autoReply() ? "auto" : "draft";
+    const aiState = !eff.autoRun || this.workersPaused(account) ? "manual" :
+      eff.autoSend && this.autoReply(account) && this.app.caseManager.autoReply() ? "auto" : "draft";
     return {
       ...account,
       aiState,
@@ -311,17 +374,12 @@ export class ChatWorkspace {
     }
 
     if (action === "workers") {
-      if (Object.hasOwn(input, "paused")) {
-        if (typeof input.paused !== "boolean") throw chatError(400, "Worker 开关无效");
-        this.app.caseStore.setRuntimeSetting(
-          `workers-paused:${chatSettingKey(account)}`, input.paused ? "1" : "0",
-        );
-      }
-      return { paused: this.workersPaused(account) };
+      return this.workerControls(account, protocol, input);
     }
 
     if (action === "conversations") {
-      const autoReply = this.app.caseManager.autoReply();
+      const autoReply = this.autoReply(account) && this.app.caseManager.autoReply();
+      const paused = this.workersPaused(account);
       const rawConversations = this.app.caseStore.chatConversations(account, protocol);
       const unnamedPeers = rawConversations
         .filter((chat) => chat.type !== "official" && !chat.name)
@@ -341,7 +399,7 @@ export class ChatWorkspace {
         const convOverride = this.overrides(account, chat.id);
         return {
           ...chat,
-          aiState: !eff.autoRun ? "manual" : eff.autoSend && autoReply ? "auto" : "draft",
+          aiState: paused || !eff.autoRun ? "manual" : eff.autoSend && autoReply ? "auto" : "draft",
           hasOverride: Object.keys(convOverride).length > 0,
         };
       });
@@ -387,7 +445,7 @@ export class ChatWorkspace {
       return { caseDetail: detail };
     }
 
-    const rows = conversation
+    const rows = conversation && action !== "case-action"
       ? this.app.caseStore.chatMessages(account, conversation, protocol, input.before)
       : [];
 
@@ -439,20 +497,23 @@ export class ChatWorkspace {
     }
 
     if (action === "case-action") {
-      if (scopedAccount && input.action !== "run") {
-        throw chatError(403, "Portal 模式仅支持重跑失败的回复");
+      if (scopedAccount && !["run", "stop", "discard"].includes(input.action)) {
+        throw chatError(403, "Portal 不支持此操作");
       }
       if (!conversation) throw chatError(400, "请选择会话");
       const caseId = this.app.caseStore.chatConversationCaseId(account, conversation, protocol, Boolean(scopedAccount));
       if (!caseId) throw chatError(404, "当前会话暂无关联 Case");
+      const row = this.app.caseStore.caseRow(caseId);
+      if (scopedAccount) {
+        const latest = this.app.caseStore.latestMessage(caseId)?.message;
+        const run = this.app.caseManager.running.get(caseId);
+        if (!belongsToAccount(latest, account, protocol) || (run && !belongsToAccount(run.trigger, account, protocol))) {
+          throw chatError(404, "当前会话暂无关联 Case");
+        }
+      }
       if (input.action === "run") {
         if (scopedAccount) {
-          const latest = this.app.caseStore.latestMessage(caseId)?.message;
-          if (!latest || latest.sourceId !== account.id || latest.transport !== account.transport ||
-            String(latest.selfId || "").toLowerCase() !== account.selfId.toLowerCase() ||
-            (latest.protocol || "gw") !== protocol) {
-            throw chatError(404, "当前会话暂无关联 Case");
-          }
+          if (this.workersPaused(account)) throw chatError(409, "请先开启 Workers");
           if (!account.enabled) throw chatError(409, "账号已停用，无法重跑");
           if (!this.app.caseStore.canRetryChatCase(caseId)) {
             throw chatError(409, "仅支持重跑尚未生成回复的失败会话");
@@ -462,8 +523,22 @@ export class ChatWorkspace {
         if (scopedAccount && !result.queued) throw chatError(409, "任务已在队列中或正在运行");
         return { ran: true, ...result };
       }
+      if (["stop", "discard"].includes(input.action) && input.updatedAt !== row.updated_at) {
+        throw chatError(409, "会话已变化，请刷新后重试");
+      }
       if (input.action === "stop") {
+        if (!this.app.caseManager.running.has(caseId)) throw chatError(409, "此会话当前未运行");
         return { stopped: this.app.stopCase(caseId) };
+      }
+      if (input.action === "discard") {
+        if (!["new", "waiting"].includes(row.status) || this.app.caseManager.running.has(caseId)) {
+          throw chatError(409, "此会话不在排队中");
+        }
+        if (scopedAccount && !this.ownsPending(caseId, account, protocol)) {
+          throw chatError(409, "当前会话没有可丢弃的任务");
+        }
+        this.app.discardCase(caseId);
+        return { discarded: true };
       }
       if (input.action === "clear") {
         return { cleared: true, ...(await this.app.clearCaseContext(caseId)) };
