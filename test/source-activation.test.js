@@ -3,8 +3,21 @@ import test from "node:test";
 import {
   activationSuppressed,
   createSourceActivator,
+  deployedRevision,
   sourceCandidate,
 } from "../src/source-activation.js";
+
+test("reads the deployed revision from the installation without Git", async () => {
+  const revision = "b".repeat(40);
+  assert.equal(await deployedRevision("/repo", async (file) => {
+    assert.equal(file, "/repo/.webot-revision");
+    return `${revision}\n`;
+  }), revision);
+  assert.equal(await deployedRevision("/repo", async () => "invalid"), "");
+  assert.equal(await deployedRevision("/repo", async () => {
+    throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  }), "");
+});
 
 test("detects explicit requests not to restart", () => {
   assert.equal(activationSuppressed("先不重启，提交代码就行"), true);

@@ -6,6 +6,7 @@ import { WebotApplication } from "../src/application.js";
 import { createLogger } from "../src/logger.js";
 import { createServer } from "../src/server.js";
 import { SettingsStore } from "../src/settings-store.js";
+import { deployedRevision } from "../src/source-activation.js";
 import { WEBOT_VERSION } from "../src/version.js";
 
 async function main() {
@@ -23,6 +24,10 @@ async function main() {
   );
   const logger = createLogger(process.env.WEBOT_LOG_LEVEL || "info");
   const revisionFile = process.env.WEBOT_SOURCE_REVISION_FILE;
+  if (!process.env.WEBOT_SOURCE_REVISION && process.argv[1]?.endsWith("/bin/webot.js")) {
+    const revision = await deployedRevision(path.dirname(path.dirname(process.argv[1])));
+    if (revision) process.env.WEBOT_SOURCE_REVISION = revision;
+  }
   const application = new WebotApplication({
     settingsStore,
     logger,

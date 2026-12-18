@@ -5,6 +5,15 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+export async function deployedRevision(repoDir, readFile = fs.readFile) {
+  const marker = path.join(repoDir, ".webot-revision");
+  const revision = await readFile(marker, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision.trim()) ? revision.trim() : "";
+}
+
 export function activationSuppressed(text) {
   return /(?:不要|不用|暂不|先不|别)(?:自动|受控)?重启|do not restart|no restart/i.test(
     String(text || ""),
