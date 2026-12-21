@@ -190,6 +190,7 @@ export function serializeConfig(config) {
       sources: config.telegram.sources.map((source) => ({
         id: source.id,
         assistant: { ...source.assistant },
+        knowledgeBase: { ...(source.knowledgeBase || {}) },
         verifiedId: source.verifiedId,
         displayName: source.displayName,
         enabled: source.enabled,

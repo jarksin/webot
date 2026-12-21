@@ -254,10 +254,8 @@ export class WebotApplication {
 
   knowledgeConfigFor(config, message) {
     const base = config.knowledgeBase;
-    const source = !message?.transport || message.transport === "pad"
-      ? this.padSourceFor(config, message?.sourceId)
-      : null;
-    const override = source?.knowledgeBase;
+    const transport = message?.transport || "pad";
+    const override = config[transport]?.sources?.find((source) => source.id === message?.sourceId)?.knowledgeBase;
     if (!override || !Object.keys(override).length) return base;
     const enabled = override.enabled === undefined || override.enabled === null
       ? base.enabled
@@ -314,7 +312,7 @@ export class WebotApplication {
         knowledgeEnabled: (message) => this.knowledgeConfigFor(config, message).enabled,
         searchKnowledge: (query, context) =>
           this.searchKnowledgeForMessage(config, query, context),
-        readAgentPolicy: (message) => this.workspacePolicy.readEffective(message?.sourceId),
+        readAgentPolicy: (message) => this.workspacePolicy.readEffective(message?.sourceId, message?.transport),
       }),
     };
   }
@@ -347,19 +345,19 @@ export class WebotApplication {
     return [...merged.values()];
   }
 
-  accountKnowledgeDir(sourceId) {
+  accountKnowledgeDir(sourceId, transport = "pad") {
     const id = String(sourceId || "").trim();
-    if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+    if (id === "." || id === ".." || !/^[A-Za-z0-9._-]+$/.test(id)) {
       throw new Error(`invalid source id for knowledge base: ${id || "<empty>"}`);
     }
-    return path.join(this.config.dataDir, "kb", "accounts", id);
+    return path.join(this.config.dataDir, "kb", transport === "telegram" ? "telegram-accounts" : "accounts", id);
   }
 
-  accountKnowledgeBase(sourceId) {
-    const source = this.padSourceFor(this.config, sourceId);
+  accountKnowledgeBase(sourceId, transport = "pad") {
+    const source = this.config[transport].sources.find((item) => item.id === sourceId);
     const localDir = source?.knowledgeBase?.localDir
       ? path.resolve(source.knowledgeBase.localDir)
-      : this.accountKnowledgeDir(sourceId);
+      : this.accountKnowledgeDir(sourceId, transport);
     return new KnowledgeBaseCloud(
       {
         ...this.config.knowledgeBase,
@@ -1484,15 +1482,15 @@ export class WebotApplication {
     return this.knowledgeBase.sync();
   }
 
-  agentDocument(sourceId = "") {
+  agentDocument(sourceId = "", transport) {
     const id = String(sourceId || "").trim();
-    return id ? this.workspacePolicy.readAccount(id) : this.workspacePolicy.read();
+    return id ? this.workspacePolicy.readAccount(id, transport) : this.workspacePolicy.read();
   }
 
-  saveAgentDocument(content, baseHash, sourceId = "") {
+  saveAgentDocument(content, baseHash, sourceId = "", transport) {
     const id = String(sourceId || "").trim();
     return id
-      ? this.workspacePolicy.writeAccount(id, content, baseHash)
+      ? this.workspacePolicy.writeAccount(id, content, baseHash, transport)
       : this.workspacePolicy.write(content, baseHash);
   }
 

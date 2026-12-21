@@ -30,6 +30,22 @@ Disabled accounts cannot run or send. Pending cases stay visible in Discard;
 even after re-enabling, run or discard each held case explicitly. Enabling
 Workers with a backlog requires confirmation against the current queue.
 
+## Account instructions and knowledge
+
+In **设置 → 管理账号**, select the Telegram account. Under **AGENTS.md**, copy
+the global instructions or write an account policy and save it. Clear the
+editor and save to resume inheritance. Under **知识库**, choose the directory,
+approval filter and retrieval limits, then save the configuration. Blank
+fields inherit global values.
+
+The chat workspace’s **账号 AI 设置** also lets you edit the policy and manage
+individual Markdown notes. Saving the first note enables the account library.
+By default, Telegram and WeChat keep separate account files even when their
+source IDs match. An explicitly configured directory takes precedence.
+For the local `/api/admin/agent` endpoint, pass `transport=telegram` alongside
+`sourceId` in the GET query or PUT JSON body. Omitting the transport selects
+the original WeChat account location.
+
 ## Configuration
 
 Add `telegram` to `channels` and configure one or more sources:

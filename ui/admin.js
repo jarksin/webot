@@ -299,6 +299,10 @@ function isTelegram(source) {
   return settings.telegram?.sources?.includes(source);
 }
 
+function accountDocKey(source) {
+  return isTelegram(source) ? `telegram:${source.id}` : source.id;
+}
+
 function accountIdentity(source) {
   return isTelegram(source)
     ? `Telegram · ${sourceStatus(source)?.bridge?.selfId || source.verifiedId || source.id}`
@@ -762,7 +766,7 @@ function settingsRailMarkup(sources) {
           const active = settingsScope === "account" && index === selectedSource;
           const dot = !item.enabled ? "is-disabled" : connected ? "is-online" : "is-idle";
           const modeText = item.assistant?.mode ? backendModeLabel(item.assistant.mode) : `继承·${globalMode}`;
-          const hasCustomAgent = accountAgentDocs.get(item.id)?.custom === true;
+          const hasCustomAgent = accountAgentDocs.get(accountDocKey(item))?.custom === true;
           const hasCustomKb = item.knowledgeBase && Object.keys(item.knowledgeBase).length > 0;
           return `
             <button type="button" class="rail-account-item ${active ? "active" : ""}" data-source-index="${index}">
@@ -824,7 +828,7 @@ function refreshConnections() {
 
 function accountWorkspaceMarkup(source) {
   const tg = isTelegram(source);
-  const agentDoc = accountAgentDocs.get(source.id);
+  const agentDoc = accountAgentDocs.get(accountDocKey(source));
   const agentCustomized = agentDoc?.custom === true;
   const assistantCustomized = Boolean(source.assistant && Object.keys(source.assistant).length);
   const kbCustomized = Boolean(source.knowledgeBase && Object.keys(source.knowledgeBase).length);
@@ -833,7 +837,7 @@ function accountWorkspaceMarkup(source) {
     { key: "agent", label: "AGENTS.md", icon: "file-text", dot: agentCustomized },
     { key: "assistant", label: "助手后端", icon: "sparkles", dot: assistantCustomized },
     { key: "knowledge", label: "知识库", icon: "book-open", dot: kbCustomized },
-  ].filter((tab) => !tg || ["ingress", "assistant"].includes(tab.key));
+  ];
   if (!tabs.some((tab) => tab.key === accountSettingsTab)) accountSettingsTab = "ingress";
   let tabContent = "";
   if (accountSettingsTab === "agent") tabContent = accountAgentTabMarkup(source);
@@ -1046,7 +1050,7 @@ function accountEditor(source) {
 }
 
 function accountAgentTabMarkup(source) {
-  const doc = accountAgentDocs.get(source.id);
+  const doc = accountAgentDocs.get(accountDocKey(source));
   const loading = !doc;
   const isCustom = doc?.custom === true;
   const contentValue = doc?.content || "";
@@ -1860,12 +1864,12 @@ function readCurrentForm() {
   if (activeView === "chat-settings") readAssistantForm();
 }
 
-async function loadAccountAgentDoc(sourceId, force = false) {
-  if (!sourceId) return null;
-  if (!force && accountAgentDocs.has(sourceId)) return accountAgentDocs.get(sourceId);
+async function loadAccountAgentDoc(source) {
+  const key = accountDocKey(source);
+  const params = new URLSearchParams({ sourceId: source.id, transport: isTelegram(source) ? "telegram" : "pad" });
   try {
-    const body = await api(`/api/admin/agent?sourceId=${encodeURIComponent(sourceId)}`);
-    accountAgentDocs.set(sourceId, body.document);
+    const body = await api(`/api/admin/agent?${params}`);
+    accountAgentDocs.set(key, body.document);
     return body.document;
   } catch {
     return null;
@@ -1899,7 +1903,7 @@ async function load() {
     selectedSource = preferred >= 0 ? preferred : enabledIdx >= 0 ? enabledIdx : 0;
     selectedSourceInitialized = true;
   }
-  await Promise.all(settings.pad.sources.map((src) => loadAccountAgentDoc(src.id, true)));
+  await Promise.all(accountSources().map(loadAccountAgentDoc));
   knowledgeDocuments = knowledgeBody.documents || [];
   directoryEntries = directoryBody.entries || [];
   if (selectedKnowledge?.file) {
@@ -1950,9 +1954,9 @@ document.addEventListener("input", (event) => {
   }
   if (event.target.id === "account-agent-editor") {
     accountAgentDirty = true;
-    const source = settings?.pad?.sources?.[selectedSource];
-    if (source && accountAgentDocs.has(source.id)) {
-      accountAgentDocs.set(source.id, { ...accountAgentDocs.get(source.id), content: event.target.value });
+    const source = accountSources()[selectedSource];
+    if (source && accountAgentDocs.has(accountDocKey(source))) {
+      accountAgentDocs.set(accountDocKey(source), { ...accountAgentDocs.get(accountDocKey(source)), content: event.target.value });
     }
     document.querySelector('[data-action="save-account-agent"]')?.removeAttribute("disabled");
     return;
@@ -2074,9 +2078,9 @@ document.addEventListener("click", async (event) => {
     readAccountForm();
     accountAgentDirty = false;
     accountSettingsTab = accountTabButton.dataset.accountTab;
-    const source = settings?.pad?.sources?.[selectedSource];
-    if (accountSettingsTab === "agent" && source?.id && !accountAgentDocs.has(source.id)) {
-      await loadAccountAgentDoc(source.id);
+    const source = accountSources()[selectedSource];
+    if (accountSettingsTab === "agent" && source?.id && !accountAgentDocs.has(accountDocKey(source))) {
+      await loadAccountAgentDoc(source);
     }
     render();
     return;
@@ -2089,9 +2093,9 @@ document.addEventListener("click", async (event) => {
     accountBackendTestResult = null;
     settingsScope = "account";
     selectedSource = Number(sourceButton.dataset.sourceIndex);
-    const source = settings?.pad?.sources?.[selectedSource];
-    if (source?.id && !accountAgentDocs.has(source.id)) {
-      await loadAccountAgentDoc(source.id);
+    const source = accountSources()[selectedSource];
+    if (source?.id && !accountAgentDocs.has(accountDocKey(source))) {
+      await loadAccountAgentDoc(source);
     }
     render();
     return;
@@ -2303,48 +2307,50 @@ document.addEventListener("click", async (event) => {
       showNotice("全局 AGENTS.md 已保存，下一个 worker 会读取新策略");
       render();
     } else if (action === "copy-global-agent") {
-      const source = settings.pad.sources[selectedSource];
+      const source = accountSources()[selectedSource];
       if (!source) return;
-      const existing = accountAgentDocs.get(source.id) || { sourceId: source.id, custom: false, inherited: true, hash: "" };
-      accountAgentDocs.set(source.id, { ...existing, content: agentDocument?.content || "" });
+      const existing = accountAgentDocs.get(accountDocKey(source)) || { sourceId: source.id, custom: false, inherited: true, hash: "" };
+      accountAgentDocs.set(accountDocKey(source), { ...existing, content: agentDocument?.content || "" });
       accountAgentDirty = true;
       render();
       document.querySelector("#account-agent-editor")?.focus();
     } else if (action === "save-account-agent") {
-      const source = settings.pad.sources[selectedSource];
+      const source = accountSources()[selectedSource];
       if (!source) return;
-      const existing = accountAgentDocs.get(source.id);
+      const existing = accountAgentDocs.get(accountDocKey(source));
       const updated = (
         await api("/api/admin/agent", {
           method: "PUT",
           body: JSON.stringify({
             sourceId: source.id,
+            transport: isTelegram(source) ? "telegram" : "pad",
             content: document.querySelector("#account-agent-editor").value,
             baseHash: existing?.hash || "",
           }),
         })
       ).document;
-      accountAgentDocs.set(source.id, updated);
+      accountAgentDocs.set(accountDocKey(source), updated);
       accountAgentDirty = false;
       showNotice(updated.custom
         ? `账号「${source.displayName || source.id}」的独立 AGENTS.md 已保存`
         : `账号「${source.displayName || source.id}」已恢复继承全局 AGENTS.md`);
       render();
     } else if (action === "reset-account-agent") {
-      const source = settings.pad.sources[selectedSource];
+      const source = accountSources()[selectedSource];
       if (!source || !confirm(`清除「${source.displayName || source.id}」的独立 AGENTS.md，恢复继承全局策略？`)) return;
-      const existing = accountAgentDocs.get(source.id);
+      const existing = accountAgentDocs.get(accountDocKey(source));
       const updated = (
         await api("/api/admin/agent", {
           method: "PUT",
           body: JSON.stringify({
             sourceId: source.id,
+            transport: isTelegram(source) ? "telegram" : "pad",
             content: "",
             baseHash: existing?.hash || "",
           }),
         })
       ).document;
-      accountAgentDocs.set(source.id, updated);
+      accountAgentDocs.set(accountDocKey(source), updated);
       accountAgentDirty = false;
       showNotice("已恢复继承全局 AGENTS.md");
       render();

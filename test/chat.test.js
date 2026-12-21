@@ -807,7 +807,13 @@ test("accounts isolate AGENTS.md, assistant backend, and knowledge base dynamica
 
   const settingsStore = new SettingsStore(path.join(directory, "settings.json"));
   await settingsStore.save({
-    channels: ["pad"],
+    channels: ["pad", "telegram"],
+    telegram: {
+      sources: [{
+        id: "sales", sessionPath: path.join(directory, "tg-sales.session"),
+        assistant: { mode: "openai-compatible", llmBaseUrl: llmUrl, llmApiKey: "tg-key", model: "tg-model" },
+      }],
+    },
     caseManagement: { autoRun: false },
     knowledgeBase: { enabled: true, localDir: globalKbDir, requireApproved: true },
     pad: {
@@ -898,6 +904,54 @@ test("accounts isolate AGENTS.md, assistant backend, and knowledge base dynamica
   assert.equal(updateResult.apply.mode, "dynamic");
   // Secret preserved even though redacted in public settings
   assert.equal(app.config.pad.sources[0].assistant.llmApiKey, "sales-secret-key-12345");
+
+  const tg = { transport: "telegram", sourceId: "sales" };
+  const chat = (action, input = {}) => app.chats.request(action, { ...tg, ...input });
+  const before = await chat("settings");
+  assert.equal(before.agentPolicy, "");
+  assert.equal(before.rules, undefined);
+  assert.equal(before.knowledge.enabled, true);
+  const saved = await chat("settings", { change: { agentPolicy: "# TG 专属策略", kbEnabled: false } });
+  assert.equal(saved.knowledge.enabled, false);
+  const adminDoc = await (await fetch(`${base}/api/admin/agent?${new URLSearchParams(tg)}`)).json();
+  assert.match(adminDoc.document.content, /TG 专属策略/);
+  const note = await chat("kb", { op: "save", title: "销售报价", content: "TG 专享价 188 元。" });
+  const file = note.notes[0].file;
+  assert.match((await chat("kb", { file })).document.content, /188/);
+  assert.equal((await chat("settings")).knowledge.noteCount, 1);
+  const tgSettings = app.settings().telegram;
+  assert.equal(tgSettings.sources[0].knowledgeBase.localDir, app.accountKnowledgeDir(tg.sourceId, tg.transport));
+  Object.assign(tgSettings.sources[0].knowledgeBase, { requireApproved: true, maxNotes: 1, maxCharsPerNote: 500 });
+  assert.equal((await app.updateSettings({ telegram: tgSettings })).apply.mode, "dynamic");
+  assert.equal(app.knowledgeConfigFor(app.config, tg).maxNotes, 1);
+  const tgReply = () => app.providerFor(app.config).provider.reply({
+    caseId: "case-telegram",
+    message: { ...tg, chatType: "private", senderId: "tg:7", chatId: "tg:7", text: "全局说明与销售报价" },
+    history: [],
+  });
+  assert.equal((await tgReply()).text, "ok:tg-model");
+  const prompt = capturedBodies.at(-1).body.messages[0].content;
+  assert.match(prompt, /TG 专属策略/);
+  assert.match(prompt, /188/);
+  assert.doesNotMatch(prompt, /销售专属策略|9900|全局通用文档/);
+  assert.equal(app.knowledgeConfigFor(app.config, { transport: "pad", sourceId: "sales" }).localDir, salesKbDir);
+  await chat("kb", { op: "delete", file });
+  assert.equal((await chat("kb")).notes.length, 0);
+  const clear = await fetch(`${base}/api/admin/agent`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...tg, content: "", baseHash: adminDoc.document.hash }),
+  });
+  assert.equal((await clear.json()).document.inherited, true);
+  assert.equal((await chat("settings")).agentPolicy, "");
+  await app.updateSettings({ telegram: { sources: [{ id: tg.sourceId, knowledgeBase: {
+    localDir: "", enabled: null, requireApproved: null, maxNotes: null, maxCharsPerNote: null,
+  } }] } });
+  assert.deepEqual(app.settings().telegram.sources[0].knowledgeBase, {});
+  await tgReply();
+  assert.match(capturedBodies.at(-1).body.messages[0].content, /全局通用文档/);
+  assert.doesNotMatch(capturedBodies.at(-1).body.messages[0].content, /TG 专属策略|专享价/);
+  assert.match((await app.agentDocument("sales", "pad")).content, /销售专属策略/);
 
   // Clearing sales AGENTS.md restores global inheritance
   const resetDoc = await (await fetch(`${base}/api/admin/agent`, {

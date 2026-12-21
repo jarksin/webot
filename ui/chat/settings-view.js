@@ -672,10 +672,10 @@ export function renderAccountSettingsView(container, {
         blockedSenderIds: blockedSendersInput.value,
         blockedChatIds: blockedGroupsInput.value,
       };
-      change.agentPolicy = agentPolicyInput.value;
     }
     if (knowledge) {
-      change.kbEnabled = kbEnabledSwitch.input.checked;
+      if (agentPolicyInput.value !== agentPolicy) change.agentPolicy = agentPolicyInput.value;
+      if (kbEnabledSwitch.input.checked !== knowledge.enabled) change.kbEnabled = kbEnabledSwitch.input.checked;
     }
     feedbackEl.textContent = "";
     try {
@@ -812,7 +812,7 @@ export function renderAccountSettingsView(container, {
       el(
         "div",
         { className: "settings-section-head" },
-        el("h2", { text: rules ? "4. 客服人设与专属规则（AGENTS.md）" : "3. 客服人设与回复指令" }),
+        el("h2", { text: `${rules ? 4 : 3}. 客服人设与专属规则（AGENTS.md）` }),
         el("p", { text: "定义角色身份、话术语气与转人工规范，不同账号可独立配置（如销售顾问 / 售后支持）。" }),
       ),
       el(
@@ -843,7 +843,7 @@ export function renderAccountSettingsView(container, {
         className: "settings-note",
         text: "模型通道协议提示词在全局「聊天设置 → 助手后端 → 模型通道提示词」中统一查看和编辑。账号人设、会话覆盖和 AGENTS.md 仍分别生效。",
       }) : null,
-      rules
+      knowledge
         ? el(
           "div",
           { className: "form-row" },
@@ -862,7 +862,7 @@ export function renderAccountSettingsView(container, {
           el(
             "div",
             {},
-            el("h2", { text: "5. 个性化知识库" }),
+            el("h2", { text: `${rules ? 5 : 4}. 个性化知识库` }),
             el("p", { text: "上传或录入该账号专属的产品资料、报价与常见问答，AI 自动检索精准回复，与其他账号完全隔离。" }),
           ),
           el(

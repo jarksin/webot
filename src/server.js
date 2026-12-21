@@ -321,6 +321,7 @@ export function createServer({
             ok: true,
             document: await application.agentDocument(
               String(url.searchParams.get("sourceId") || ""),
+              url.searchParams.get("transport"),
             ),
           });
           return;
@@ -336,6 +337,7 @@ export function createServer({
               body.content,
               String(body.baseHash || ""),
               String(body.sourceId || ""),
+              body.transport,
             ),
           });
           return;

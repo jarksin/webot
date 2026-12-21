@@ -68,16 +68,16 @@ export class WorkspacePolicy {
     return this.read();
   }
 
-  accountFile(sourceId) {
+  accountFile(sourceId, transport) {
     const id = String(sourceId || "").trim();
-    if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+    if (id === "." || id === ".." || !/^[A-Za-z0-9._-]+$/.test(id)) {
       throw new Error(`invalid account id for AGENTS.md: ${id || "<empty>"}`);
     }
-    return path.join(this.directory, "accounts", id, "AGENTS.md");
+    return path.join(this.directory, transport === "telegram" ? "telegram-accounts" : "accounts", id, "AGENTS.md");
   }
 
-  async readAccount(sourceId) {
-    const file = this.accountFile(sourceId);
+  async readAccount(sourceId, transport) {
+    const file = this.accountFile(sourceId, transport);
     try {
       const content = await fs.readFile(file, "utf8");
       return {
@@ -103,18 +103,18 @@ export class WorkspacePolicy {
     }
   }
 
-  async readEffective(sourceId) {
+  async readEffective(sourceId, transport) {
     if (sourceId && /^[A-Za-z0-9._-]+$/.test(String(sourceId).trim())) {
-      const accountDoc = await this.readAccount(String(sourceId).trim());
+      const accountDoc = await this.readAccount(String(sourceId).trim(), transport);
       if (accountDoc.custom && accountDoc.content.trim()) return accountDoc;
     }
     return this.read();
   }
 
-  async writeAccount(sourceId, content, baseHash = "") {
-    const file = this.accountFile(sourceId);
+  async writeAccount(sourceId, content, baseHash = "", transport) {
+    const file = this.accountFile(sourceId, transport);
     const value = String(content ?? "");
-    const current = await this.readAccount(sourceId);
+    const current = await this.readAccount(sourceId, transport);
     if (baseHash && current.hash && baseHash !== current.hash) {
       const error = new Error("AGENTS.md changed on disk");
       error.code = "FILE_CONFLICT";
@@ -123,7 +123,7 @@ export class WorkspacePolicy {
     }
     if (!value.trim()) {
       await fs.rm(file, { force: true });
-      return this.readAccount(sourceId);
+      return this.readAccount(sourceId, transport);
     }
     if (Buffer.byteLength(value) > MAX_AGENT_BYTES) {
       throw new Error("AGENTS.md is too large");
@@ -135,6 +135,6 @@ export class WorkspacePolicy {
     });
     await fs.rename(temporary, file);
     await fs.chmod(file, 0o600);
-    return this.readAccount(sourceId);
+    return this.readAccount(sourceId, transport);
   }
 }

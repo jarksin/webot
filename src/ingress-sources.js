@@ -42,7 +42,7 @@ export function normalizeSourceAssistant(value) {
   return out;
 }
 
-function normalizeSourceKnowledgeBase(value) {
+export function normalizeSourceKnowledgeBase(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const out = {};
   if (typeof value.enabled === "boolean") out.enabled = value.enabled;

@@ -849,8 +849,7 @@ export class ChatWorkspace {
     }
 
     if (action === "kb") {
-      if (account.transport !== "pad") throw chatError(400, "当前渠道暂不支持专属知识库");
-      const kb = this.app.accountKnowledgeBase(account.id);
+      const kb = this.app.accountKnowledgeBase(account.id, account.transport);
       if (input.op === "save") {
         const rawTitle = String(input.title || "").trim();
         const rawBody = String(input.content || "").trim();
@@ -867,12 +866,12 @@ export class ChatWorkspace {
         const doc = await kb.writeDocument(file, fullContent);
         // Ensure this account's knowledgeBase points to its isolated directory and is enabled
         const current = this.app.settingsStore.current();
-        const sources = Array.isArray(current.pad?.sources) ? current.pad.sources : [];
+        const sources = current[account.transport]?.sources || [];
         const target = sources.find((s) => s.id === account.id);
-        if (target && (!target.knowledgeBase?.localDir || target.knowledgeBase?.enabled === false)) {
+        if (target && (!target.knowledgeBase?.localDir || target.knowledgeBase?.enabled !== true)) {
           await this.app.updateSettings({
-            pad: {
-              ...(current.pad || {}),
+            [account.transport]: {
+              ...current[account.transport],
               sources: sources.map((s) =>
                 s.id === account.id
                   ? {
@@ -881,7 +880,7 @@ export class ChatWorkspace {
                         ...(s.knowledgeBase || {}),
                         enabled: true,
                         localDir: kb.config.localDir,
-                        requireApproved: false,
+                        requireApproved: s.knowledgeBase?.requireApproved ?? false,
                       },
                     }
                   : s,
@@ -948,7 +947,7 @@ export class ChatWorkspace {
           }
           continue;
         }
-        if (!conversation && key === "rules" && value && typeof value === "object" && !Array.isArray(value)) {
+        if (!conversation && account.transport === "pad" && key === "rules" && value && typeof value === "object" && !Array.isArray(value)) {
           sourcePatch ||= {};
           for (const boolKey of ["ignoreAllowlist", "groupMentionAnywhere", "keywordOnly", "allowlistOnly", "autoAcceptFriends", "autoReceiveRedPackets"]) {
             if (typeof value[boolKey] === "boolean") sourcePatch[boolKey] = value[boolKey];
@@ -1028,17 +1027,17 @@ export class ChatWorkspace {
           throw chatError(409, "请配置 API Key 和模型名称");
         }
       }
-      if ((sourcePatch || groupTriggerPatch) && account.transport === "pad") {
+      if (sourcePatch || groupTriggerPatch) {
         const current = this.app.settingsStore.current();
-        const sources = Array.isArray(current.pad?.sources) ? current.pad.sources : [];
+        const sources = current[account.transport]?.sources || [];
         const { kbEnabled, ...ruleFields } = sourcePatch || {};
         if (groupTriggerPatch && !sources.some((s) => s.id === account.id)) {
           throw chatError(409, "此群规则由外部配置管理，无法在此处修改");
         }
         if (sources.some((s) => s.id === account.id)) {
           await this.app.updateSettings({
-            pad: {
-              ...(current.pad || {}),
+            [account.transport]: {
+              ...current[account.transport],
               sources: sources.map((s) =>
                 s.id === account.id
                   ? {
@@ -1055,8 +1054,8 @@ export class ChatWorkspace {
                             knowledgeBase: {
                               ...(s.knowledgeBase || {}),
                               enabled: kbEnabled,
-                              localDir: s.knowledgeBase?.localDir || this.app.accountKnowledgeDir(account.id),
-                              requireApproved: false,
+                              localDir: s.knowledgeBase?.localDir || this.app.accountKnowledgeDir(account.id, account.transport),
+                              requireApproved: s.knowledgeBase?.requireApproved ?? false,
                             },
                           }
                         : {}),
@@ -1067,8 +1066,8 @@ export class ChatWorkspace {
           });
         }
       }
-      if (agentPolicyUpdate !== undefined && account.transport === "pad") {
-        await this.app.saveAgentDocument(agentPolicyUpdate, "", account.id);
+      if (agentPolicyUpdate !== undefined) {
+        await this.app.saveAgentDocument(agentPolicyUpdate, "", account.id, account.transport);
       }
       if (editingGroupTrigger) {
         const alternateId = conversation.startsWith(groupPrefix) ? `group:${groupId}` : `${groupPrefix}${groupId}`;
@@ -1092,17 +1091,13 @@ export class ChatWorkspace {
       const trial = this.trialStatus(account, binding);
       const sourceDefaults = this.sourceAssistant(account);
       const { globalLists, serviceChatIds, ...globalAssistant } = scopedAccount ? this.portalAssistant(account) : {};
-      const source = account.transport === "pad"
-        ? this.app.padSourceFor(this.app.config, account.id)
-        : account.transport === "telegram"
-          ? this.app.config.telegram?.sources?.find((item) => item.id === account.id) || null
-          : null;
+      const source = this.app.config[account.transport].sources.find((item) => item.id === account.id);
       const supportsRedPackets = account.transport === "pad" && account.protocol !== "qw_pad";
       let rules = null;
       let agentPolicy = "";
       let knowledge = null;
-      if (!conversation && account.transport === "pad") {
-        if (source) {
+      if (!conversation && source) {
+        if (account.transport === "pad") {
           rules = {
             ignoreAllowlist: Boolean(source.ignoreAllowlist),
             groupMentionAnywhere: Boolean(source.groupMentionAnywhere),
@@ -1118,15 +1113,11 @@ export class ChatWorkspace {
             triggerKeywords: [...(source.triggerKeywords || [])],
             botNames: [...(source.botNames || [])],
           };
-          const kbEffective = this.app.knowledgeConfigFor(this.app.config, { transport: "pad", sourceId: account.id });
-          const notes = await this.app.accountKnowledgeBase(account.id).listDocuments().catch(() => []);
-          knowledge = {
-            enabled: Boolean(kbEffective.enabled),
-            noteCount: notes.length,
-            notes,
-          };
         }
-        const doc = await this.app.agentDocument(account.id).catch(() => null);
+        const kbEffective = this.app.knowledgeConfigFor(this.app.config, { transport: account.transport, sourceId: account.id });
+        const notes = await this.app.accountKnowledgeBase(account.id, account.transport).listDocuments().catch(() => []);
+        knowledge = { enabled: Boolean(kbEffective.enabled), noteCount: notes.length, notes };
+        const doc = await this.app.agentDocument(account.id, account.transport).catch(() => null);
         agentPolicy = doc?.content || "";
       }
       const groupPolicy = isGroupConv ? source?.groupPolicies?.[groupId] : undefined;

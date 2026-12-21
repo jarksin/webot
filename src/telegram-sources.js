@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { normalizeSourceAssistant } from "./ingress-sources.js";
+import { normalizeSourceAssistant, normalizeSourceKnowledgeBase } from "./ingress-sources.js";
 
 function stringList(value) {
   const items = Array.isArray(value)
@@ -92,6 +92,7 @@ export function normalizeTelegramSource(value, env, defaults = {}) {
     ).trim(),
     enabled: boolean(value.enabled, true),
     assistant: normalizeSourceAssistant(value.assistant),
+    knowledgeBase: normalizeSourceKnowledgeBase(value.knowledgeBase),
     verifiedId: String(value.verifiedId || ""),
     pythonBin: executable(
       value.python_bin ||
