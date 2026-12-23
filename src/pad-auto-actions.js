@@ -27,7 +27,7 @@ export async function handlePadAutoAction(message, { config, caseStore, transpor
   const autoReceiveRedPackets = typeof chatSettings?.autoReceiveRedPackets === "boolean"
     ? chatSettings.autoReceiveRedPackets
     : source.autoReceiveRedPackets;
-  const packet = message.messageType === 49 && autoReceiveRedPackets &&
+  const packet = source.protocol === "gw" && message.messageType === 49 && autoReceiveRedPackets &&
     Number(message.app?.red_packet?.app_message_type) === 2001;
   if (!friend && !packet) return null;
   const operation = friend ? "accept_friend" : "receive_red_packet";

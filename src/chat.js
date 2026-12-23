@@ -175,6 +175,8 @@ export class ChatWorkspace {
         selfId: source.selfId || "",
         enabled: source.enabled,
         protocol: source.protocol || (transport === "pad" ? "gw" : ""),
+        ...(transport === "pad" && source.protocol === "gw"
+          ? { autoReceiveRedPackets: source.autoReceiveRedPackets } : {}),
         connected: this.connectedFor(transport, source.id),
       })) : [],
     );
@@ -911,14 +913,20 @@ export class ChatWorkspace {
     const localPadGroup = !scopedAccount && account.transport === "pad" && groupId &&
       !Object.hasOwn(Object.prototype, groupId);
 
+    const supportsRedPackets = account.transport === "pad" && account.protocol === "gw" &&
+      (!scopedAccount || scopedAccount.product === "personal");
     if (action === "settings" && input.change !== undefined) {
       const change = input.change;
       if (!change || typeof change !== "object" || Array.isArray(change)) {
         throw chatError(400, "聊天设置无效");
       }
+      if (!supportsRedPackets && (change.rules?.autoReceiveRedPackets === true || change.autoReceiveRedPackets === true)) {
+        throw chatError(403, "仅个人微信可开启自动抢红包");
+      }
       const existing = this.overrides(account, conversation);
-      const groupOnly = Object.hasOwn(change, "groupTriggerRules") && Object.keys(change).length === 1;
-      const settings = groupOnly ? { ...existing } : {};
+      const rulesOnly = Object.keys(change).length === 1 &&
+        (Object.hasOwn(change, "groupTriggerRules") || Object.hasOwn(change, "rules"));
+      const settings = rulesOnly ? { ...existing } : {};
       let sourcePatch = null;
       let groupTriggerPatch = null;
       let agentPolicyUpdate;
@@ -1092,7 +1100,8 @@ export class ChatWorkspace {
       const sourceDefaults = this.sourceAssistant(account);
       const { globalLists, serviceChatIds, ...globalAssistant } = scopedAccount ? this.portalAssistant(account) : {};
       const source = this.app.config[account.transport].sources.find((item) => item.id === account.id);
-      const supportsRedPackets = account.transport === "pad" && account.protocol !== "qw_pad";
+      if (!supportsRedPackets) delete overrides.autoReceiveRedPackets;
+      const accountAutoReceiveRedPackets = supportsRedPackets && Boolean(source?.autoReceiveRedPackets);
       let rules = null;
       let agentPolicy = "";
       let knowledge = null;
@@ -1104,7 +1113,7 @@ export class ChatWorkspace {
             keywordOnly: Boolean(source.keywordOnly),
             allowlistOnly: Boolean(source.allowlistOnly),
             autoAcceptFriends: Boolean(source.autoAcceptFriends),
-            autoReceiveRedPackets: Boolean(source.autoReceiveRedPackets),
+            autoReceiveRedPackets: accountAutoReceiveRedPackets,
             supportsRedPackets,
             allowedSenderIds: [...(source.allowedSenderIds || [])],
             allowedChatIds: [...(source.allowedChatIds || [])],
@@ -1161,10 +1170,8 @@ export class ChatWorkspace {
             accountTriggerKeywords,
             groupHasMentionOnlySenders: Boolean(groupPolicy?.mentionOnlySenderIds?.length),
             supportsRedPackets,
-            accountAutoReceiveRedPackets: Boolean(source?.autoReceiveRedPackets),
-            autoReceiveRedPackets: typeof eff.autoReceiveRedPackets === "boolean"
-              ? eff.autoReceiveRedPackets
-              : Boolean(source?.autoReceiveRedPackets),
+            accountAutoReceiveRedPackets,
+            autoReceiveRedPackets: supportsRedPackets && (eff.autoReceiveRedPackets ?? accountAutoReceiveRedPackets),
           } : {}),
         },
         globalDefaults: {

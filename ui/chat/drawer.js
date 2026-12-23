@@ -274,7 +274,7 @@ export function renderConversationDrawer(container, {
     ),
     redPacketSelect ? el("div", { className: "drawer-group" },
       el("div", { className: "drawer-group-title", text: "附加功能" }),
-      el("div", { className: "drawer-field" }, el("label", { text: "自动领取红包" }), redPacketSelect),
+      el("div", { className: "drawer-field" }, el("label", { text: "自动抢红包" }), redPacketSelect),
     ) : null,
     ...(groupRulesSection ? [groupRulesSection] : []),
     el(

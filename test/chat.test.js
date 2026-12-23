@@ -1130,6 +1130,19 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   assert.deepEqual(s.rules.allowedSenderIds, ["wxid_vip1"]);
   assert.match(s.agentPolicy, /销售规则/);
 
+  // The shortcut changes just this account's default. The rest of its AI settings survive.
+  const packetDefault = async () => (await (await fetch(`${base}/api/portal-chat/accounts`, { headers: scope })).json())
+    .accounts[0].autoReceiveRedPackets;
+  assert.equal(await packetDefault(), false);
+  const enabled = await writeRules({ rules: { autoReceiveRedPackets: true } });
+  assert.equal(enabled.rules.autoReceiveRedPackets, true);
+  assert.equal(await packetDefault(), true);
+  assert.deepEqual(enabled.overrides, s.overrides);
+  assert.deepEqual(enabled.rules.allowedSenderIds, s.rules.allowedSenderIds);
+  assert.equal((await writeRules({}, outside)).effective.autoReceiveRedPackets, true);
+  await writeRules({ rules: { autoReceiveRedPackets: false } });
+  assert.equal(await packetDefault(), false);
+
   // Save & list isolated account KB note
   const saveKb = await fetch(`${base}/api/portal-chat/kb`, {
     method: "POST",
@@ -1367,6 +1380,15 @@ test("an existing WeCom binding keeps its source when another instance uses the 
     app.caseStore.close();
     await rm(directory, { recursive: true, force: true });
   });
+  const wecom = app.portalChatAccount(first.instanceId, first.token, first.selfId, first.product);
+  assert.equal((await app.chats.request("accounts", {}, wecom)).accounts[0].autoReceiveRedPackets, undefined);
+  assert.equal((await app.chats.request("settings", {}, wecom)).rules.supportsRedPackets, false);
+  for (const input of [
+    { change: { rules: { autoReceiveRedPackets: true } } },
+    { conversation: "private:peer", change: { autoReceiveRedPackets: true } },
+  ]) {
+    await assert.rejects(app.chats.request("settings", input, wecom), { statusCode: 403 });
+  }
   const second = { ...first, instanceId: "new-mac", token: "mac".repeat(16),
     apiUrl: "https://mac.invalid/qw/api", wsUrl: "wss://mac.invalid/qw/ws/123456789", accessToken: "mac" };
   const other = await app.upsertPortalBinding(second);

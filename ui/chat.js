@@ -119,6 +119,7 @@ const searchInput = $("search-input");
 const filterBar = $("filter-bar");
 const listScroll = $("list-scroll");
 const newChatBtn = $("new-chat-btn");
+const packetToggle = $("packet-toggle");
 const syncContactsBtn = $("sync-contacts-btn");
 const chatStage = $("chat-stage");
 const chatHeader = $("chat-header");
@@ -274,7 +275,16 @@ function renderAccountBar() {
   } else {
     listAccountSub.textContent = "暂无已配置账号";
   }
+  renderPacketRule();
   notifyParentAccounts();
+}
+
+function renderPacketRule() {
+  const account = activeAccount();
+  $("packet-rule").hidden = !state.scoped || state.activeTab !== "messages" ||
+    account?.product !== "personal" || typeof account.autoReceiveRedPackets !== "boolean";
+  packetToggle.checked = account?.autoReceiveRedPackets === true;
+  packetToggle.disabled = state.savingAccountSettings;
 }
 
 function renderFilterBar() {
@@ -1135,6 +1145,7 @@ function renderSettingsPane() {
         await loadConversations();
       } finally {
         state.savingAccountSettings = false;
+        renderPacketRule();
         renderSettingsPane();
         hydrateIcons();
       }
@@ -1208,6 +1219,7 @@ function applyTabLayout() {
   settingsStage.hidden = state.activeTab !== "ai-settings";
   aiSessionsStage.hidden = state.activeTab !== "ai-sessions";
   newChatBtn.hidden = state.activeTab !== "messages";
+  renderPacketRule();
   syncContactsBtn.hidden = state.activeTab !== "contacts" || !state.canSyncContacts;
 
   if (state.activeTab === "messages") {
@@ -1608,6 +1620,29 @@ window.addEventListener("message", (event) => {
 });
 
 // Event wiring
+packetToggle.addEventListener("change", async () => {
+  const account = activeAccount();
+  const enabled = packetToggle.checked;
+  state.savingAccountSettings = true;
+  packetToggle.disabled = true;
+  try {
+    const updated = await chatApi(account, "settings", {
+      change: { rules: { autoReceiveRedPackets: enabled } },
+    }, "PUT");
+    if (updated.rules?.autoReceiveRedPackets !== enabled) throw new Error("红包设置尚未生效，请刷新核对");
+    activeAccount().autoReceiveRedPackets = enabled;
+    state.accountSettings = updated;
+    showToast(`当前账号已${enabled ? "开启" : "关闭"}自动抢红包，会话单独设置优先`);
+    if (state.drawerOpen) await loadConversationSettings();
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    state.savingAccountSettings = false;
+    renderPacketRule();
+    renderSettingsPane();
+  }
+});
+
 document.querySelectorAll(".nav-tab").forEach((btn) => {
   btn.addEventListener("click", () => { void switchTab(btn.dataset.tab); });
 });

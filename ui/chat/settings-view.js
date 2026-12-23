@@ -470,11 +470,11 @@ export function renderAccountSettingsView(container, {
     "收到新好友验证时自动通过并发送自然欢迎语",
     rules ? Boolean(rules.autoAcceptFriends) : false,
   );
-  const showRedPacketRule = rules ? rules.supportsRedPackets !== false : false;
+  const showRedPacketRule = rules?.supportsRedPackets === true;
   const ruleAutoRedPackets = showRedPacketRule
     ? makeSwitch(
-      "自动领取红包",
-      "收到私聊与群聊红包时自动领取并自然致谢；单个会话可在右侧详情面板覆盖",
+      "自动抢红包",
+      "自动领取私聊和群聊红包。会话单独设置优先，开启自动回复后可自动致谢。",
       Boolean(rules.autoReceiveRedPackets),
     )
     : null;

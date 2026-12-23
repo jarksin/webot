@@ -336,6 +336,10 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 
 .list-header-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
+.packet-rule { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.packet-rule input:focus-visible + i { outline: 2px solid var(--brand); outline-offset: 2px; }
+.packet-rule input:disabled + i { opacity: 0.6; cursor: wait; }
+
 .search-box {
   position: relative;
   display: flex;

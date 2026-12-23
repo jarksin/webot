@@ -68,6 +68,17 @@ test("receives then opens a packet with gateway-provided timing context; replay 
   assert.equal(f.replies[0][1], "谢谢你的心意！");
 });
 
+test("a WeCom source never claims packets even with a stale override and a personal-shaped event", async () => {
+  const f = fixture();
+  f.source.protocol = "qw_pad";
+  const message = { ...f.message, messageType: 49, rawContent: "<packet/>",
+    app: { red_packet: { app_message_type: 2001 } } };
+  assert.equal(await handlePadAutoAction(message, {
+    ...f.dependencies, chatSettings: { autoReceiveRedPackets: true },
+  }), null);
+  assert.equal(f.calls.length, 0);
+});
+
 test("failures and uncertain responses are recorded and never automatically retried", async () => {
   const f = fixture();
   f.dependencies.transport.request = async () => { throw new Error("timeout"); };
