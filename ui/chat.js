@@ -119,7 +119,6 @@ const searchInput = $("search-input");
 const filterBar = $("filter-bar");
 const listScroll = $("list-scroll");
 const newChatBtn = $("new-chat-btn");
-const packetToggle = $("packet-toggle");
 const syncContactsBtn = $("sync-contacts-btn");
 const chatStage = $("chat-stage");
 const chatHeader = $("chat-header");
@@ -275,16 +274,35 @@ function renderAccountBar() {
   } else {
     listAccountSub.textContent = "暂无已配置账号";
   }
-  renderPacketRule();
+  if (state.scoped && current) renderWelcome(current);
   notifyParentAccounts();
 }
 
-function renderPacketRule() {
-  const account = activeAccount();
-  $("packet-rule").hidden = !state.scoped || state.activeTab !== "messages" ||
-    account?.product !== "personal" || typeof account.autoReceiveRedPackets !== "boolean";
-  packetToggle.checked = account?.autoReceiveRedPackets === true;
-  packetToggle.disabled = state.savingAccountSettings;
+function renderWelcome(account) {
+  const mode = account.workersPaused ? "paused" :
+    account.aiState === "auto" ? account.triggerMode : account.aiState;
+  const [title, detail] = {
+    paused: ["AI 客服已暂停", "开启 Workers 后，AI 会继续按账号设置处理消息。"],
+    manual: ["当前由人工回复", "收到新消息后，你可以在这里查看并回复。"],
+    draft: ["AI 先写草稿，由你确认发送", "符合触发规则的消息会生成草稿，可在「草稿」中查看。"],
+    default: ["私聊默认自动回复", "群聊中，@ 机器人或以召唤词开头即可触发回复。"],
+    all: ["私聊默认自动回复", account.selectedGroups
+      ? "指定客服群也会自动回复，其他群需 @ 机器人或使用召唤词。"
+      : "群聊也会自动回复，无需 @ 机器人或使用召唤词。"],
+    summon: ["按召唤词自动回复", "私聊和群聊都需要 @ 机器人或以召唤词开头。"],
+    allowlist: ["仅回复白名单内的消息", "白名单为空时，AI 不会自动回复。"],
+  }[mode] || ["已开启自动回复", "AI 会按当前账号的触发规则回复消息。"];
+  chatEmpty.classList.add("portal-welcome");
+  chatEmpty.querySelector(".pane-empty-icon").replaceChildren(icon(account.aiState === "auto" ? "bot" : "message-circle"));
+  chatEmpty.querySelector("h2").textContent = title;
+  chatEmpty.querySelector("p").textContent = detail;
+  chatEmpty.querySelector(".welcome-guide").hidden = false;
+  const settings = $("empty-go-ai");
+  settings.className = "btn btn-primary";
+  settings.querySelector("span").textContent = "AI 设置";
+  $("empty-go-contacts").className = "btn btn-secondary";
+  settings.parentElement.prepend(settings);
+  hydrateIcons();
 }
 
 function renderFilterBar() {
@@ -362,6 +380,8 @@ function renderFilterBar() {
 function renderConversationList() {
   if (state.activeTab !== "messages") return;
   const query = state.searchQuery.trim().toLowerCase();
+  workspace.classList.toggle("show-welcome", state.scoped && !state.conversations.length &&
+    !query && state.conversationFilter === "all" && !activeConversation());
   const visible = state.conversations.filter((chat) => {
     if (state.conversationFilter === "private" && chat.type !== "private") return false;
     if (state.conversationFilter === "group" && chat.type !== "group") return false;
@@ -1129,6 +1149,9 @@ function renderSettingsPane() {
   renderAccountSettingsView(settingsStage, {
     account: activeAccount(),
     state: state.accountSettings,
+    onOpenDefaults: state.scoped && workspaceParams.get("defaults") === "1"
+      ? () => window.parent.postMessage({ type: "webot:open-defaults" }, location.origin)
+      : null,
     saving: state.savingAccountSettings,
     testing: state.testingBackend,
     testResult: state.testResult,
@@ -1145,7 +1168,6 @@ function renderSettingsPane() {
         await loadConversations();
       } finally {
         state.savingAccountSettings = false;
-        renderPacketRule();
         renderSettingsPane();
         hydrateIcons();
       }
@@ -1212,6 +1234,7 @@ function applyTabLayout() {
     btn.classList.toggle("is-active", btn.dataset.tab === state.activeTab);
   });
 
+  if (state.activeTab !== "messages") workspace.classList.remove("show-welcome");
   const showList = state.activeTab !== "ai-settings";
   listPane.hidden = !showList;
   chatStage.hidden = state.activeTab !== "messages";
@@ -1219,7 +1242,6 @@ function applyTabLayout() {
   settingsStage.hidden = state.activeTab !== "ai-settings";
   aiSessionsStage.hidden = state.activeTab !== "ai-sessions";
   newChatBtn.hidden = state.activeTab !== "messages";
-  renderPacketRule();
   syncContactsBtn.hidden = state.activeTab !== "contacts" || !state.canSyncContacts;
 
   if (state.activeTab === "messages") {
@@ -1590,23 +1612,17 @@ async function handleSyncContacts() {
 async function openWorkspaceSettings(view) {
   if (view === "ai-settings") {
     await switchTab("ai-settings");
-  } else if (view === "conversation-settings") {
-    await switchTab("messages");
-    const conversation = [activeConversation(), ...state.conversations].find((item) =>
-      item && item.type !== "official");
-    if (!conversation) {
-      showToast("请先选择一个会话");
-      return;
-    }
-    if (state.selectedConvId !== conversation.id) await selectConversation(conversation.id);
-    workspace.classList.add("show-detail");
-    state.drawerOpen = true;
-    await loadConversationSettings();
   }
 }
 
 window.addEventListener("message", (event) => {
   if (event.origin !== location.origin || event.source !== window.parent) return;
+  if (event.data?.type === "webot:defaults-saved" && state.scoped) {
+    void refreshAccountsMetadata().catch((error) => showToast(error.message, true));
+    if (state.activeTab === "ai-settings" && !settingsStage.querySelector("form[data-edited]")) {
+      void loadAccountSettings().catch((error) => showToast(error.message, true));
+    }
+  }
   if (event.data?.type === "webot:refresh-accounts") {
     void refreshAccountsMetadata().catch((error) => showToast(error.message, true));
     if (state.activeTab === "ai-sessions") void refreshAiSessions();
@@ -1620,29 +1636,6 @@ window.addEventListener("message", (event) => {
 });
 
 // Event wiring
-packetToggle.addEventListener("change", async () => {
-  const account = activeAccount();
-  const enabled = packetToggle.checked;
-  state.savingAccountSettings = true;
-  packetToggle.disabled = true;
-  try {
-    const updated = await chatApi(account, "settings", {
-      change: { rules: { autoReceiveRedPackets: enabled } },
-    }, "PUT");
-    if (updated.rules?.autoReceiveRedPackets !== enabled) throw new Error("红包设置尚未生效，请刷新核对");
-    activeAccount().autoReceiveRedPackets = enabled;
-    state.accountSettings = updated;
-    showToast(`当前账号已${enabled ? "开启" : "关闭"}自动抢红包，会话单独设置优先`);
-    if (state.drawerOpen) await loadConversationSettings();
-  } catch (error) {
-    showToast(error.message, true);
-  } finally {
-    state.savingAccountSettings = false;
-    renderPacketRule();
-    renderSettingsPane();
-  }
-});
-
 document.querySelectorAll(".nav-tab").forEach((btn) => {
   btn.addEventListener("click", () => { void switchTab(btn.dataset.tab); });
 });

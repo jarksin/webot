@@ -1016,6 +1016,9 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   const account = app.chats.account("pad", (await upsert.json()).binding.sourceId);
   const current = () => app.chats.effective(account);
   assert.equal(current().autoRun && current().autoSend, true);
+  const summary = async () => (await (await fetch(`${base}/api/portal-chat/accounts`, { headers: scope })).json()).accounts[0];
+  assert.equal((await summary()).aiState, "auto");
+  assert.equal((await summary()).triggerMode, "default");
   const texts = [], prompts = [];
   const api = await listen(httpServer(async (req, res) => {
     let body = "";
@@ -1051,6 +1054,7 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   };
   assert.equal((await defaults("alpha", customized)).status, 200);
   assert.equal(current().triggerMode, "all");
+  assert.equal((await summary()).selectedGroups, true);
   assert.equal(app.chats.effective(account, group).triggerMode, "all");
   const writeRules = async (change, conversation = "") => {
     const response = await fetch(routeForSettings, {
@@ -1131,8 +1135,8 @@ test("portal admin dynamically binds instances and scoped chat configures rules,
   assert.match(s.agentPolicy, /销售规则/);
 
   // The shortcut changes just this account's default. The rest of its AI settings survive.
-  const packetDefault = async () => (await (await fetch(`${base}/api/portal-chat/accounts`, { headers: scope })).json())
-    .accounts[0].autoReceiveRedPackets;
+  assert.equal((await summary()).aiState, "draft");
+  const packetDefault = async () => (await summary()).autoReceiveRedPackets;
   assert.equal(await packetDefault(), false);
   const enabled = await writeRules({ rules: { autoReceiveRedPackets: true } });
   assert.equal(enabled.rules.autoReceiveRedPackets, true);

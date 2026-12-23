@@ -23,6 +23,7 @@ export function renderAccountSettingsView(container, {
   onDeleteKbNote,
   onLoadKbNote,
   onBack,
+  onOpenDefaults,
   onRefreshIcons,
 }) {
   if (!account) {
@@ -703,7 +704,7 @@ export function renderAccountSettingsView(container, {
             el("span", { text: "返回消息" }),
           )
           : null,
-        el("h1", { text: "AI 自动客服配置" }),
+        el("h1", { text: "AI 设置" }),
         el(
           "div",
           { className: "settings-header-meta" },
@@ -749,9 +750,17 @@ export function renderAccountSettingsView(container, {
         "div",
         { className: "settings-section-head" },
         el("h2", { text: "1. 客服响应模式" }),
-        el("p", { text: "控制收到新消息时是否自动调用 AI 以及是否直接发出回复；单个会话可在右侧详情面板单独覆盖。" }),
+        el("p", { text: "选择当前账号的回复方式。单个聊天可在会话设置中单独调整。" }),
       ),
       replyCardsWrap,
+      onOpenDefaults ? el("details", { className: "rules-advanced-fold" },
+        el("summary", { text: "高级选项" }),
+        el("div", { className: "rules-advanced-body kb-head-row" },
+          el("span", { className: "settings-note", text: "为多个账号设置默认回复方式、触发规则和提示词。" }),
+          el("button", { type: "button", className: "btn btn-secondary btn-sm", disabled: saving || testing,
+            onClick: onOpenDefaults, text: "全局配置" }),
+        ),
+      ) : null,
     ),
     el(
       "section",
@@ -903,5 +912,14 @@ export function renderAccountSettingsView(container, {
     ) : null,
   );
 
+  // Refresh inherited values after editing defaults without replacing unsaved account edits.
+  if (onOpenDefaults) {
+    form.addEventListener("input", () => { form.dataset.edited = "1"; });
+    form.addEventListener("click", (event) => {
+      if (event.target.closest(".settings-section button") && !event.target.closest("details")) {
+        form.dataset.edited = "1";
+      }
+    }, true);
+  }
   container.replaceChildren(el("div", { className: "settings-scroll" }, form));
 }

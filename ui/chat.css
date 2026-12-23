@@ -336,10 +336,6 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 
 .list-header-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
-.packet-rule { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
-.packet-rule input:focus-visible + i { outline: 2px solid var(--brand); outline-offset: 2px; }
-.packet-rule input:disabled + i { opacity: 0.6; cursor: wait; }
-
 .search-box {
   position: relative;
   display: flex;
@@ -1523,6 +1519,32 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
 .pane-empty p { font-size: 13px; color: var(--ink-3); max-width: 340px; line-height: 1.55; }
 .pane-empty-actions { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; justify-content: center; }
 
+/* Portal onboarding shares the same actions as the local empty conversation. */
+.portal-welcome {
+  min-height: 0;
+  overflow-y: auto;
+  justify-content: safe center;
+  gap: 6px;
+  background: radial-gradient(ellipse at 50% 40%, #fff 0%, transparent 72%);
+}
+.portal-welcome .pane-empty-icon {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 14px;
+  color: #fff;
+  border-radius: 20px;
+  background: linear-gradient(145deg, #6199ff, #2b65f7 75%);
+  box-shadow: 0 8px 24px #2b65f72b, inset 0 1px 1px #ffffff66;
+}
+.portal-welcome .pane-empty-icon .ico { width: 34px; height: 34px; }
+.portal-welcome h2 { font-size: clamp(18px, 2.2vw, 22px); margin-bottom: 5px; }
+.portal-welcome p { color: var(--ink-2); max-width: 390px; line-height: 1.65; text-wrap: pretty; }
+.portal-welcome .welcome-guide { color: #68758b; }
+.portal-welcome .pane-empty-actions { margin-top: 16px; }
+.portal-welcome .btn { height: 38px; border-radius: 10px; padding: 0 16px; }
+.portal-welcome .btn-primary { box-shadow: 0 3px 8px #2b65f724; }
+
 /* Toast */
 .toast {
   position: fixed;
@@ -1565,8 +1587,10 @@ h1, h2, h3, p, dl, dd, dt { margin: 0; }
   .nav-tab { width: 46px; font-size: 10px; }
   .list-pane { flex: 1; width: auto; }
   .main-pane { display: none; }
-  .chat-app.show-detail .list-pane { display: none; }
-  .chat-app.show-detail .main-pane { display: flex; }
+  .chat-app:is(.show-detail, .show-welcome) .list-pane { display: none; }
+  .chat-app:is(.show-detail, .show-welcome) .main-pane { display: flex; }
+  .portal-welcome { padding: 22px 12px; }
+  .portal-welcome .btn { padding: 0 10px; }
 }
 
 /* AI Sessions Modern Workspace */

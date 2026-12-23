@@ -442,7 +442,10 @@ export class ChatWorkspace {
       aiState,
       mode: eff.mode,
       workersPaused: this.workersPaused(account),
-      ...(scopedAccount ? { scoped: true, trial: this.trialStatus(account, scopedAccount) } : {}),
+      ...(scopedAccount ? {
+        scoped: true, trial: this.trialStatus(account, scopedAccount),
+        triggerMode: eff.triggerMode, selectedGroups: Boolean(eff.serviceChatIds?.length),
+      } : {}),
     };
   }
 
