@@ -282,7 +282,7 @@ function renderWelcome(account) {
   const mode = account.workersPaused ? "paused" :
     account.aiState === "auto" ? account.triggerMode : account.aiState;
   const [title, detail] = {
-    paused: ["AI 客服已暂停", "开启 Workers 后，AI 会继续按账号设置处理消息。"],
+    paused: ["AI 客服已暂停", "在顶部「更多」中选择「恢复处理」，AI 将继续按账号设置处理消息。"],
     manual: ["当前由人工回复", "收到新消息后，你可以在这里查看并回复。"],
     draft: ["AI 先写草稿，由你确认发送", "符合触发规则的消息会生成草稿，可在「草稿」中查看。"],
     default: ["私聊默认自动回复", "群聊中，@ 机器人或以召唤词开头即可触发回复。"],

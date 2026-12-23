@@ -381,7 +381,7 @@ export class ChatWorkspace {
     }
     const snapshot = createHash("sha256").update(JSON.stringify([key, pending])).digest("hex");
     if (Object.hasOwn(input, "autoReply")) {
-      if (typeof input.autoReply !== "boolean") throw chatError(400, "Auto Reply 开关无效");
+      if (typeof input.autoReply !== "boolean") throw chatError(400, "自动回复开关无效");
       caseStore.setRuntimeSetting(`auto-reply:${key}`, input.autoReply ? "1" : "0");
       if (!input.autoReply) {
         for (const run of caseManager.running.values()) {
@@ -390,7 +390,7 @@ export class ChatWorkspace {
       }
     }
     if (Object.hasOwn(input, "discard") && (input.discard !== true || !paused)) {
-      throw chatError(409, "请先关闭 Workers，再丢弃排队任务");
+      throw chatError(409, "请先暂停消息处理，再清空待处理任务");
     }
     if ((input.discard || (paused && input.paused === false)) && pending.length && input.snapshot !== snapshot) {
       throw chatError(409, "排队任务已变化，请刷新后重新确认");
@@ -399,7 +399,7 @@ export class ChatWorkspace {
       for (const [id] of pending) caseManager.discardCase(id);
     }
     if (Object.hasOwn(input, "paused")) {
-      if (typeof input.paused !== "boolean") throw chatError(400, "Worker 开关无效");
+      if (typeof input.paused !== "boolean") throw chatError(400, "消息处理开关无效");
       caseStore.setRuntimeSetting(`workers-paused:${key}`, input.paused ? "1" : "0");
       if (paused && !input.paused) {
         for (const [id] of pending) {
@@ -627,7 +627,7 @@ export class ChatWorkspace {
       }
       if (input.action === "run") {
         if (scopedAccount) {
-          if (this.workersPaused(account)) throw chatError(409, "请先开启 Workers");
+          if (this.workersPaused(account)) throw chatError(409, "请先在「更多」中恢复消息处理");
           if (!account.enabled) throw chatError(409, "账号已停用，无法重跑");
           if (!this.app.caseStore.canRetryChatCase(caseId)) {
             throw chatError(409, "仅支持重跑尚未生成回复的失败会话");
